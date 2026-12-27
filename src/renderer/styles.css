@@ -1,0 +1,793 @@
+/* ============================================================
+   ToDa Player v1.0.9 - styles (KMPlayer 스타일 컨트롤바 개편)
+   이슈 7: 루트 100vw/100vh + overflow hidden, 사이드바 고정폭,
+           메인 영역 min-width:0 으로 창 축소 시 요소 이탈 방지
+   ============================================================ */
+:root{
+  --controls-h:64px;            /* 하단 컨트롤바 높이 (JS가 실측 갱신) */
+  --sub-size:34px;             /* 자막 글자 크기 px (이슈 4) */
+  --sub-color:#159B06;          /* 자막 진행 색상 */
+  --accent:#159B06;
+  --bg:#f4f6f8; --panel:#ffffff; --border:#e3e8ee; --text:#17202a; --muted:#64748b; --input-bg:#ffffff;
+}
+*{box-sizing:border-box}
+html,body{margin:0;width:100vw;height:100vh;max-width:100vw;max-height:100vh;overflow:hidden;font-family:"Segoe UI","Malgun Gothic",sans-serif}
+body{background:var(--bg);color:var(--text)}
+button,select,input{font:inherit}
+button{border:1px solid var(--border);background:var(--panel);color:inherit;border-radius:10px;padding:9px 12px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+
+/* ---------- 루트 레이아웃 (이슈 7) ---------- */
+#app{display:flex;width:100vw;height:100vh;overflow:hidden}
+#sidebar{width:240px;min-width:240px;flex:0 0 240px;background:var(--panel);border-right:1px solid var(--border);padding:16px 14px;display:flex;flex-direction:column;gap:12px;min-height:0;overflow:hidden}
+main{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;background:#eef2f5;overflow:hidden}
+main:only-child{min-width:0}
+
+/* ---------- 사이드바 ---------- */
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:4px}
+.brand img{width:48px;height:48px;border-radius:12px;flex:none}
+.brand strong{display:block;font-size:18px}
+.brand span{color:var(--accent);font-size:12px;font-weight:700}
+nav{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.nav.active{background:#e9f8ea;border-color:var(--accent);color:#0F7304;font-weight:700}
+.side-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.list-wrap{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden}
+.list-wrap h2{font-size:13px;margin:4px 0 10px;color:var(--muted);font-weight:700}
+.list-wrap{display:flex;flex-direction:column;flex:1 1 auto;min-height:140px}
+.file-list{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:6px}
+.file-item{flex:0 0 auto;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px 10px}
+.file-item.active{border-color:var(--accent);background:#e9f8ea}
+.empty{color:#94a3b8;font-size:13px;line-height:1.5}
+#sidebar footer{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+#ytResults{max-height:42vh;overflow-y:auto;overflow-x:hidden;padding-right:2px}
+#musicResults{max-height:36vh;overflow-y:auto;display:grid;gap:6px;margin-top:8px}
+#musicPanel{display:flex;flex-direction:column;gap:8px}
+#musicPanel .row{display:grid;grid-template-columns:1fr;gap:8px}
+#musicPanel label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+#musicPanel input{padding:9px;border:1px solid var(--border);border-radius:10px;background:var(--input-bg);color:var(--text);width:100%}
+.panel-note{margin:0;font-size:11px;line-height:1.45;color:var(--muted)}
+.yt-box{display:flex;flex-direction:column;gap:8px}
+.yt-box label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+.yt-box input{padding:9px;border:1px solid var(--border);border-radius:10px;background:var(--input-bg);color:var(--text);width:100%}
+.yt-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.yt-item{display:flex;gap:8px;width:100%;text-align:left;align-items:center;padding:6px;margin-top:6px}
+.yt-item img{width:72px;height:42px;object-fit:cover;border-radius:6px;flex:none}
+.yt-item span{display:flex;flex-direction:column;min-width:0}
+.yt-item strong{font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.yt-item small{color:var(--muted)}
+#musicToggle{text-align:center}
+.mornye-banner{width:100%;text-align:center;font-weight:800;color:#fff;border:0;background:linear-gradient(135deg,#e62117,#8b2fc9);box-shadow:0 4px 14px rgba(230,33,23,.28);padding:11px 12px}
+
+/* ---------- 헤더 ---------- */
+header{flex:none;display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 16px;min-width:0}
+header>div:first-child{flex:1 1 auto;min-width:0}
+header h1{font-size:17px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.header-actions{flex:none;display:flex;gap:8px}
+.header-actions button{flex:none}
+
+/* ---------- 스테이지 (비디오 영역) ---------- */
+#stage{position:relative;flex:1 1 auto;min-width:0;min-height:0;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#fallbackVideo{width:100%;height:100%;object-fit:contain;background:#000;display:none;border:0;flex:none}
+/* 화면비율 강제(16:9 등)일 때: 스테이지 안에서 최대한의 해당 비율 박스를 만들어 채움 (이슈 3) */
+#fallbackVideo.ar-box{width:auto;height:auto;max-width:100%;max-height:100%;margin:auto}
+#emptyState{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#e5e7eb;text-align:center}
+#emptyState img{width:150px;height:150px;border-radius:34px}
+#emptyState h2{margin:16px 0 4px}
+#emptyState p{color:#94a3b8}
+#ytEmbed{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000;z-index:3}
+#ytEmbed[hidden]{display:none}
+#toast{position:absolute;left:50%;bottom:calc(var(--controls-h) + 18px);transform:translateX(-50%);background:rgba(0,0,0,.78);color:#fff;padding:9px 14px;border-radius:999px;opacity:0;transition:opacity .2s,bottom .3s;pointer-events:none;z-index:60;white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- 자막 레이어 (이슈 4): 컨트롤바 위로 절대 넘어가지 않음 ---------- */
+#subLayer{position:absolute;left:4%;right:4%;bottom:calc(var(--controls-h) + 12px);z-index:5;pointer-events:none;text-align:center;font-weight:800;line-height:1.35;font-size:var(--sub-size);color:#fff;text-shadow:0 2px 8px #000,0 0 3px #000;word-break:keep-all;border-radius:8px;transition:bottom .3s ease,font-size .15s,background .15s,padding .15s}
+#subLayer.has-bg{padding:2px 10px}
+#subLayer .w{display:inline-block;transition:color .12s,transform .12s}
+#subLayer .w.on{color:var(--sub-color)}
+#subLayer .w.pop{transform:scale(1.14)}
+
+/* ---------- 하단 컨트롤바: KMPlayer 스타일 (이슈 5) ---------- */
+#controls{flex:none;width:100%;margin:0;border:0;border-top:1px solid #000;border-radius:0;background:rgba(18,18,22,.94);color:#e5e7eb;padding:0 14px 10px;backdrop-filter:blur(8px)}
+.seek-row{padding-top:10px}
+#seek{width:100%;height:5px;accent-color:var(--accent);cursor:pointer}
+.control-row{display:flex;align-items:center;gap:10px;margin-top:4px;min-width:0}
+.group{display:flex;align-items:center;gap:8px;min-width:0}
+.group-left{flex:0 1 auto;overflow:hidden}
+.group-right{flex:none}
+.spacer{flex:1 1 auto;min-width:0}
+#controls button{background:transparent;border:0;color:#e5e7eb}
+.icon-btn{font-size:18px;padding:8px;border-radius:9px}
+.icon-btn:hover{background:rgba(255,255,255,.14)}
+.play{width:44px;height:44px;min-width:44px;border-radius:50%;background:var(--accent) !important;color:#fff !important;font-size:16px;box-shadow:0 3px 12px rgba(21,155,6,.45)}
+#timeLabel{font-variant-numeric:tabular-nums;color:#cbd5e1;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#volume{width:104px;accent-color:var(--accent)}
+#muteBtn{font-size:16px}
+.pill{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.1);padding:4px 10px;border-radius:999px;font-size:12px;color:#cbd5e1;font-variant-numeric:tabular-nums}
+.speed-pill{gap:8px}
+.pill-btn{padding:2px 8px !important;font-size:14px !important;line-height:1;border-radius:7px !important}
+.pill-btn:hover{background:rgba(255,255,255,.16)}
+#speedLabel{min-width:38px;text-align:center;font-weight:700;color:#fff}
+#aspectBtn{display:flex;align-items:center;gap:6px}
+#subSyncLabel{min-width:40px;text-align:center;font-weight:700;color:#fff}
+.pill-name{color:#94a3b8}
+#stopBtn{font-size:15px}
+#fullPageBtn{font-size:17px;min-width:38px}
+#fullPageBtn.active{background:rgba(21,155,6,.35);color:#8fe388}
+body.audio-mode #subLayer{bottom:38%;font-size:calc(var(--sub-size) + 8px)}
+#aspectVal{color:#8fe388;font-weight:700}
+#moreBtn{font-size:20px;min-width:40px;padding:6px 10px;border-radius:9px}
+#moreBtn:hover{background:rgba(255,255,255,.14)}
+#fullscreenBtn{font-size:20px;min-width:40px}
+#quitBtn{font-size:17px;color:#ff8a80}
+#quitBtn:hover{background:rgba(255,82,72,.22);color:#ff5f57}
+
+/* ---------- 팝업 메뉴 (이슈 1): position:fixed, 경계 flip ---------- */
+.popup-menu{position:fixed;z-index:1000;min-width:220px;max-width:300px;max-height:82vh;overflow-y:auto;background:rgba(24,24,28,.98);color:#e5e7eb;border:1px solid #2f2f36;border-radius:12px;padding:6px;box-shadow:0 14px 44px rgba(0,0,0,.55);display:flex;flex-direction:column;opacity:1;visibility:visible}
+.popup-menu.measuring,.sub-panel.measuring{visibility:hidden;opacity:0}
+.menu-item{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:inherit;padding:7px 10px;border-radius:8px;cursor:pointer;text-align:left;font-size:13px;white-space:nowrap}
+.menu-item:hover{background:rgba(255,255,255,.12)}
+.menu-item .chk{width:14px;flex:none;color:var(--accent);font-weight:800}
+.menu-item.danger{color:#ff8a80}
+.menu-item.danger:hover{background:rgba(255,82,72,.18)}
+.menu-sep{height:1px;background:rgba(255,255,255,.14);margin:5px 8px}
+
+/* ---------- 자막 설정 패널 (이슈 4) ---------- */
+.sub-panel{position:fixed;z-index:1000;width:262px;background:rgba(24,24,28,.98);color:#e5e7eb;border:1px solid #2f2f36;border-radius:12px;padding:14px;box-shadow:0 14px 44px rgba(0,0,0,.55)}
+.sub-panel h3{margin:0 0 10px;font-size:14px}
+.sub-panel .row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0;font-size:12px;color:#cbd5e1}
+.sub-panel .row input[type=range]{flex:1;accent-color:var(--accent);min-width:0}
+.sub-panel .row input[type=color]{width:36px;height:26px;padding:0;border:1px solid #2f2f36;border-radius:6px;background:none;cursor:pointer}
+.sub-panel .val{font-variant-numeric:tabular-nums;min-width:44px;text-align:right;color:#fff}
+
+/* ---------- 설정 드로어 ---------- */
+#drawer{position:fixed;top:0;right:0;width:360px;max-width:92vw;height:100vh;background:var(--panel);z-index:900;box-shadow:-18px 0 50px rgba(0,0,0,.22);padding:20px;overflow-y:auto}
+#drawer label{display:grid;gap:7px;margin:14px 0;font-size:13px;font-weight:700;color:var(--muted)}
+#drawer select,#drawer input{border:1px solid var(--border);border-radius:9px;padding:8px;background:var(--input-bg);color:var(--text);width:100%}
+.drawer-head{display:flex;justify-content:space-between;align-items:center}
+.drawer-head h2{margin:0;font-size:18px}
+.drawer-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0}
+.info{border-top:1px solid var(--border);padding-top:14px;color:var(--muted);font-size:13px;line-height:1.55}
+.info pre{white-space:pre-wrap;background:var(--bg);border-radius:12px;padding:12px;max-height:220px;overflow:auto}
+
+/* ---------- 화면 잠금 ---------- */
+body.locked #sidebar,body.locked header,body.locked #controls{pointer-events:none;opacity:.35}
+body.locked #lockBtn,body.locked #controls #lockBtn{pointer-events:auto;opacity:1}
+
+/* ---------- 전체화면 (이슈 2) ---------- */
+body.fs #sidebar,body.fs header{display:none}
+body.fs main{background:#000}
+body.fs #stage{border-radius:0}
+body.fs #controls{border-radius:0}
+/* 마우스 idle 시 컨트롤바 자동 숨김 + 커서 숨김 */
+body.fs.idle #controls{display:none}
+body.fs.idle{cursor:none}
+body.fs.idle #toast{bottom:26px}
+
+/* ---------- 재생 화면 테마 ---------- */
+body[data-playback="light"] #stage{background:#101014}
+body[data-playback="oled"] #stage{background:#000}
+body[data-playback="cinema"] #stage{background:#05070a}
+
+/* ---------- 다크/블랙 테마 ---------- */
+body[data-theme="black"],body[data-theme="oled"],body[data-theme="cinema"]{--bg:#05070a;--panel:#0b1017;--border:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--input-bg:#111827}
+body[data-theme="black"] .file-item.active,body[data-theme="oled"] .file-item.active,body[data-theme="cinema"] .file-item.active,body[data-theme="contrast"] .file-item.active{background:#132a16}
+body[data-theme="black"] .nav.active,body[data-theme="oled"] .nav.active,body[data-theme="cinema"] .nav.active{background:#132a16;color:#8fe388}
+body[data-theme="contrast"]{--bg:#000000;--panel:#000000;--border:#ffffff;--text:#ffffff;--muted:#ffffff;--input-bg:#000000}
+body[data-theme="contrast"] button,body[data-theme="contrast"] select,body[data-theme="contrast"] input{border:2px solid #fff}
+@media (prefers-color-scheme:dark){
+  body[data-theme="system"]{--bg:#05070a;--panel:#0b1017;--border:#1e293b;--text:#f1f5f9;--muted:#94a3b8;--input-bg:#111827}
+  body[data-theme="system"] .nav.active{background:#132a16;color:#8fe388}
+  body[data-theme="system"] .file-item.active{background:#132a16}
+}
+
+/* ---------- 좁은 창 ---------- */
+@media (max-width:1100px){#volume{width:72px}}
+@media (max-width:960px){
+  #sidebar{width:200px;min-width:200px;flex-basis:200px;padding:12px 10px}
+  .group-left{gap:4px}
+  #timeLabel{font-size:12px}
+  .icon-btn{padding:7px 6px;font-size:15px}
+  .sub-sync-pill{padding:4px 6px}
+}
+
+.menu-head{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 8px;font-weight:800;font-size:13px}
+.menu-head button{background:none;border:0;color:#cbd5e1;font-size:15px;padding:2px 8px;cursor:pointer}
+.menu-acc-body{display:flex;flex-direction:column;margin:2px 0 6px 14px;padding-left:8px;border-left:2px solid rgba(21,155,6,.5)}
+.menu-acc-body[hidden]{display:none}
+.menu-item .arrow{margin-left:auto;color:#94a3b8;font-size:11px}
+
+.popup-menu{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+.popup-menu::-webkit-scrollbar{width:4px}
+.popup-menu::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:99px}
+.popup-menu::-webkit-scrollbar-track{background:transparent}
+#toast{z-index:1100}
+
+.sidebar,.file-list,.yt-results{scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.18) transparent}
+.sidebar::-webkit-scrollbar,.file-list::-webkit-scrollbar{width:4px}
+.sidebar::-webkit-scrollbar-thumb,.file-list::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:99px}
+.sidebar::-webkit-scrollbar-track,.file-list::-webkit-scrollbar-track{background:transparent}
+
+.audio-banner{width:100%;text-align:center;font-weight:800;color:#fff;border:0;background:linear-gradient(135deg,#0f9d58,#159B06);box-shadow:0 4px 14px rgba(21,155,6,.28);padding:11px 12px;border-radius:10px;cursor:pointer}
+
+.lyr-line{font-size:26px;line-height:1.5;color:rgba(255,255,255,.55);text-shadow:0 2px 8px rgba(0,0,0,.8);cursor:pointer;transition:color .25s}
+.lyr-line.near{color:rgba(255,255,255,.75)}
+.lyr-line.active{color:#fff;font-weight:800;font-size:32px}
+body.audio-mode #subLayer{bottom:18%}
+
+.side-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.18) transparent}
+.side-scroll::-webkit-scrollbar{width:4px}
+.side-scroll::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:99px}
+.side-scroll::-webkit-scrollbar-track{background:transparent}
+#sidebar footer{flex:0 0 auto;border-top:1px solid var(--border);padding-top:10px}
+.list-wrap{min-height:0}
+
+#ytPanel{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+#ytPanel[hidden]{display:none}
+#ytResults{display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto;scrollbar-width:thin}
+#ytResults .yt-item{margin-top:0}
+.side-scroll>*{flex:0 0 auto}
+.side-scroll .list-wrap{flex:1 1 auto}
+
+.yt-status{font-size:12px;color:var(--muted);background:rgba(21,155,6,.08);border:1px solid rgba(21,155,6,.25);border-radius:8px;padding:8px 10px;word-break:break-all}
+
+#shuffleBtn.active,#repeatBtn.active{background:rgba(21,155,6,.35);border-radius:8px}
+
+#albumArt{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:min(52vh,480px);height:min(52vh,480px);object-fit:contain;background:#111;border-radius:18px;box-shadow:0 18px 50px rgba(0,0,0,.55);z-index:2}
+body.audio-mode #fallback{opacity:0}
+
+#openSubtitleSide{background:#fff;color:#111;border:1.5px solid #111;font-weight:800;box-shadow:none}
+
+#ytToggle{background:linear-gradient(135deg,#e62117,#b31217);color:#fff;border:0;font-weight:800;box-shadow:0 4px 14px rgba(230,33,23,.28)}
+.audio-banner{background:linear-gradient(135deg,#f59e0b,#ea580c);box-shadow:0 4px 14px rgba(234,88,12,.30)}
+.mornye-banner{background:linear-gradient(135deg,#7c3aed,#db2777);box-shadow:0 4px 14px rgba(124,58,237,.30)}
+#ytPlayBtn{background:linear-gradient(135deg,#e62117,#c21807);color:#fff;border:0;font-weight:800;box-shadow:0 4px 12px rgba(230,33,23,.28)}
+#ytDownBtn{background:linear-gradient(135deg,#3f3f46,#18181b);color:#fff;border:0;font-weight:800;box-shadow:0 4px 12px rgba(24,24,27,.30)}
+
+.drawer-foot{position:sticky;bottom:0;display:flex;gap:8px;padding:12px 0 4px;background:inherit}
+.drawer-foot button{flex:1;padding:12px;font-weight:800}
+#settingsSave{background:linear-gradient(135deg,#1db954,#159B06);color:#fff;border:0}
+
+#ytClick{position:absolute;inset:0;z-index:4;background:transparent;cursor:pointer}
+.play{display:inline-flex;align-items:center;justify-content:center;line-height:1;padding:0}
+.play{background:linear-gradient(135deg,#2ee66b,#159B06 55%,#0f7304) !important;box-shadow:0 4px 16px rgba(21,155,6,.55),inset 0 1px 0 rgba(255,255,255,.35)}
+#seek{accent-color:#1db954}
+#shuffleBtn.active,#repeatBtn.active{background:linear-gradient(135deg,rgba(46,230,107,.45),rgba(21,155,6,.45))}
+#favBtn{color:#fbbf24}
+
+#shuffleBtn,#repeatBtn{background:transparent;border:1px solid rgba(255,255,255,.14);border-radius:8px;color:#cbd5e1;font-size:15px}
+#shuffleBtn.active,#repeatBtn.active{background:rgba(21,155,6,.16);border-color:#159B06;color:#2ee66b}
+.set-group{border:1px solid rgba(127,127,127,.25);border-radius:12px;padding:10px 12px;margin:10px 0}
+.set-group summary{font-weight:800;cursor:pointer;padding:2px 0}
+.set-group label{margin-top:10px}
+#drawer{scrollbar-width:thin;scrollbar-color:rgba(127,127,127,.35) transparent}
+#drawer::-webkit-scrollbar{width:6px}
+#drawer::-webkit-scrollbar-thumb{background:rgba(127,127,127,.35);border-radius:3px}
+#drawer::-webkit-scrollbar-track{background:transparent}
+#drawer{padding:20px 18px}
+.set-group{padding:16px 14px;margin:16px 0}
+.set-group label{display:block;margin-top:16px}
+.set-group label:first-of-type{margin-top:12px}
+#drawer select,#drawer input{margin-top:6px;padding:10px 12px}
+
+.audio-row{display:flex;gap:6px}
+.audio-row .audio-banner{flex:1}
+.audio-merge{flex:0 0 auto;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border:0;border-radius:10px;padding:0 10px;font-weight:700;cursor:pointer}
+body.audio-mode #albumArt{top:36%;width:min(44vh,400px);height:min(44vh,400px)}
+body.audio-mode #subLayer{bottom:3% !important;top:auto !important}
+#timeLabel{flex:0 0 auto;min-width:104px;text-align:center}
+#controls{gap:6px}
+#volume{width:84px}
+.group-left{flex:0 0 auto;overflow:visible}
+.group-right{flex:1 1 auto;justify-content:flex-end;min-width:0}
+#volume{-webkit-appearance:none;appearance:none;height:6px;border-radius:3px;background:linear-gradient(90deg,#2ee66b,#159B06);outline:none}
+#volume::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:linear-gradient(135deg,#fff,#d1fae5);border:2px solid #159B06;box-shadow:0 2px 6px rgba(0,0,0,.4);cursor:pointer}
+#seek{-webkit-appearance:none;appearance:none;height:6px;border-radius:3px;background:linear-gradient(90deg,#2ee66b,#159B06 60%,rgba(255,255,255,.18) 60%);outline:none}
+#seek::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:linear-gradient(135deg,#fff,#d1fae5);border:2px solid #159B06;box-shadow:0 2px 6px rgba(0,0,0,.4);cursor:pointer}
+
+.link-banner{width:100%;background:linear-gradient(135deg,#6366f1,#4338ca);color:#fff;border:0;border-radius:12px;padding:12px;font-weight:800;cursor:pointer;box-shadow:0 6px 16px rgba(67,56,202,.35)}
+.link-box{margin:8px 0}
+#linkPanel{margin-top:8px;border:1px solid rgba(99,102,241,.35);border-radius:12px;padding:10px}
+#linkPanel label{display:block;font-size:12px;font-weight:700}
+#linkUrl{width:100%;margin-top:6px;padding:9px 10px;border-radius:8px;border:1px solid rgba(127,127,127,.4);box-sizing:border-box}
+.link-play{width:100%;margin-top:8px;background:linear-gradient(135deg,#6366f1,#4338ca);color:#fff;border:0;border-radius:9px;padding:10px;font-weight:800;cursor:pointer}
+
+/* v1.2.1 accumulated fixes */
+#timeLabel{min-width:152px;margin-right:4px}
+.speed-pill{margin-left:2px}
+#subLayer{bottom:7%}
+body.fs #subLayer{bottom:7%}
+body.fs.idle #subLayer{bottom:7%}
+.audio-merge{background:linear-gradient(135deg,#c2410c,#9a3412)}
+#openSubtitleSide{background:linear-gradient(135deg,#166534,#14532d);color:#fff;border:0;box-shadow:0 4px 12px rgba(22,101,52,.28)}
+.drawer-foot{padding-bottom:10px}
+#toast{font-size:15px;font-weight:700}
+
+/* v1.2.2 */
+.audio-row .audio-banner,.audio-row .audio-merge{flex:1 1 0}
+#controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap}
+.group-left{flex:0 1 auto}
+.group-right{flex:0 1 auto}
+@media (max-width:1100px){#volume{width:56px}#timeLabel{min-width:118px;font-size:12px}}
+
+#toast{z-index:3000;bottom:110px}
+/* glossy two-color buttons */
+#ytToggle,.mornye-banner,.audio-banner,.audio-merge,#openFiles,#openSubtitleSide{position:relative;overflow:hidden;color:#fff;border:0;text-shadow:0 1px 2px rgba(0,0,0,.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -10px 18px rgba(0,0,0,.18),0 5px 14px rgba(0,0,0,.18)}
+#ytToggle{background:linear-gradient(135deg,#f43f5e,#dc2626 55%,#991b1b)}
+.mornye-banner{background:linear-gradient(135deg,#7c3aed,#c026d3 55%,#db2777)}
+.audio-banner{background:linear-gradient(135deg,#f59e0b,#f97316 55%,#ea580c)}
+.audio-merge{background:linear-gradient(135deg,#ea580c,#c2410c 55%,#9a3412)}
+#openFiles{background:linear-gradient(135deg,#22c55e,#159B06 55%,#15803d)}
+#openSubtitleSide{background:linear-gradient(135deg,#15803d,#166534 55%,#14532d)}
+#ytToggle::after,.mornye-banner::after,.audio-banner::after,.audio-merge::after,#openFiles::after,#openSubtitleSide::after{content:"";position:absolute;left:0;right:0;top:0;height:48%;background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.04));pointer-events:none;border-radius:inherit}
+
+#nasModal{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2000;display:flex;align-items:center;justify-content:center}
+#nasModal[hidden]{display:none}
+.nas-card{background:var(--panel,#fff);color:inherit;border-radius:18px;padding:18px 14px 18px 18px;width:min(400px,92vw);max-height:min(calc(100vh - 150px),720px);overflow-y:auto;overflow-x:hidden;box-shadow:0 18px 50px rgba(0,0,0,.35);scrollbar-width:thin;scrollbar-color:rgba(140,150,165,.35) transparent}
+.nas-card label{display:block;margin-top:12px;font-weight:700;font-size:13px}
+.nas-card input,.nas-card select{width:100%;margin-top:6px;padding:10px 12px;border-radius:9px;border:1px solid rgba(127,127,127,.4);box-sizing:border-box}
+.nas-actions{display:flex;gap:8px;margin-top:18px}
+.nas-actions button{flex:1;padding:12px;font-weight:800;border-radius:10px;cursor:pointer}
+.nas-hint{margin-top:14px;font-size:12px;line-height:1.55;color:rgba(127,127,127,.95);font-weight:400}
+#nasConnect{background:linear-gradient(135deg,#0ea5e9,#2563eb);color:#fff;border:0}
+
+#nasServers details{border:1px solid rgba(127,127,127,.3);border-radius:10px;padding:10px 12px;margin-top:8px}
+#nasServers summary{font-weight:800;cursor:pointer}
+#nasServers .nas-item-actions{display:flex;gap:8px;margin-top:10px}
+#nasServers .nas-item-actions button{flex:1;padding:9px;border-radius:8px;font-weight:700;cursor:pointer}
+
+/* fluid bottom bar v1.2.4 */
+#controls{display:block}
+.seek-row{width:100%}
+#seek{width:100%}
+.control-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:nowrap;width:100%}
+.group{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0}
+.group-left{flex:0 1 auto}
+.group-right{flex:0 1 auto;margin-left:auto}
+.spacer{display:none}
+#timeLabel{margin:0 14px;white-space:nowrap}
+@media (max-width:1350px){#volume{width:64px}}
+@media (max-width:1200px){#volume{display:none}.pill-name{display:none}#timeLabel{min-width:118px;margin:0 8px}}
+@media (max-width:1050px){.group{gap:2px}.icon-btn{padding:6px}#timeLabel{font-size:12px;min-width:104px}}
+.drawer-foot{bottom:28px;padding:14px 0 18px}
+
+.pill{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;border-radius:12px;padding:3px 8px;line-height:1.1;white-space:nowrap}
+.pill-name{display:block;font-size:10px;opacity:.75;white-space:nowrap}
+.pill-row{display:flex;align-items:center;gap:4px}
+#drawer{display:flex;flex-direction:column;overflow:hidden}
+#drawer .drawer-scroll{overflow-y:auto;flex:1;min-height:0}
+.drawer-foot{position:static;flex:0 0 auto;padding:12px 0 6px;background:inherit}
+@media (max-width:1200px){.pill-name{display:block}}
+header{background:var(--panel);border-bottom:1px solid var(--border)}
+#stage{margin:10px 12px 0;border-radius:18px}
+body.fs #stage{margin:0;border-radius:0}
+header,#sidebar{background:var(--panel);color:var(--text)}
+#nowTitle{color:var(--text)}
+#drawer[hidden]{display:none!important}
+
+[hidden]{display:none!important}
+#controls{margin:0 12px 10px;border-radius:16px;padding:8px 14px 10px}
+.control-row{display:grid!important;grid-template-columns:auto minmax(90px,1fr) auto;align-items:center;gap:10px}
+#timeLabel{justify-self:center;text-align:center;min-width:0}
+body[data-theme="black"]{--bg:#14181f;--panel:#1b212b;--border:#2b3442;--text:#f1f5f9;--muted:#a8b3c2;--input-bg:#232b37}
+body[data-theme="oled"]{--bg:#000;--panel:#000;--border:#222;--text:#fff;--muted:#bbb;--input-bg:#050505}
+body[data-theme="cinema"]{--bg:#171210;--panel:#211916;--border:#3a2c24;--text:#f7ead9;--muted:#c9ae94;--input-bg:#2a1f1a}
+
+body[data-theme="cinema-light"]{--bg:#f3e9dc;--panel:#fbf5ea;--border:#e2d2ba;--text:#2b1d12;--muted:#8a6f52;--input-bg:#fffaf1}
+body[data-theme="cinema"]{--bg:#120d0b;--panel:#1d1511;--border:#3d2b1e;--text:#f7ead9;--muted:#c9ae94;--input-bg:#271b14}
+
+#stage{margin:10px 12px 10px}
+#controls{position:relative;z-index:60;pointer-events:auto}
+
+#controls{margin:0 12px 10px;box-sizing:border-box}
+#seek{transition:background .12s linear}
+
+#main{min-width:0;overflow:hidden}
+#controls{width:calc(100% - 24px)}
+.pill-label{text-align:center;letter-spacing:.02em}
+
+.control-row{grid-template-columns:auto auto 1fr!important}
+#timeLabel{justify-self:start}
+body{font-size:clamp(12px,0.85vw,16px)}
+#controls button{font-size:clamp(11px,0.8vw,15px)}
+
+#sidebar{border-right:none}
+header{border-left:none;margin-left:-1px}
+
+/* ============================================================
+   v1.3.3 핀셋 패치 (지푸)
+   [패치3] 하단 컨트롤바 반응형 — 고정 px → clamp()/flex 축소 규칙
+   [패치2] 뮤직박스 가사 — 단어 공백 보존(pre-wrap) + 하이라이트 강화
+   [패치5] L자 프레임 마감 — 메인 배경을 프레임색으로 통일해 흰색 틈 제거
+   [패치1] 유튜브 조회 보조 UI(새로고침 버튼·점진 수집 안내)
+   ============================================================ */
+
+/* ---------- [패치5] 왼쪽 바·상단바·하단바를 감싸는 하나의 연속 L자 프레임 ---------- */
+main{background:var(--panel)}        /* 이전 고정 밝은색(#eef2f5)이 스테이지/컨트롤바 외곽 흰색 테두리·틈으로 보였음 */
+header{margin-left:0}                /* -1px 오프셋 제거: 사이드바-상단바 경계 단차 해소 */
+#app,#sidebar,main,header,#stage,#controls{box-sizing:border-box}
+body.fs #stage{margin:0;border-radius:0}
+/* 스테이지(#stage)와 컨트롤바의 margin·radius는 유지되지만, 뒤에 보이는 배경이
+   프레임색(--panel)이라 어떤 창 크기에서도 흰색 틈이 다시 벌어지지 않는다. */
+
+/* ---------- [패치2] 뮤직박스 가사(음원 모드) ---------- */
+.lyr-line{white-space:pre-wrap}               /* 토큰 사이 공백 텍스트 노드가 trim/collapse로 사라지지 않게 보장 */
+#subLayer .w{white-space:pre-wrap}
+.lyr-line .w{color:rgba(255,255,255,.72);transition:color .18s,text-shadow .18s}
+.lyr-line.near .w{color:rgba(255,255,255,.6)}
+.lyr-line.active .w{color:#fff}
+.lyr-line .w.on{color:var(--sub-color);text-shadow:0 0 16px rgba(46,230,107,.35)}  /* 단어 단위 진행(싱크 오프셋 동기) */
+
+/* ---------- [패치1] 유튜브 조회 보조 UI ---------- */
+.yt-actions{grid-template-columns:1fr 1fr auto}   /* ↻ 새로고침(캐시 우회) 버튼 자리 */
+#ytRefreshBtn{background:linear-gradient(135deg,#3f3f46,#18181b);color:#fff;border:0;font-weight:800;padding:9px 12px;min-width:44px}
+.yt-sentinel{text-align:center;color:var(--muted);font-size:12px;padding:10px 0 4px}
+
+/* ---------- [패치3] 하단 컨트롤바 반응형 ----------
+   고정 px width/gap을 clamp()·flex-grow/shrink·min-width:0 기반으로 전환.
+   우선순위 축소 규칙:
+     1순위(보호): 재생·다음·시간표시·반복·더보기  — 절대 겹침/잘림 없음
+     2순위      : 이전/±10초/정지/음소거/음량/풀페이지/전체화면 — 여유 있을 때만 원래 크기
+     3순위      : 즐겨찾기·셔플·속도박스·자막박스·닫기 — 가장 먼저 압축 */
+#controls{display:block;width:calc(100% - 24px);margin:0 12px 10px;padding:8px clamp(8px,1vw,14px) 10px}
+.seek-row{padding-top:8px}
+#seek{height:clamp(5px,0.45vh,6px)}
+.control-row{display:flex !important;grid-template-columns:none !important;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:clamp(2px,0.55vw,12px);min-width:0;width:100%;margin-top:4px}
+.group{display:flex;align-items:center;flex-wrap:nowrap;gap:clamp(2px,0.45vw,8px);min-width:0}
+.group-left{flex:0 1 auto;min-width:0;overflow:visible}
+.group-right{flex:0 1 auto;min-width:0;margin-left:auto;justify-content:flex-end}
+.spacer{display:none}
+#controls button{font-size:clamp(11px,0.95vw,18px)}
+.icon-btn{flex:0 0 auto;font-size:clamp(14px,1.15vw,18px);padding:clamp(4px,0.45vw,8px);border-radius:9px}
+.play{width:clamp(34px,2.9vw,44px);height:clamp(34px,2.9vw,44px);min-width:34px;font-size:clamp(13px,1vw,16px)}
+#timeLabel{flex:0 0 auto;min-width:clamp(96px,9vw,160px);margin:0 clamp(2px,0.8vw,14px);font-size:clamp(11px,0.8vw,13px);white-space:nowrap;overflow:visible}
+#volume{display:inline-block;width:clamp(46px,6.5vw,104px);flex:0 1 auto}   /* 기존 ≤1200px 숨김 규칙 대신 연속 축소 */
+.pill{flex:0 1 auto;font-size:clamp(11px,0.78vw,13px);padding:3px clamp(4px,0.55vw,10px);gap:clamp(3px,0.4vw,6px)}
+.pill-row{gap:clamp(3px,0.35vw,5px)}
+#speedLabel{min-width:clamp(30px,2.4vw,38px)}
+#subSyncLabel{min-width:clamp(32px,2.6vw,40px)}
+#muteBtn{font-size:clamp(13px,1vw,16px)}
+#stopBtn{font-size:clamp(12px,0.95vw,15px)}
+#moreBtn{font-size:clamp(16px,1.3vw,20px);min-width:clamp(32px,2.6vw,40px);padding:clamp(4px,0.4vw,6px) clamp(6px,0.7vw,10px)}
+#fullscreenBtn{font-size:clamp(16px,1.3vw,20px);min-width:clamp(32px,2.6vw,40px)}
+#fullPageBtn{font-size:clamp(14px,1.1vw,17px);min-width:clamp(32px,2.5vw,38px)}
+/* 1순위 보호 */
+#playBtn,#nextBtn,#repeatBtn,#moreBtn{flex:0 0 auto}
+/* 정사각 버튼(전역 padding:9px 12px 상속)도 반응형 패딩으로 */
+#favBtn,#shuffleBtn,#repeatBtn{padding:clamp(4px,0.45vw,8px) clamp(4px,0.5vw,10px)}
+#quitBtn{padding:clamp(4px,0.45vw,8px)}
+/* 2순위: 좁으면 축소 허용 */
+#prevBtn,#backBtn,#forwardBtn,#stopBtn,#muteBtn,#volume,#fullPageBtn,#fullscreenBtn{flex:0 1 auto;min-width:0}
+/* 3순위: 가장 먼저 압축 */
+#favBtn,#shuffleBtn,#quitBtn,.speed-pill,.sub-sync-pill{flex:0 1 auto;min-width:0;overflow:hidden}
+@media (max-width:1180px){
+  .pill-name{display:none}
+  .speed-pill,.sub-sync-pill{padding:3px 6px}
+}
+@media (max-width:1040px){
+  .group{gap:2px}
+  .icon-btn{padding:5px 3px}
+  .pill{padding:3px 4px}
+  .pill-btn{padding:2px 6px !important;font-size:13px !important}
+  #volume{width:46px}
+  #timeLabel{min-width:100px;margin:0 4px}
+}
+@media (max-width:980px){
+  #muteBtn{display:none}      /* 극한 좁은 창: 음량 슬라이더로 대체(최소 창 960px 기준) */
+}
+/* 큰 창/전체화면: 좌·우 그룹이 양 끝에 정렬되고 가운데 여백이 균형을 유지한다 */
+
+#ytRefreshBtn{flex:0 0 34px;padding:0}
+
+#controls{padding:clamp(8px,0.8vw,18px) clamp(12px,1.2vw,28px)}
+.control-row{gap:clamp(6px,0.9vw,20px)!important}
+#controls button{font-size:clamp(13px,1vw,20px);padding:clamp(4px,0.4vw,10px)}
+#timeLabel{font-size:clamp(13px,1vw,20px)}
+.pill{min-width:clamp(110px,9vw,180px)}
+
+.yt-label{text-align:center}
+#ytRefreshBtn{flex:0 0 38px;min-width:38px}
+
+#ytPanel label{display:block;text-align:center}
+.yt-actions{display:flex;gap:6px}
+.yt-actions button{flex:1;padding:8px 4px}
+#ytRefreshBtn{flex:0 0 36px}
+
+/* ============================================================
+   v1.4.4 핀셋 패치 (지푸)
+   [패치2] PiP 미니 플레이어 — 네이티브 PiP 대신 항상 위 미니 창(본 창) 모드
+   [패치3] 영상정보(ⓘ) 패널
+   ============================================================ */
+
+/* ---------- [패치2] PiP 미니 플레이어: 사이드바·헤더를 숨기고 스테이지+컨트롤바만 ---------- */
+body.minipip #sidebar{display:none}
+body.minipip header{display:none}
+body.minipip #drawer{display:none}
+body.minipip #stage{margin:0;border-radius:0}
+body.minipip #controls{width:auto;margin:0 6px 6px;border-radius:10px}
+
+/* ---------- [패치3] 영상정보(ⓘ) 패널 ---------- */
+.info-panel{width:340px;max-width:92vw}
+.info-panel .kv{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:7px 0;font-size:12px}
+.info-panel .kv .k{flex:none;color:#94a3b8}
+.info-panel .kv .v{flex:1;min-width:0;text-align:right;color:#fff;word-break:break-all;font-variant-numeric:tabular-nums}
+.info-panel .info-empty{padding:14px 6px 4px;font-size:14px;font-weight:800;color:#fff}
+.info-panel .info-hint{padding:2px 6px 10px;font-size:12px;color:#94a3b8}
+
+body.minipip #controls{display:none}
+
+/* ============================================================
+   v1.4.7 핀셋 패치 (지푸)
+   [4-2] PiP 미니 플레이어 컴팩트 시간바 — 본 창과 '같은' #seek/#timeLabel/#playBtn 요소를
+         그대로 쓰므로 본 화면과 PiP의 시간표기·시크가 구조적으로 1:1 동기화된다.
+         (v1.4.6은 컨트롤바를 통째로 display:none 해 PiP에 시간바가 아예 없었다)
+   [3-3] 최소 창(960px) 잔여 겹침 해소 — pill/시간표시 최소폭 완화, 극한 시 자막 싱크 박스만 양보
+   ============================================================ */
+/* ---------- [4-2] miniPip: 컴팩트 타임바(본 창 요소 재사용) ---------- */
+body.minipip #controls{display:block;width:auto;margin:0 6px 6px;border-radius:10px;padding:4px 8px 6px}
+body.minipip .seek-row{padding-top:4px}
+body.minipip #seek{height:4px}
+body.minipip .control-row{gap:4px;margin-top:2px}
+body.minipip .group{gap:4px}
+body.minipip #prevBtn,body.minipip #backBtn,body.minipip #forwardBtn,body.minipip #stopBtn,body.minipip #nextBtn,
+body.minipip #infoBtn,body.minipip #shotBtn,body.minipip .speed-pill,body.minipip #volume,body.minipip .sub-sync-pill,
+body.minipip #favBtn,body.minipip #shuffleBtn,body.minipip #moreBtn,body.minipip #fullPageBtn,body.minipip #fullscreenBtn{display:none}
+body.minipip #timeLabel{min-width:84px;margin:0 6px;font-size:11px}
+body.minipip .play{width:32px;height:32px;min-width:32px;font-size:12px}
+body.minipip .icon-btn{padding:4px 5px;font-size:14px}
+/* ---------- [3-3] 극한 좁은 창 완화(최소 960px·미니 PiP 420px) ---------- */
+.pill{min-width:clamp(76px,6.5vw,150px)}
+#timeLabel{min-width:clamp(88px,7vw,152px)}
+@media (max-width:1000px){
+  .sub-sync-pill{display:none}   /* 자막 싱크는 더보기 메뉴·설정에서 동일 조작 가능 */
+}
+
+/* v1.5.1 재생 버튼 삼각형 정중앙(SVG) + NAS 모달 라운드·연한 스크롤바 */
+#playBtn{display:inline-flex;align-items:center;justify-content:center;padding:0;line-height:0}
+#playBtn svg{width:52%;height:52%;display:block;flex:0 0 auto}
+#playBtn[data-state="play"] svg{transform:translateX(6%)} /* 삼각형 광학 중심 보정 */
+.nas-card::-webkit-scrollbar{width:6px}
+.nas-card::-webkit-scrollbar-track{background:transparent;margin:14px 0}
+.nas-card::-webkit-scrollbar-thumb{background:rgba(140,150,165,.32);border-radius:999px}
+.nas-card::-webkit-scrollbar-thumb:hover{background:rgba(140,150,165,.5)}
+#nasModal{padding:18px;box-sizing:border-box}
+
+/* v1.5.3 NAS 아코디언(유튜브·Mornye 아래) + 파일 다운로드 버튼 + 메뉴 라벨 */
+nav{grid-template-columns:1fr 1fr 1fr}
+nav .nav{padding:9px 4px;font-size:13px}
+.nas-box{display:flex;flex-direction:column;gap:8px}
+.nas-banner{width:100%;text-align:center;font-weight:800;color:#fff;border:0;padding:11px 12px;border-radius:10px;cursor:pointer;position:relative;overflow:hidden;background:linear-gradient(135deg,#0ea5e9,#2563eb 55%,#1d4ed8);text-shadow:0 1px 2px rgba(0,0,0,.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -10px 18px rgba(0,0,0,.18),0 5px 14px rgba(37,99,235,.28)}
+.nas-banner::after{content:"";position:absolute;left:0;right:0;top:0;height:48%;background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.04));pointer-events:none;border-radius:inherit}
+#nasPanel{display:flex;flex-direction:column;gap:6px;max-height:42vh;overflow-y:auto;overflow-x:hidden;padding-right:2px;scrollbar-width:thin;scrollbar-color:rgba(140,150,165,.35) transparent}
+#nasPanel::-webkit-scrollbar{width:5px}
+#nasPanel::-webkit-scrollbar-thumb{background:rgba(140,150,165,.35);border-radius:999px}
+#nasPanel::-webkit-scrollbar-track{background:transparent}
+.nas-acc-empty{margin:2px 0;color:var(--muted);font-size:12px;line-height:1.45}
+.nas-acc-row{display:flex;gap:6px;align-items:stretch}
+.nas-acc-server,.nas-acc-file{flex:1 1 auto;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px 10px;font-size:13px}
+.nas-acc-file.active{border-color:var(--accent);background:#e9f8ea}
+body[data-theme="black"] .nas-acc-file.active,body[data-theme="oled"] .nas-acc-file.active,body[data-theme="cinema"] .nas-acc-file.active{background:#132a16}
+.nas-acc-del{flex:0 0 auto;padding:8px 10px;color:#ff8a80}
+.nas-add{width:100%;font-weight:700;padding:9px 10px}
+.nas-download-status{font-size:12px;color:var(--muted);line-height:1.45;word-break:break-all}
+.file-row{display:flex;gap:6px;flex:0 0 auto}
+.file-row .file-item{flex:1 1 auto;min-width:0}
+.file-download{flex:0 0 auto;min-width:38px;padding:8px 6px;font-weight:800;font-size:12px}
+.file-download:disabled{opacity:.75;cursor:wait}
+.menu-label{padding:7px 10px 3px;font-size:11px;font-weight:800;color:#94a3b8;letter-spacing:.02em}
+
+
+/* ============================================================
+   v1.5.4 하단 UI 적응형 — 현재 배치를 기본으로, 창이 넓어지면
+   컨트롤 자체는 늘리지 않고 그룹 간 간격이 벌어져 채운다.
+   시간바(seek)는 전폭이라 남는 폭을 그대로 흡수한다.
+   기본 창/넓은 창/전체화면 모두 같은 규칙(clamp 상한)으로 균형 유지.
+   ============================================================ */
+.control-row{justify-content:space-between;gap:clamp(6px,1.4vw,34px)!important}
+.group{gap:clamp(4px,0.9vw,20px)}
+.group-left{flex:0 1 auto}
+.group-right{flex:0 1 auto;margin-left:0;justify-content:flex-end}
+.spacer{display:block;flex:1 1 auto;min-width:0}
+#volume{width:clamp(52px,7vw,140px)}
+.pill{min-width:clamp(82px,7.5vw,168px)}
+#timeLabel{min-width:clamp(96px,9vw,176px)}
+body.minipip .control-row{gap:4px!important}
+body.minipip .group{gap:4px}
+body.minipip .spacer{display:none}
+@media (max-width:1100px){
+  .control-row{gap:6px!important}
+  .group{gap:3px}
+  #volume{width:56px}
+}
+
+/* v1.5.5 하단 양 사이드 재체크: spacer가 중간 벙뜸을 전부 먹지 않게 상한을 두고,
+   남는 폭은 space-between이 양쪽 그룹 간격으로 나눠 갖는다(기본/풀페이지/큰 모니터 공통) */
+.spacer{flex:1 1 auto;min-width:0;max-width:clamp(0px,6vw,120px)}
+body.minipip .spacer{display:none;max-width:none}
+
+/* v1.5.7 하단 UI 겹침 제거: 버튼이 flex로 찌그러져 재생 버튼이 뒤로10초와 겹치고
+   종료(✕)가 폭 0으로 사라지던 문제. 왼쪽 그룹 버튼은 고정 폭(flex:none),
+   순서 뒤로가기→뒤로10초→재생→앞으로10초→정지→다음→종료→시계.
+   좁은 창에서는 겹치는 대신 부차 버튼부터 숨긴다. */
+.group-left>*{flex:0 0 auto;overflow:visible}
+.group-right>*{flex:0 0 auto}
+.group{gap:clamp(4px,0.55vw,10px)}
+#quitBtn{flex:0 0 auto;min-width:34px;overflow:visible}
+#playBtn{flex:0 0 auto;margin:0 2px}
+#backBtn,#forwardBtn{flex:0 0 auto;min-width:42px}
+#volume{flex:0 1 auto;min-width:0}
+.pill{flex:0 1 auto;min-width:0}
+@media (max-width:1400px){#volume{display:none}}
+@media (max-width:1200px){.sub-sync-pill{display:none}#shotBtn{display:none}}
+@media (max-width:1050px){#pipBtn{display:none}.speed-pill{display:none}}
+body.minipip .group{gap:4px}
+
+/* v1.5.8 하단 UI 순서: 뒤로가기→뒤로10초→재생→앞으로10초→다음곡→중지→시계,
+   앱 종료(✕)는 제일 우측 끝(전체화면 오른쪽). 겹침 방지 고정 폭 유지. */
+.group-right #quitBtn{flex:0 0 auto;min-width:34px;margin-left:clamp(2px,0.4vw,8px)}
+
+/* v1.6.1 설정 변경 시 검정화면 방지: 마지막 프레임을 비디오 위에 유지 */
+#freezeFrame{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:2;pointer-events:none;transition:opacity .18s ease}
+#freezeFrame[hidden]{display:none}
+/* v1.6.1 자막 위치 %: subtitlePos 92% = 하단에서 8% (CSS 변수로 실시간) */
+#subLayer{bottom:var(--sub-bottom,8%)}
+body.audio-mode #subLayer{bottom:var(--sub-bottom,8%) !important}
+/* v1.6.1 더보기 자막 설정 박스: 버튼이 박스 하단에 다 차고 잘리지 않게 */
+.sub-panel{max-height:calc(100vh - 16px);overflow-y:auto;box-sizing:border-box}
+.sub-panel .row.more-row{margin:12px 0 0}
+.sub-panel #qsMore{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:9px;background:rgba(255,255,255,.94);color:#17202a;border:0;font-weight:700;cursor:pointer}
+.sub-panel #qsMore:hover{background:#fff}
+/* v1.6.1 자막 그라데이션: 단어별 진행 그라데이션(배경 클립) */
+#subLayer .w.grad{color:transparent;-webkit-background-clip:text;background-clip:text;text-shadow:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.9))}
+.lyr-line .w.grad{color:transparent;-webkit-background-clip:text;background-clip:text;text-shadow:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.9))}
+/* v1.6.1 자막 없음 선택창 */
+.sub-ask{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1200;width:min(420px,92vw);background:rgba(24,24,28,.98);color:#e5e7eb;border:1px solid #2f2f36;border-radius:14px;padding:18px;box-shadow:0 18px 54px rgba(0,0,0,.6)}
+.sub-ask h3{margin:0 0 8px;font-size:16px}
+.sub-ask p{margin:0 0 14px;color:#cbd5e1;font-size:13px;line-height:1.5}
+.sub-ask .acts{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.sub-ask button{padding:11px 8px;border-radius:9px;border:1px solid #2f2f36;background:rgba(255,255,255,.08);color:#fff;font-weight:700;cursor:pointer}
+.sub-ask button:hover{background:rgba(21,155,6,.35)}
+
+/* v1.6.1 전체화면 하단 UI: 바 폭을 캡해 가운데 정렬, 중간 공백을 줄이고
+   남는 폭은 그룹 안 간격으로 나눠 균형을 잡는다. 큰 모니터도 같은 방향. */
+body.fs #controls{width:min(1680px,calc(100% - 32px));margin:0 auto 12px}
+body.fs .control-row{justify-content:space-between;gap:clamp(10px,1.2vw,28px)!important}
+body.fs .group{gap:clamp(6px,0.7vw,16px)}
+body.fs .spacer{max-width:clamp(0px,3vw,64px)}
+@media (min-width:1900px){
+  #controls{width:min(1760px,calc(100% - 24px));margin-left:auto;margin-right:auto}
+  .spacer{max-width:80px}
+}
+
+/* v1.6.3 자막 색상 팔레트: 자주 쓰는 색 먼저, 전체 색상은 아래에서.
+   고르는 순간 미리보기와 실제 자막에 동시 적용된다. */
+.color-field{margin:10px 0}
+.color-label{display:block;font-size:13px;font-weight:700;margin-bottom:6px}
+.palette{display:flex;flex-wrap:wrap;gap:7px}
+.palette .swatch{width:27px;height:27px;border-radius:50%;border:2px solid rgba(128,128,128,.45);padding:0;cursor:pointer;flex:0 0 auto}
+.palette .swatch:hover{transform:scale(1.12)}
+.palette .swatch.active{border-color:#fff;box-shadow:0 0 0 2px #159B06,0 0 0 4px rgba(21,155,6,.35)}
+.color-more{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;opacity:.85;cursor:pointer}
+.color-more input[type="color"]{width:38px;height:26px;padding:0;border:0;background:transparent;cursor:pointer}
+.sub-preview{margin:10px 0 4px;padding:12px 10px;border-radius:10px;background:#111318;color:#fff;text-align:center;font-weight:800;font-size:19px;text-shadow:0 2px 6px #000}
+.sub-preview .sub-preview-on{color:#159B06}
+.sub-panel .palette{gap:6px;margin:4px 0}
+.sub-panel .palette .swatch{width:24px;height:24px}
+.sub-panel .sub-preview{font-size:16px;padding:9px 8px}
+
+/* v1.6.3 전체화면 하단 정렬: 왼쪽 바가 사라지면 그룹이 양끝에 붙고
+   가운데만 비던 것을, 두 그룹이 폭을 반씩 나눠 갖고 안에서 고르게
+   퍼지도록(space-evenly) 바꿔 간격이 전체에 균일하게 나눠진다. */
+body.fs .control-row{justify-content:space-between}
+body.fs .spacer{display:none}
+body.fs .group-left{flex:1 1 0;min-width:0;justify-content:space-evenly}
+body.fs .group-right{flex:1 1 0;min-width:0;justify-content:space-evenly;margin-left:0}
+
+/* v1.6.4 기본 UI 음량 슬라이더 복원: ≤1400px에서 숨기던 규칙이 기본 창
+   (사이드바 포함 폭)에서 슬라이더를 없앴다. 숨기지 않고 폭만 줄인다.
+   풀페이지·전체화면은 원래 보이던 그대로 둔다. */
+@media (max-width:1400px){#volume{display:inline-block;width:56px}}
+@media (max-width:1200px){#volume{display:inline-block;width:46px}}
+@media (max-width:1050px){#volume{display:inline-block;width:40px}}
+body.minipip #volume{display:none}
+/* v1.6.4 전체화면 UI 적응형 라운드 스퀘어: 폭 캡(1680/1760px)을 풀어
+   14/22/32인치 모두 화면 폭을 따라가고, 양쪽 여백만 clamp로 남긴다.
+   두 그룹 space-evenly로 중간 공백을 전체 간격에 균일하게 나눈다. */
+body.fs #controls{width:calc(100% - clamp(24px,3vw,64px));margin:0 auto clamp(10px,1.2vh,18px);border-radius:18px;padding:clamp(8px,0.9vw,18px) clamp(14px,1.6vw,34px) clamp(10px,1vw,20px)}
+body.fs .group{gap:clamp(6px,0.9vw,22px)}
+body.fs #controls button{font-size:clamp(14px,1.05vw,22px)}
+body.fs .play{width:clamp(40px,3vw,56px);height:clamp(40px,3vw,56px)}
+body.fs #timeLabel{font-size:clamp(13px,1vw,20px)}
+body.fs #volume{width:clamp(64px,7vw,150px)}
+@media (min-width:1900px){
+  #controls{width:calc(100% - 48px);margin-left:auto;margin-right:auto;border-radius:18px}
+  .spacer{max-width:80px}
+}
+/* v1.6.4 NAS 팝업 탐색 */
+#nasBrowseModal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2100;display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box}
+#nasBrowseModal[hidden]{display:none}
+.nas-browse-card{background:var(--panel,#fff);color:inherit;border-radius:18px;padding:16px;width:min(640px,94vw);max-height:min(calc(100vh - 90px),760px);display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(0,0,0,.4)}
+.nas-browse-head{display:flex;align-items:center;gap:10px}
+.nas-browse-head>button{flex:0 0 auto;width:38px;height:38px;border-radius:10px;font-size:17px;cursor:pointer}
+.nas-browse-head>button:disabled{opacity:.35;cursor:default}
+.nas-browse-titles{flex:1 1 auto;min-width:0}
+.nas-browse-titles h3{margin:0;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nas-browse-titles p{margin:2px 0 0;font-size:12px;color:var(--muted,#888);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#nasBrowseSearch{margin-top:12px;width:100%;box-sizing:border-box;padding:10px 12px;border-radius:9px;border:1px solid rgba(127,127,127,.4)}
+.nas-browse-list{margin-top:10px;overflow-y:auto;overflow-x:hidden;min-height:120px;scrollbar-width:thin;scrollbar-color:rgba(140,150,165,.35) transparent}
+.nas-browse-list::-webkit-scrollbar{width:6px}
+.nas-browse-list::-webkit-scrollbar-thumb{background:rgba(140,150,165,.32);border-radius:999px}
+.nas-browse-row{display:flex;gap:6px;align-items:stretch;margin-bottom:5px}
+.nas-browse-item{flex:1 1 auto;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:10px 12px;font-size:14px;border-radius:9px;cursor:pointer}
+.nas-browse-item.active{border-color:var(--accent);background:#e9f8ea}
+body[data-theme="black"] .nas-browse-item.active,body[data-theme="oled"] .nas-browse-item.active,body[data-theme="cinema"] .nas-browse-item.active{background:#132a16}
+.nas-browse-empty{color:var(--muted,#888);font-size:13px;padding:18px 4px;text-align:center}
+#nasBrowseMore{margin-top:8px;padding:10px;border-radius:9px;font-weight:700;cursor:pointer}
+.nas-browse-status{margin-top:10px;font-size:12px;color:var(--muted,#888);line-height:1.45;word-break:break-all}
+#nasServersSettings details{border:1px solid rgba(127,127,127,.3);border-radius:10px;padding:10px 12px;margin-top:8px}
+#nasServersSettings summary{font-weight:800;cursor:pointer}
+#nasServersSettings .nas-item-actions{display:flex;gap:8px;margin-top:10px}
+#nasServersSettings .nas-item-actions button{flex:1;padding:9px;border-radius:8px;font-weight:700;cursor:pointer}
+/* v1.6.5 AI 자막 / OpenSubtitles 팝업 */
+.ai-sub-head{margin:18px 0 8px;font-size:14px;color:inherit}
+.ai-hint{font-size:12px;color:var(--muted,#888);line-height:1.5;margin:6px 0}
+#opensubModal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2200;display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box}
+#opensubModal[hidden]{display:none}
+.opensub-item{display:flex;flex-direction:column;gap:2px;white-space:normal}
+.opensub-name{font-weight:700;word-break:break-all}
+.opensub-meta{font-size:12px;color:var(--muted,#888)}
+.search-tabs{display:flex;gap:8px;margin-top:12px}
+.search-tab{flex:1;padding:10px;border-radius:10px;font-weight:800;cursor:pointer}
+.search-tab.active{border-color:var(--accent,#159B06);background:#e9f8ea}
+body[data-theme="black"] .search-tab.active,body[data-theme="oled"] .search-tab.active,body[data-theme="cinema"] .search-tab.active{background:#132a16}
+.torrent-search-row{display:flex;gap:8px;margin-top:10px}
+.torrent-search-row input{flex:1 1 auto;min-width:0;padding:10px 12px;border-radius:9px;border:1px solid rgba(127,127,127,.4)}
+.torrent-search-row button{flex:0 0 auto;padding:10px 16px;border-radius:9px;font-weight:800;cursor:pointer}
+.magnet-copy{flex:0 0 auto;padding:10px 12px;font-size:13px;font-weight:700;white-space:nowrap}
+
+/* v1.6.6 NAS 주소 넘침 / AI 버튼 / Whisper 2열 / 검색 옵션 합본 */
+#drawer{box-sizing:border-box}
+#drawer *,#nasModal *,#nasBrowseModal *,#opensubModal *{box-sizing:border-box;min-width:0}
+#drawer select,#drawer input{box-sizing:border-box;max-width:100%}
+#nasServersSettings,#nasServers{max-width:100%;overflow:hidden}
+#nasServersSettings details,#nasServers details{max-width:100%;overflow:hidden;overflow-wrap:anywhere;word-break:break-all}
+#nasServersSettings summary,#nasServers summary{overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
+#nasServersSettings details>div,#nasServers details>div{overflow-wrap:anywhere;word-break:break-all;line-height:1.45;margin-top:6px}
+.nas-acc-server{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.drawer-actions.ai-actions{grid-template-columns:1fr}
+#aiTranslateBtn{width:100%;padding:13px 16px;font-size:15px;font-weight:900;color:var(--text);border:1.5px solid var(--accent,#159B06);border-radius:10px;cursor:pointer;background:rgba(21,155,6,.10)}
+#aiTranslateBtn:hover{background:rgba(21,155,6,.20)}
+.whisper-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.whisper-grid p{margin:0;padding:9px 10px;border:1px solid var(--border);border-radius:9px;font-size:12.5px;line-height:1.45;overflow-wrap:anywhere;word-break:break-all}
+.drawer-actions.whisper-actions,.drawer-actions.search-actions{margin:10px 0}
+.drawer-actions.whisper-actions button,.drawer-actions.search-actions button{padding:11px 8px;font-weight:800;white-space:normal;overflow-wrap:anywhere;border-radius:9px;cursor:pointer}
+.save-path{overflow-wrap:anywhere;word-break:break-all}
+.search-keys{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.search-keys label{margin:8px 0 !important}
+@media (max-width:420px){.search-keys{grid-template-columns:1fr}}
+.sub-ask{z-index:2300}
+.sub-ask .acts{grid-template-columns:1fr 1fr}
+.sub-ask .save-line{font-size:12px;color:#94a3b8;overflow-wrap:anywhere;word-break:break-all}
+.sub-ask .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.25);border-top-color:#2ee66b;border-radius:50%;animation:subspin .8s linear infinite;vertical-align:-2px;margin-right:7px}
+@keyframes subspin{to{transform:rotate(360deg)}}
+/* v1.6.6 정보창 정렬: 초대코드·로그 내보내기 버튼 우측 쏠림 방지 */
+.info{text-align:left;overflow-wrap:anywhere}
+.info p{margin:0 0 8px;line-height:1.6}
+.info .drawer-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0;width:100%}
+.info .drawer-actions button{width:100%;min-width:0;padding:11px 8px;text-align:center;font-weight:800;white-space:normal;overflow-wrap:anywhere;border-radius:9px;cursor:pointer}
+.drawer-actions button{min-width:0}
+
+/* v1.6.7 AI 버튼 전체 폭·차분하게 / Whisper 다운로드 한 줄 / 저장 위치 개별 설정 */
+.info .drawer-actions.ai-actions{grid-template-columns:1fr;width:100%}
+.info .drawer-actions.ai-actions #aiTranslateBtn{width:100%;padding:12px 16px;font-size:14.5px;font-weight:800;color:var(--text);background:var(--input-bg);border:1px solid var(--border);border-radius:10px;box-shadow:none;white-space:nowrap}
+.info .drawer-actions.ai-actions #aiTranslateBtn:hover{background:rgba(127,127,127,.10)}
+.info .drawer-actions.whisper-actions{grid-template-columns:1fr;width:100%}
+.info .drawer-actions.whisper-actions button{width:100%;white-space:nowrap;overflow-wrap:normal;word-break:keep-all}
+.save-dir{margin:8px 0 4px}
+.save-dir .save-path{margin:0 0 7px}
+.save-dir-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.save-dir-actions button{width:100%;min-width:0;padding:9px 8px;border-radius:9px;font-weight:750;white-space:nowrap;cursor:pointer}
+.search-keys{grid-template-columns:1fr}
+
+.sub-ask .sub-progress{display:block;height:9px;margin:12px 0 7px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden}
+.sub-ask .sub-progress-bar{display:block;height:100%;width:0;border-radius:inherit;background:#2ee66b;transition:width .25s ease}
+.sub-ask .sub-progress-pct{display:block;text-align:right;font-size:13px;font-weight:800;color:#e5e7eb}

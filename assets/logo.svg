@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="ToDa Player logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101820"/>
+      <stop offset="0.55" stop-color="#05070a"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <linearGradient id="play" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#35C759"/>
+      <stop offset="0.55" stop-color="#159B06"/>
+      <stop offset="1" stop-color="#0F7304"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f8d477"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="4"/>
+  <!-- T stem + D bowl formed around the play mark -->
+  <path d="M118 132h176v54H226v190h-58V186h-50z" fill="#ffffff"/>
+  <path d="M238 132h58c72 0 118 48 118 124s-46 124-118 124h-58v-54h54c40 0 64-27 64-70s-24-70-64-70h-54z" fill="#ffffff"/>
+  <path d="M218 196l112 60-112 60z" fill="url(#play)"/>
+  <rect x="118" y="404" width="276" height="18" rx="9" fill="url(#gold)"/>
+</svg>

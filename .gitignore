@@ -1,0 +1,10 @@
+node_modules/
+release/
+dist/
+engine/
+*.exe
+*.apk
+*.keystore
+*.idsig
+data/
+*.log

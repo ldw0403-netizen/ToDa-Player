@@ -1,0 +1,11 @@
+{
+  "author": "기쁜날의왈츠 <ldw0403@gmail.com>",
+  "description": "ToDa Player - full codec video player by 기쁜날의왈츠",
+  "license": "UNLICENSED",
+  "main": "src/main.js",
+  "name": "toda-player",
+  "version": "1.7.0",
+  "dependencies": {
+    "koffi": "^3.5.1"
+  }
+}

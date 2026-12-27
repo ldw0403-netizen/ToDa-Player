@@ -1,0 +1,60 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('toda', {
+  getState: () => ipcRenderer.invoke('state:get'),
+  resolveLink: (url) => ipcRenderer.invoke('link:resolve', url),
+  clearRecent: () => ipcRenderer.invoke('recent:clear'),
+  addRecent: (file) => ipcRenderer.invoke('recent:add', file),
+  saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  openAudio: () => ipcRenderer.invoke('dialog:openAudio'),
+  openFiles: () => ipcRenderer.invoke('dialog:openFiles'),
+  openFolder: () => ipcRenderer.invoke('dialog:openFolder'),
+  openSubtitle: () => ipcRenderer.invoke('dialog:openSubtitle'),
+  play: (file) => ipcRenderer.invoke('player:play', file),
+  // command(command, value, value2): 범용 mpv 속성 제어(set/add/mult/cycleProp) 지원
+  command: (command, value, value2) => ipcRenderer.invoke('player:command', command, value, value2),
+  setKaraoke: (data) => ipcRenderer.send('player:karaoke', data),
+  setVideoBounds: (bounds) => ipcRenderer.send('player:bounds', bounds),
+  setFullscreen: (value) => ipcRenderer.invoke('window:fullscreen', value),
+  setFullPage: (value) => ipcRenderer.invoke('window:fullpage', value),
+  // v1.4.4 [패치2] PiP 미니 플레이어 — 본 창을 항상 위 미니 플레이어로 토글
+  setMiniPip: (value) => ipcRenderer.invoke('window:miniPip', value),
+  openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+  openNas: (url) => ipcRenderer.invoke('nas:open', url),
+  // v1.4.8지푸 [수정2] NAS 통합 목록·재생(QuickConnect/SMB/WebDAV/FTP/FTPS 동일 경로)
+  nasConnect: (cfg) => ipcRenderer.invoke('nas:connect', cfg),
+  downloadNas: (item) => ipcRenderer.invoke('nas:download', item),
+  cancelNasDownload: (url) => ipcRenderer.invoke('nas:download-cancel', url),
+  onNasDownloadProgress: (callback) => ipcRenderer.on('nas:download-progress', (_event, data) => callback(data)),
+  openMornye: () => ipcRenderer.invoke('mornye:open'),
+  listMornye: () => ipcRenderer.invoke('mornye:list'),
+  launchMornye: () => ipcRenderer.invoke('mornye:launch'),
+  pickMornyeFolder: () => ipcRenderer.invoke('mornye:pickFolder'),
+  downloadYoutube: (url) => ipcRenderer.invoke('youtube:download', url),
+  // v1.3.3 [패치1] opts.refresh=true면 캐시 우회(수동 새로고침), sessionId로 스크롤 점진 수집
+  searchYoutube: (q, opts) => ipcRenderer.invoke('youtube:search', q, opts),
+  searchYoutubeMore: (sessionId) => ipcRenderer.invoke('youtube:searchMore', sessionId),
+  hideVideo: () => ipcRenderer.send('player:hideVideo'),
+  // v1.4.7 [패치 4-1] 드래그&드롭: 폴더 판별·폴더 스캔·실제 파일 경로(Electron 45 File.path 대체)
+  isDir: (p) => ipcRenderer.invoke('fs:isDir', p),
+  scanFolder: (dir) => ipcRenderer.invoke('fs:scanFolder', dir),
+  pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
+  translateSubtitle: (payload) => ipcRenderer.invoke('ai:translate', payload),
+  whisperStatus: () => ipcRenderer.invoke('ai:whisperStatus'),
+  whisperGenerate: (file) => ipcRenderer.invoke('ai:whisperGenerate', file),
+  whisperDownload: (force) => ipcRenderer.invoke('ai:whisperDownload', !!force),
+  onWhisperProgress: (callback) => ipcRenderer.on('ai:whisperProgress', (_event, data) => callback(data)),
+  onSubtitleProgress: (callback) => ipcRenderer.on('ai:subtitleProgress', (_event, data) => callback(data)),
+  exportLog: () => ipcRenderer.invoke('log:export'),
+  torrentSearch: (payload) => ipcRenderer.invoke('torrent:search', payload),
+  openMagnet: (payload) => ipcRenderer.invoke('torrent:openMagnet', payload),
+  pickSaveFolder: (kind) => ipcRenderer.invoke('subtitle:pickSaveFolder', kind),
+  resetSaveFolder: (kind) => ipcRenderer.invoke('subtitle:resetSaveFolder', kind),
+  opensubSearch: (payload) => ipcRenderer.invoke('opensub:search', payload),
+  opensubDownload: (payload) => ipcRenderer.invoke('opensub:download', payload),
+  // 앱 종료 (이슈 6: 종료 버튼)
+  saveScreenshot: (name, bytes) => ipcRenderer.invoke('screenshot:save', name, bytes),
+  quit: () => ipcRenderer.send('app:quit'),
+  onPlayerEvent: (callback) => ipcRenderer.on('player:event', (_event, data) => callback(data)),
+  onOpenFile: (callback) => ipcRenderer.on('app:openFile', (_event, file) => callback(file))
+});
