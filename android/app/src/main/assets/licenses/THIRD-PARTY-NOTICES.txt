@@ -1,0 +1,22 @@
+ToDa Player third-party notices
+
+YouTube extraction runtime
+- yt-dlp 2026.12.12 (bundled script; may be updated in-app from the official yt-dlp GitHub releases)
+  Project: https://github.com/yt-dlp/yt-dlp
+  License: Unlicense (yt-dlp project code), with third-party components under their own licenses as documented by the yt-dlp project.
+- youtubedl-android 0.18.1 runtime packaging (Python/QuickJS native runtime layout)
+  Project: https://github.com/yausername/youtubedl-android
+  License: GPL-3.0
+- Python 3.12
+  Project: https://www.python.org/
+  License: Python Software Foundation License
+- QuickJS
+  Project: https://bellard.org/quickjs/
+  License: MIT
+
+Playback engine
+- libmpv / mpv and FFmpeg are bundled for local and network playback.
+  Projects: https://mpv.io/ and https://ffmpeg.org/
+  Licenses: see the mpv and FFmpeg project license documentation for the exact build configuration.
+
+This notice is included for attribution. It does not grant rights in YouTube content or services.

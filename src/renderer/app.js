@@ -605,6 +605,7 @@ function updateSubProgress(kind, percent, message) {
   }
   const status = $(kind === 'whisper' ? 'whisperStatus' : 'aiStatus');
   if (status && message) status.textContent = message;
+  if (kind === 'syncfix') { const sf = $('syncFixStatus'); if (sf && message) sf.textContent = message; }
 }
 if (window.toda && window.toda.onSubtitleProgress) window.toda.onSubtitleProgress((d) => {
   if (d && d.kind) updateSubProgress(d.kind, d.percent, d.message);
@@ -634,6 +635,74 @@ async function runWhisper(file) {
   }
   if (win.isConnected) showSubWindow('Whisper 생성 실패', esc((r && r.error) || '원인을 확인해 주세요.'), [{ id: 'ok', label: '확인' }]);
   openAiDrawer('Whisper 생성 실패: ' + ((r && r.error) || '원인을 확인해 주세요.'));
+}
+/* 자막 싱크 자동수정: 음성 구간(VAD)과 현재 자막 타이밍을 비교해
+   전체 오프셋+드리프트를 맞춘다. 수동 싱크(±)가 걸려 있으면 그만큼
+   이동한 자막을 기준으로 분석하고, 적용 후 수동 싱크는 0으로 되돌린다. */
+let syncFixRunning = false;
+function syncFixFail(msg) {
+  const sf = $('syncFixStatus'); if (sf) sf.textContent = msg;
+  showSubWindow('자막 싱크 자동수정', esc(msg), [{ id: 'ok', label: '확인' }]);
+}
+async function runSubtitleSyncFix() {
+  if (syncFixRunning) { toast('자막 싱크 자동수정이 이미 진행 중이에요.'); return; }
+  const file = state.current;
+  if (!file) return syncFixFail('재생 중인 영상이 없어요. 먼저 로컬 영상을 재생해 주세요.');
+  if (ytMode()) return syncFixFail('유튜브 영상은 자막 싱크 자동수정을 쓸 수 없어요. 로컬 파일로 받아서 재생해 주세요.');
+  if (isNasFile(file)) return syncFixFail('NAS 직접 재생에서는 자막 싱크 자동수정을 쓸 수 없어요. NAS에서 다운로드한 뒤 로컬 파일로 재생해 주세요.');
+  if (/^https?:\/\//i.test(file)) return syncFixFail('URL 스트림은 자막 싱크 자동수정을 쓸 수 없어요. 로컬 파일로 재생해 주세요.');
+  if (!state.lyrics || state.lyrics.length < 8) return syncFixFail('현재 자막이 없거나 너무 적어요(' + ((state.lyrics || []).length) + '줄). 자막을 먼저 연결해 주세요.');
+  if (!window.toda || !window.toda.subtitleSyncFix) return syncFixFail('자막 싱크 자동수정을 쓸 수 없어요.');
+  const manualDelay = subSyncVal();
+  const cues = state.lyrics.map((c) => ({ start: c.start + manualDelay, end: c.end + manualDelay, text: c.text }));
+  syncFixRunning = true;
+  const win = subProgressWindow('자막 싱크 자동수정 중', '음성 구간을 분석하고 있어요. 영상 길이에 따라 시간이 걸릴 수 있어요. 0%', 'syncfix');
+  const sf = $('syncFixStatus'); if (sf) sf.textContent = '자막 싱크 자동수정 중이에요… 0%';
+  const r = await window.toda.subtitleSyncFix({
+    file, cues, audioTrack: state.tracks ? state.audioTrack : null
+  }).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  syncFixRunning = false;
+  const signed = (v) => (v >= 0 ? '+' : '') + Number(v || 0).toFixed(2) + '초';
+  if (r && r.ok && r.cues && r.cues.length) {
+    const appliedNow = state.current === file;
+    if (appliedNow) {
+      state.lyrics = r.cues; renderLyricsWindow._sig = null;
+      setSubSync(0, true); // 수정 자막에 이미 반영됐으니 수동 싱크 초기화
+      refreshCue();
+    }
+    const driftLine = r.usedDrift
+      ? '드리프트: 시간당 ' + signed(r.driftSecPerHour) + ' (영상 전체 ' + signed(r.driftTotalSec) + ')'
+      : '드리프트: 없음 (전체 오프셋만 수정)';
+    const body = (r.alreadySynced ? '이미 싱크가 잘 맞고 있어요.<br>' : '') +
+      '오프셋 시작 ' + signed(r.offsetStart) + ' · 중간 ' + signed(r.offsetMid) + ' · 끝 ' + signed(r.offsetEnd) + '<br>' +
+      driftLine + '<br>' +
+      '신뢰도 ' + Math.round((r.confidence || 0) * 100) + '% (유사도 ' + Number(r.score || 0).toFixed(2) + ')<br>' +
+      (appliedNow ? '현재 재생에 바로 적용했어요.' : '재생 중인 영상이 바뀌어 현재 화면에는 적용하지 않았어요.') +
+      '<br><span class="save-line">저장 위치: ' + esc(r.file) + (r.savedToFallback ? ' (영상 폴더에 쓸 수 없어 저장 폴더로 옮겼어요)' : '') + '</span>';
+    if (win.isConnected) showSubWindow('자막 싱크 자동수정 완료', body, [{ id: 'ok', label: '확인' }]);
+    if (sf) sf.textContent = '완료: 오프셋 ' + signed(r.offsetMid) + ', ' + driftLine + ', 신뢰도 ' + Math.round((r.confidence || 0) * 100) + '%. 저장 위치: ' + r.file;
+    toast('자막 싱크 자동수정 완료 (신뢰도 ' + Math.round((r.confidence || 0) * 100) + '%)');
+    return;
+  }
+  if (r && r.needsConfirm && r.cues && r.cues.length) {
+    const body = esc(r.error || '') + '<br>후보 오프셋 ' + signed(r.offsetMid) +
+      ' · 신뢰도 ' + Math.round((r.confidence || 0) * 100) + '%<br>' +
+      '후보 자막은 저장해 뒀어요. 현재 재생에 적용할까요?<br>' +
+      '<span class="save-line">저장 위치: ' + esc(r.file) + '</span>';
+    if (sf) sf.textContent = '후보 준비: 오프셋 ' + signed(r.offsetMid) + ', 신뢰도 ' + Math.round((r.confidence || 0) * 100) + '%. 적용 여부를 선택해 주세요.';
+    showSubWindow('자막 싱크 후보', body, [
+      { id: 'apply', label: '적용하기', run: () => {
+          if (state.current === file) { state.lyrics = r.cues; renderLyricsWindow._sig = null; setSubSync(0, true); refreshCue(); }
+          toast('자막 싱크 후보를 적용했어요.');
+          if (sf) sf.textContent = '적용 완료: 오프셋 ' + signed(r.offsetMid) + '. 저장 위치: ' + r.file;
+        } },
+      { id: 'skip', label: '적용 안 함' }
+    ]);
+    return;
+  }
+  const msg = (r && r.error) || '원인을 확인해 주세요.';
+  if (win.isConnected) showSubWindow('자막 싱크 자동수정 중단', esc(msg), [{ id: 'ok', label: '확인' }]);
+  if (sf) sf.textContent = '중단: ' + msg;
 }
 async function runAiTranslate(file) {
   const model = normalizeAiModel(state.settings.aiModel);
@@ -1137,6 +1206,7 @@ function openMoreMenu(anchor) {
       { label: '싱크 +0.1s (늦게)', keepOpen: true, action: () => setSubSync(subSyncVal() + 0.1) },
       { label: '싱크 −0.1s (빠르게)', keepOpen: true, action: () => setSubSync(subSyncVal() - 0.1) },
       { label: '싱크 초기화', keepOpen: true, action: () => setSubSync(0) },
+      { label: '자막 싱크 자동수정', action: () => runSubtitleSyncFix() },
       { label: '자막 트랙 전환', keepOpen: true, action: () => cycleSubtitleTrack() },
       { label: '색상·배경 설정…', action: () => { const r = anchor.getBoundingClientRect(); openSubSettings(r.left, r.top); } }
     ] },
@@ -2139,6 +2209,7 @@ $('aiTranslateBtn').onclick = async () => {
     if (win.isConnected) showSubWindow('AI 번역 실패', esc((r && r.error) || '응답을 자막으로 읽지 못했어요.'), [{ id: 'ok', label: '확인' }]);
   }
 };
+$('syncFixBtn').onclick = () => runSubtitleSyncFix();
 $('whisperBtn').onclick = async () => {
   const st = await refreshWhisperStatus();
   if (!st) { $('whisperStatus').textContent = 'Whisper 상태를 확인할 수 없어요.'; return; }

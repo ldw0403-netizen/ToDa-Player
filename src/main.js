@@ -66,6 +66,8 @@ function migratePortableData() {
 const { searchFirstPage, fetchNextPage, searchYouTubeVideos, YT_USER_AGENT, YT_ACCEPT_LANGUAGE } = require('./yt-search');
 // v1.4.8지푸 [수정2] NAS 통합 모듈 — QuickConnect/SMB/WebDAV/FTP/FTPS를 한 목록·재생 경로로
 const { nasConnect } = require('./nas');
+// 자막 싱크 자동수정 코어(에너지 VAD + 오프셋/드리프트 추정)
+const subtitleSync = require('./subtitle-sync');
 
 
 /* NAS 릴레이 세션 레지스트리: 자격증명·쿠키는 메인 프로세스에만 둔다(재생목록·localStorage 미노출).
@@ -1778,6 +1780,148 @@ ipcMain.handle('subtitle:resetSaveFolder', (_e, kind) => {
   settings[key] = ''; saveState();
   return { ok: true, dir: subtitleSaveDir(kind), saveDirs: subtitleSaveDirs() };
 });
+
+/* 자막 싱크 자동수정: 로컬 영상의 오디오를 ffmpeg로 16kHz mono PCM으로
+   뽑아 에너지 VAD 음성 구간을 만들고, 현재 자막 타이밍과 비교해 전체
+   오프셋+드리프트를 추정한다. Whisper 모델 없이 동작한다.
+   신뢰도가 낮으면 적용하지 않고 사유를 돌려준다. 원본 자막은 덮어쓰지
+   않고 영상 옆에 <이름>.syncfix.srt 새 파일로 저장한다(쓰기 불가 시
+   AI 자막 저장 폴더로 폴백). */
+let subtitleSyncFixRunning = false;
+ipcMain.handle('ai:subtitleSyncFix', async (e, payload) => {
+  const file = String((payload && payload.file) || '');
+  const cues = Array.isArray(payload && payload.cues) ? payload.cues.slice(0, 20000) : [];
+  const sendProgress = (percent, message) => {
+    try { e.sender.send('ai:subtitleProgress', { kind: 'syncfix', percent: Math.max(0, Math.min(100, Math.round(percent))), message }); } catch {}
+  };
+  if (subtitleSyncFixRunning) return { ok: false, error: '자막 싱크 자동수정이 이미 진행 중이에요. 끝날 때까지 기다려 주세요.' };
+  if (!file) return { ok: false, error: '재생 중인 영상이 없어요. 먼저 로컬 영상을 재생해 주세요.' };
+  if (/^youtube:/i.test(file)) return { ok: false, error: '유튜브 영상은 자막 싱크 자동수정을 쓸 수 없어요. 로컬 파일로 받아서 재생해 주세요.' };
+  if (/127\.0\.0\.1:47821\/nasfile\//.test(file) || /^(smb|ftp|ftps|webdav):/i.test(file)) return { ok: false, error: 'NAS 직접 재생에서는 자막 싱크 자동수정을 쓸 수 없어요. NAS에서 다운로드한 뒤 로컬 파일로 재생해 주세요.' };
+  if (/^https?:\/\//i.test(file)) return { ok: false, error: 'URL 스트림은 자막 싱크 자동수정을 쓸 수 없어요. 로컬 파일로 재생해 주세요.' };
+  let stat = null;
+  try { stat = fs.statSync(file); } catch {}
+  if (!stat || !stat.isFile()) return { ok: false, error: '로컬 영상 파일을 찾을 수 없어요: ' + file };
+  if (cues.length < 8) return { ok: false, error: '현재 자막이 없거나 너무 적어요(' + cues.length + '줄). 자막을 먼저 연결해 주세요.' };
+
+  subtitleSyncFixRunning = true;
+  try {
+    sendProgress(2, '자막 싱크 자동수정 준비 중… 2%');
+    // 전체 길이(진행률 분모)
+    let duration = 0;
+    await new Promise((resolve) => {
+      const proc = spawn(resolveBinaryPath('ffprobe'),
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { windowsHide: true });
+      let out = '';
+      const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 30000);
+      proc.stdout.on('data', (d) => out += d);
+      proc.on('error', () => { clearTimeout(killer); resolve(); });
+      proc.on('close', () => { clearTimeout(killer); duration = parseFloat(String(out).trim()) || 0; resolve(); });
+    });
+
+    // 다채널(5.1 등)이면 센터(대사) 채널만 뽑아 VAD한다. 전체 믹스는
+    // 음악·효과음이 대사를 덮어 신뢰도가 기준 아래로 떨어졌다(실기기 41%).
+    let audioChannels = 0, audioLayout = '';
+    await new Promise((resolve) => {
+      const proc = spawn(resolveBinaryPath('ffprobe'),
+        ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels,channel_layout', '-of', 'csv=p=0', file], { windowsHide: true });
+      let out = '';
+      const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 30000);
+      proc.stdout.on('data', (d) => out += d);
+      proc.on('error', () => { clearTimeout(killer); resolve(); });
+      proc.on('close', () => { clearTimeout(killer);
+        const parts = String(out).trim().split(',');
+        audioChannels = parseInt(parts[0], 10) || 0; audioLayout = parts[1] || '';
+        resolve(); });
+    });
+    const useCenter = audioChannels >= 3;
+    if (useCenter) todaLogLine('[syncfix] 다채널 ' + audioChannels + 'ch ' + audioLayout + ' -> 센터(대사) 채널만 분석');
+    const extractPcm = (audioTrack) => new Promise((resolve) => {
+      const args = ['-hide_banner', '-loglevel', 'error', '-nostats', '-i', file];
+      if (audioTrack != null && Number.isInteger(audioTrack) && audioTrack >= 0) args.push('-map', '0:a:' + audioTrack);
+      const af = (useCenter ? 'pan=mono|c0=c2,' : '') + 'highpass=f=80,lowpass=f=6000';
+      args.push('-vn', '-ac', '1', '-ar', '16000', '-af', af, '-f', 's16le', 'pipe:1');
+      const proc = spawn(ffmpegPath(), args, { windowsHide: true });
+      const collector = subtitleSync.createRmsCollector(16000, subtitleSync.FRAME_SEC);
+      let bytes = 0, err = '', settled = false, lastPct = -1;
+      const expectedBytes = duration > 0 ? duration * 16000 * 2 : 0;
+      const finish = (r) => { if (settled) return; settled = true; clearTimeout(killer); resolve(r); };
+      const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} finish({ code: -1, err: '시간 초과(30분)' }); }, 30 * 60 * 1000);
+      proc.stdout.on('data', (d) => {
+        bytes += d.length;
+        collector.push(d);
+        if (expectedBytes > 0) {
+          const pct = 5 + Math.min(65, bytes / expectedBytes * 65);
+          if (Math.round(pct) !== lastPct) { lastPct = Math.round(pct); sendProgress(pct, '음성 구간 분석 중… ' + Math.round(pct) + '%'); }
+        }
+      });
+      proc.stderr.on('data', (d) => { err = (err + String(d)).slice(-1200); });
+      proc.on('error', (err2) => finish({ code: -1, err: String(err2 && err2.message || err2) }));
+      proc.on('close', (code) => finish({ code, err, ...collector.finish() }));
+    });
+
+    sendProgress(5, '음성 구간 분석 중… 5%');
+    let extracted = await extractPcm(payload && payload.audioTrack);
+    if ((extracted.code !== 0 || !extracted.rms || !extracted.rms.length) && payload && payload.audioTrack != null) {
+      todaLogLine('[syncfix] 오디오 트랙 ' + payload.audioTrack + ' 추출 실패, 기본 트랙으로 재시도');
+      extracted = await extractPcm(null);
+    }
+    if (extracted.code !== 0 || !extracted.rms || !extracted.rms.length) {
+      const tail = String(extracted.err || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+      return { ok: false, error: '오디오를 읽지 못했어요(종료 코드 ' + extracted.code + '). 오디오 트랙이 있는지 확인해 주세요.' + (tail ? ' (' + tail.slice(0, 160) + ')' : '') };
+    }
+
+    sendProgress(74, '음성 구간 검출 중… 74%');
+    await new Promise((r) => setImmediate(r));
+    const speech = subtitleSync.buildSpeechMask(extracted.rms, subtitleSync.FRAME_SEC);
+    sendProgress(82, '자막 타이밍과 비교 중… 82%');
+    await new Promise((r) => setImmediate(r));
+    const result = subtitleSync.estimateSync(cues, speech);
+    todaLogLine('[syncfix] file=' + file + ' cues=' + cues.length + ' speechRatio=' + speech.speechRatio.toFixed(3) +
+      ' segments=' + speech.segments.length + ' ok=' + result.ok +
+      (result.ok || result.confidence != null
+        ? ' offsetMid=' + (result.offsetMid || 0).toFixed(2) + ' drift/h=' + (result.driftSecPerHour || 0).toFixed(2) +
+          ' confidence=' + Math.round((result.confidence || 0) * 100) + '% score=' + (result.score || 0).toFixed(3)
+        : ' reason=' + (result.reason || '')));
+    if (!result.ok && !result.needsConfirm) {
+      sendProgress(100, '자막 싱크 자동수정 중단: ' + result.reason);
+      return { ok: false, error: result.reason, confidence: result.confidence, score: result.score,
+        offsetMid: result.offsetMid, driftSecPerHour: result.driftSecPerHour, speechRatio: speech.speechRatio };
+    }
+    // needsConfirm(신뢰도 35~42%): 후보 자막은 파일로 저장해 두되
+    // 현재 재생 적용 여부는 렌더러가 사용자에게 묻는다.
+
+    sendProgress(94, '수정된 자막 저장 중… 94%');
+    const corrected = subtitleSync.applySync(cues, result.model);
+    const base = path.basename(file).replace(/\.[^.]+$/, '');
+    let savePath = path.join(path.dirname(file), base + '.syncfix.srt');
+    let savedToFallback = false;
+    try {
+      fs.writeFileSync(savePath, subtitleSync.cuesToSrt(corrected), 'utf8');
+    } catch (writeErr) {
+      savedToFallback = true;
+      savePath = path.join(subtitleSaveDir('ai'), base + '.syncfix.srt');
+      try { fs.writeFileSync(savePath, subtitleSync.cuesToSrt(corrected), 'utf8'); }
+      catch (e2) { return { ok: false, error: '수정된 자막을 저장하지 못했어요: ' + String(e2 && e2.message || e2) }; }
+      todaLogLine('[syncfix] 영상 폴더 쓰기 실패(' + String(writeErr && writeErr.message || writeErr) + '), 폴백 저장 ' + savePath);
+    }
+    sendProgress(100, result.needsConfirm ? '자막 싱크 후보 준비 완료 100%' : '자막 싱크 자동수정 완료 100%');
+    return {
+      ok: !result.needsConfirm, needsConfirm: !!result.needsConfirm,
+      error: result.needsConfirm ? result.reason : undefined,
+      file: savePath, savedToFallback, cues: corrected,
+      offsetStart: result.offsetStart, offsetMid: result.offsetMid, offsetEnd: result.offsetEnd,
+      driftPerSec: result.driftPerSec, driftTotalSec: result.driftTotalSec, driftSecPerHour: result.driftSecPerHour,
+      usedDrift: result.usedDrift, confidence: result.confidence, score: result.score,
+      precision: result.precision, recall: result.recall,
+      speechRatio: result.speechRatio, speechSegments: result.speechSegments,
+      alreadySynced: Math.abs(result.offsetMid) < 0.15 && Math.abs(result.driftTotalSec) < 0.3
+    };
+  } finally {
+    subtitleSyncFixRunning = false;
+  }
+});
+
 /* v1.6.9 AI 자막: 번역 모델 10종 실제 API 호출.
    Muse Ember/Spark·GPT·Grok·Perplexity = OpenAI 호환 chat/completions,
    Claude = Anthropic messages, Gemini = generateContent,

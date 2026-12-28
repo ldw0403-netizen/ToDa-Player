@@ -148,6 +148,10 @@
     <div class="drawer-actions whisper-actions"><button id="whisperDownloadBtn">다운로드 (엔진+모델)</button><button id="whisperBtn">상태·생성</button><button id="whisperForceBtn">강제 다시 받기 (기존 삭제)</button></div>
     <p id="whisperStatus">엔진(약 9MB)과 모델 ggml-base.bin(약 148MB)을 앱 내부 저장소에 받아요.</p>
     <div class="save-dir"><p id="whisperSavePath" class="ai-hint save-path">생성 자막 저장 위치: 확인 중…</p><div class="save-dir-actions"><button type="button" data-save-kind="whisper">폴더 선택</button><button type="button" data-save-reset="whisper">기본 위치</button></div></div>
+    <h4 class="ai-sub-head">자막 싱크 자동수정</h4>
+    <p class="ai-hint">현재 로컬 영상의 음성 구간을 분석해 자막 전체 오프셋과 드리프트(점점 벌어지는 싱크)를 자동으로 맞춰요. Whisper 모델 없이 동작하고, 원본 자막은 건드리지 않고 영상 옆에 .syncfix.srt 새 파일로 저장해요. NAS·유튜브 재생에서는 쓸 수 없어요.</p>
+    <div class="drawer-actions"><button id="syncFixBtn">자막 싱크 자동수정</button></div>
+    <p id="syncFixStatus">자막이 연결된 로컬 영상을 재생한 뒤 눌러주세요.</p>
     <h4 class="ai-sub-head">자막 · 토렌트 검색</h4>
     <label>검색어<input id="searchQuery" type="text" placeholder="영화·드라마 제목 (예: Flight Risk 2025)"></label>
     <div class="drawer-actions search-actions"><button id="opensubSearchBtn">자막 조회</button><button id="torrentSearchSideBtn">토렌트 조회</button></div>

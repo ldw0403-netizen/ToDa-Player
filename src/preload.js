@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('toda', {
   translateSubtitle: (payload) => ipcRenderer.invoke('ai:translate', payload),
   whisperStatus: () => ipcRenderer.invoke('ai:whisperStatus'),
   whisperGenerate: (file) => ipcRenderer.invoke('ai:whisperGenerate', file),
+  subtitleSyncFix: (payload) => ipcRenderer.invoke('ai:subtitleSyncFix', payload),
   whisperDownload: (force) => ipcRenderer.invoke('ai:whisperDownload', !!force),
   onWhisperProgress: (callback) => ipcRenderer.on('ai:whisperProgress', (_event, data) => callback(data)),
   onSubtitleProgress: (callback) => ipcRenderer.on('ai:subtitleProgress', (_event, data) => callback(data)),
