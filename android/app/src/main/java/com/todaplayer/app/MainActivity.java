@@ -483,16 +483,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             scroll.addView(body);
             boolean closeOnlyNeg = negT != null && (negT.equals("닫기") || negT.startsWith("닫기 "));
             boolean hasBtns = posT != null || neuT != null || (negT != null && !closeOnlyNeg) || (closeOnlyNeg && title == null);
-            // 상단 칩 줄과 하단 동영상·음악 버튼(62dp+아래 여백 22dp)을 모두 피하는 구간에만 팝업을 둔다.
+            // 상단 칩 줄과 하단 동영상·음악 버튼(62dp+아래 여백 10dp)을 모두 피하는 구간에만 팝업을 둔다.
             // 실기기에서 92dp 예약으로는 버튼 윗부분을 가렸고 140dp는 여유가 컸다.
-            // 하단 버튼을 가리지 않는 선에서 마지막 항목이 덜 잘리게 108dp를 비운다.
+            // 하단 버튼을 가리지 않는 선에서 마지막 항목이 덜 잘리게 96dp를 비운다.
             float density = getResources().getDisplayMetrics().density;
             int screenHdp = (int) (getResources().getDisplayMetrics().heightPixels / density);
             // 적응형: 상단 예약은 화면 높이에 비례(120~150dp), 하단은 버튼 높이+여백 고정.
             int topDp = Math.max(120, Math.min(150, Math.round(screenHdp * 0.155f)))
                 + (systemBarsHidden() ? 0 : Math.round(statusInsetTop / density));
             int navDp = systemBarsHidden() ? 0 : Math.round(navInsetBottom / density);
-            int availDp = screenHdp - topDp - 108 - navDp;
+            int availDp = screenHdp - topDp - 96 - navDp;
             int popupYdp = topDp + (availDp > 720 ? (availDp - 720) / 2 : 0);
             int maxH;
             if (availDp >= 360) {
@@ -1080,7 +1080,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         homeView.addView(recentHead);
         ScrollView homeScroll = new ScrollView(this); homeScroll.setVerticalScrollBarEnabled(false);
         sideList = new LinearLayout(this); sideList.setOrientation(LinearLayout.VERTICAL);
-        sideList.setPadding(dp(16), 0, dp(16), dp(96));
+        sideList.setPadding(dp(16), 0, dp(16), dp(84));
         homeScroll.addView(sideList);
         homeView.addView(homeScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(homeView, new FrameLayout.LayoutParams(-1, -1));
@@ -1095,7 +1095,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         fabBtn.setElevation(dp(8)); fabBtn.setContentDescription("동영상 폴더");
         fabBtn.setOnClickListener(v -> topAction("video"));
         FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(dp(62), dp(62), Gravity.BOTTOM | Gravity.START);
-        fabLp.leftMargin = dp(20); fabLp.bottomMargin = dp(22);
+        fabLp.leftMargin = dp(20); fabLp.bottomMargin = dp(10);
         root.addView(fabBtn, fabLp);
         musicFab = new ImageButton(this);
         musicFab.setBackground(glossyCircle(Color.rgb(0xF5,0x9E,0x0B), Color.rgb(0xEA,0x58,0x0C)));
@@ -1105,7 +1105,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         musicFab.setElevation(dp(8)); musicFab.setContentDescription("음악 폴더");
         musicFab.setOnClickListener(v -> showMediaFolders(true));
         FrameLayout.LayoutParams musicLp = new FrameLayout.LayoutParams(dp(62), dp(62), Gravity.BOTTOM | Gravity.END);
-        musicLp.rightMargin = dp(20); musicLp.bottomMargin = dp(22);
+        musicLp.rightMargin = dp(20); musicLp.bottomMargin = dp(10);
         root.addView(musicFab, musicLp);
         // 다운로드 진행률은 최상단 우측에 항상 보이게 (칩 줄을 밀어야 보이던 문제).
         dlBadge = btn(""); dlBadge.setTextSize(13); dlBadge.setTypeface(Typeface.DEFAULT_BOLD);

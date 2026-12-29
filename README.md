@@ -25,7 +25,7 @@ SHA-256:
 - Windows exe형: `3d417a312e48a52a9a4616ed6898de086f41bc1e053bb8d2794a280b76f3d8f4`
 - Windows 설치형: `eda262effc747d2484607f96f2002d5b3bfcad715a51e40aa810994de7f9ea70`
 - Windows 폴더형: `f1b91f1d01e63ccd6bdabf6fecb97500ae91e815e7581ea5f2a88010bdfe2d26`
-- Android APK: `7293b05d5582c3a2e53ead6ecc67b94a3e827d7faaf4138a3e5a008a434bc6f7`
+- Android APK: `86699750cdb78454d611bd2e9e6059f6e793838c45ebb42c49e18489e70918a8`
 - macOS DMG: `a61cc2a98fdcac94ea4fcd216ba20bd068c6c7e639506ae1150de239a6c6eb1d`
 
 ## 주요 기능
