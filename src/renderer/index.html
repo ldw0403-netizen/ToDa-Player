@@ -6,13 +6,13 @@
 <link rel="preconnect" href="https://i.ytimg.com">
 <link rel="dns-prefetch" href="https://www.googlevideo.com">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ToDa Player v1.8.7</title>
+<title>ToDa Player v1.8.8</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-theme="system">
 <div id="app">
   <aside id="sidebar">
-    <div class="brand"><img src="/assets/logo-128.png" alt=""><div><strong>ToDa Player</strong><span>토다 플레이어 v1.8.7</span></div></div>
+    <div class="brand"><img src="/assets/logo-128.png" alt=""><div><strong>ToDa Player</strong><span>토다 플레이어 v1.8.8</span></div></div>
     <div class="side-scroll">
     <nav>
       <button class="nav active" data-view="recent">최근 재생</button>
@@ -52,6 +52,16 @@
     <div id="nasBrowseList" class="nas-browse-list"></div>
     <button id="nasBrowseMore" hidden>더 보기</button>
     <div id="nasBrowseStatus" class="nas-browse-status"></div>
+  </div></div>
+  <div id="mornyeModal" hidden><div class="nas-browse-card mornye-card">
+    <div class="nas-browse-head"><div class="nas-browse-titles"><h3>Mornye</h3><p>라이브러리 · 앱 연동</p></div><button id="mornyeClose" title="닫기 (ESC)">✕</button></div>
+    <p class="mornye-note">Mornye는 선택 기능이에요. 앱이 없으면 설치 페이지가 열리고, 안 써도 재생에는 문제없어요.</p>
+    <div class="mornye-actions">
+      <button id="mornyePlayBtn" class="mornye-action primary-action"><strong>라이브러리를 재생 리스트로 열기</strong><span>불러온 곡을 재생 리스트에 넣고 바로 재생해요</span></button>
+      <button id="mornyeListBtn" class="mornye-action"><strong>라이브러리 목록 보기</strong><span>재생하지 않고 목록만 불러와요</span></button>
+      <button id="mornyeLaunchBtn" class="mornye-action"><strong>Mornye 앱 실행 · 설치</strong><span>앱이 없으면 설치 페이지를 열어요</span></button>
+      <button id="mornyeFolderBtn2" class="mornye-action"><strong>지정 폴더 변경</strong><span>라이브러리 폴더를 다시 지정해요</span></button>
+    </div>
   </div></div>
   <div id="subFolderModal" hidden><div class="nas-browse-card">
     <div class="nas-browse-head"><div class="nas-browse-titles"><h3 id="subFolderTitle">자막 폴더</h3><p id="subFolderPath"></p></div><button id="subFolderClose" title="닫기 (ESC)">✕</button></div>
@@ -204,7 +214,7 @@
     </div>
     <p class="ai-hint">토렌트는 인덱서 36곳을 동시에 조회해요. 결과를 누르면 마그넷 기본 앱으로 열고, 마그넷 복사는 PikPak에 붙여넣기용이에요.</p>
     </section></details>
-    <section class="info"><h3>정보</h3><p><strong>ToDa Player</strong><br>제작자 기쁜날의왈츠<br><a href="mailto:ldw0403@gmail.com" target="_blank" rel="noopener">이메일: ldw0403@gmail.com</a><br><a href="https://t.me/ldw0403" target="_blank" rel="noopener">텔레그램: @ldw0403</a><br>버전 v1.8.7 (베이스 v1.4.8지푸 선별 합본 · 빌드 2026-12-29)<br>엔진: FFmpeg (BtbN GPL 빌드, libdav1d 포함) — GPLv3, 라이선스 전문은 engine/LICENSE-ffmpeg.txt, 소스: ffmpeg.org / github.com/BtbN/FFmpeg-Builds</p><div class="drawer-actions"><button id="updateCheckBtn">업데이트 확인</button><button id="inviteBtn">Muse 초대코드 9URTOM 복사</button><button id="logExportBtn">로그 내보내기</button><button id="githubBtn">GitHub 열기</button></div><p id="updateStatus" class="ai-hint">GitHub 릴리스에서 새 버전을 확인해요.</p><p id="logExportStatus" class="ai-hint">설정·로그는 앱 내부 저장소에 쌓여요. 문제가 생기면 로그 내보내기로 파일을 꺼내 보내주세요.</p></section>
+    <section class="info"><h3>정보</h3><p><strong>ToDa Player</strong><br>제작자 기쁜날의왈츠<br><a href="mailto:ldw0403@gmail.com" target="_blank" rel="noopener">이메일: ldw0403@gmail.com</a><br><a href="https://t.me/ldw0403" target="_blank" rel="noopener">텔레그램: @ldw0403</a><br>버전 v1.8.8 (베이스 v1.4.8지푸 선별 합본 · 빌드 2026-12-30)<br>엔진: FFmpeg (BtbN GPL 빌드, libdav1d 포함) — GPLv3, 라이선스 전문은 engine/LICENSE-ffmpeg.txt, 소스: ffmpeg.org / github.com/BtbN/FFmpeg-Builds</p><div class="drawer-actions"><button id="updateCheckBtn">업데이트 확인</button><button id="inviteBtn">Muse 초대코드 9URTOM 복사</button><button id="logExportBtn">로그 내보내기</button><button id="githubBtn">GitHub 열기</button></div><p id="updateStatus" class="ai-hint">GitHub 릴리스에서 새 버전을 확인해요.</p><p id="logExportStatus" class="ai-hint">설정·로그는 앱 내부 저장소에 쌓여요. 문제가 생기면 로그 내보내기로 파일을 꺼내 보내주세요.</p></section>
     <div class="drawer-foot"><button id="settingsSave" class="primary">저장</button><button id="drawerClose2">닫기</button></div>
 </aside>
 </div>

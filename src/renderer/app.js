@@ -645,7 +645,7 @@ document.addEventListener('click', (e) => {
   syncSortButtons();
   const title = $('listTitle').textContent;
   if (SORTABLE_TITLES.has(title) && state.files.length) { ensureListMeta(state.files, title); renderList(state.files, title); }
-  if (typeof renderNasPopup === 'function' && !$('nasBrowseModal').hidden) renderNasPopup();
+  if (!$('nasBrowseModal').hidden) { nasPopup.shown = 200; renderNasPopup(); }
   toast('정렬: ' + b.textContent + (b.dataset.sort === 'date' ? ' (최신 먼저)' : b.dataset.sort === 'size' ? ' (큰 것 먼저)' : ''));
 });
 function renderList(files, title) {
@@ -2139,38 +2139,45 @@ async function loadMornyeLibrary() {
   else toast('Mornye: ' + ((r && r.reason) || '라이브러리에서 곡을 찾지 못했어요.'));
   return null;
 }
+/* v1.8.8 Mornye 팝업: 왼쪽 작은 메뉴 대신 NAS처럼 중앙 팝업 카드.
+   기존 기능 4개(재생 리스트로 열기/목록 보기/앱 실행·설치/지정 폴더 변경) 유지. */
+function closeMornyeModal() { const m = $('mornyeModal'); if (m) m.hidden = true; }
 $('musicToggle').onclick = () => {
   if (typeof closeSidePanels === 'function') closeSidePanels('mornye');
-  openMenu($('musicToggle'), [
-    { labelOnly: true, label: 'Mornye는 선택 기능이에요. 앱이 없으면 설치 페이지가 열리고, 안 써도 재생에는 문제없어요.' },
-    { label: 'Mornye 라이브러리를 재생 리스트로 열기', action: async () => {
-        const r = await loadMornyeLibrary();
-        if (!r) return;
-        toast('Mornye 라이브러리 ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : '') + ' — 재생 리스트로 열었어요.');
-        if (playlist.length) play(playlist[0]);
-      } },
-    { label: 'Mornye 라이브러리 목록 보기', action: async () => {
-        const r = await loadMornyeLibrary();
-        if (r) toast('Mornye 라이브러리 ' + r.files.length + '곡 · ' + (r.via || r.lib || '') + ' — 목록에서 눌러 재생');
-      } },
-    { label: 'Mornye 앱 실행 · 없으면 설치 페이지 열기', action: async () => {
-        const launched = window.toda && window.toda.launchMornye ? await window.toda.launchMornye() : null;
-        if (launched && !launched.ok && launched.reason) toast(launched.reason);
-        else if (launched && launched.ok) toast('Mornye 앱을 열었어요.');
-      } },
-    { label: '지정 폴더 변경', action: async () => {
-        if (!window.toda || !window.toda.pickMornyeFolder) return toast('Mornye 폴더를 바꿀 수 없어요.');
-        const r = await window.toda.pickMornyeFolder();
-        if (r && r.lib) state.settings.mornyeFolder = r.lib;
-        if (r && r.files && r.files.length) {
-          rememberMornyeItems(r);
-          playlist = r.files.slice(); store.set('playlist', playlist.slice(-500));
-          renderList(playlist, 'Mornye 라이브러리');
-          toast('Mornye 폴더 변경 · ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : ''));
-        } else if (r && r.canceled) toast('Mornye 폴더 변경을 취소했어요.');
-        else toast('Mornye: ' + ((r && r.reason) || '곡을 찾지 못했어요.'));
-      } }
-  ], 'Mornye');
+  const m = $('mornyeModal'); if (m) m.hidden = false;
+};
+if ($('mornyeClose')) $('mornyeClose').onclick = closeMornyeModal;
+if ($('mornyeModal')) $('mornyeModal').addEventListener('click', (e) => { if (e.target === $('mornyeModal')) closeMornyeModal(); });
+if ($('mornyePlayBtn')) $('mornyePlayBtn').onclick = async () => {
+  closeMornyeModal();
+  const r = await loadMornyeLibrary();
+  if (!r) return;
+  toast('Mornye 라이브러리 ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : '') + ' — 재생 리스트로 열었어요.');
+  if (playlist.length) play(playlist[0]);
+};
+if ($('mornyeListBtn')) $('mornyeListBtn').onclick = async () => {
+  closeMornyeModal();
+  const r = await loadMornyeLibrary();
+  if (r) toast('Mornye 라이브러리 ' + r.files.length + '곡 · ' + (r.via || r.lib || '') + ' — 목록에서 눌러 재생');
+};
+if ($('mornyeLaunchBtn')) $('mornyeLaunchBtn').onclick = async () => {
+  closeMornyeModal();
+  const launched = window.toda && window.toda.launchMornye ? await window.toda.launchMornye() : null;
+  if (launched && !launched.ok && launched.reason) toast(launched.reason);
+  else if (launched && launched.ok) toast('Mornye 앱을 열었어요.');
+};
+if ($('mornyeFolderBtn2')) $('mornyeFolderBtn2').onclick = async () => {
+  closeMornyeModal();
+  if (!window.toda || !window.toda.pickMornyeFolder) return toast('Mornye 폴더를 바꿀 수 없어요.');
+  const r = await window.toda.pickMornyeFolder();
+  if (r && r.lib) state.settings.mornyeFolder = r.lib;
+  if (r && r.files && r.files.length) {
+    rememberMornyeItems(r);
+    playlist = r.files.slice(); store.set('playlist', playlist.slice(-500));
+    renderList(playlist, 'Mornye 라이브러리');
+    toast('Mornye 폴더 변경 · ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : ''));
+  } else if (r && r.canceled) toast('Mornye 폴더 변경을 취소했어요.');
+  else toast('Mornye: ' + ((r && r.reason) || '곡을 찾지 못했어요.'));
 };
 
 // v1.3.3 [패치1] 기존 yt-search-item 이벤트 스트리밍 경로 제거 — 조회·추가수집 모두 IPC 응답으로 단일화
@@ -2595,9 +2602,15 @@ function nasParentCfg(cfg) {
 function closeNasBrowse() { const m = $('nasBrowseModal'); if (m) m.hidden = true; }
 function nasSortCmp(a, b) {
   const mode = listSortMode();
-  if (mode === 'date') return ((b.mtime || 0) - (a.mtime || 0)) || nasNameCmp(a, b);
-  if (mode === 'size') return ((b.size || 0) - (a.size || 0)) || nasNameCmp(a, b);
+  if (mode === 'date') return ((Number(b.mtime) || 0) - (Number(a.mtime) || 0)) || nasNameCmp(a, b);
+  if (mode === 'size') return ((Number(b.size) || 0) - (Number(a.size) || 0)) || nasNameCmp(a, b);
   return nasNameCmp(a, b);
+}
+function nasMetaText(it) {
+  const parts = [];
+  if (!it.isDir && Number(it.size) > 0) { const s = Number(it.size); parts.push(s >= 1073741824 ? (s / 1073741824).toFixed(1) + 'GB' : s >= 1048576 ? Math.round(s / 1048576) + 'MB' : Math.max(1, Math.round(s / 1024)) + 'KB'); }
+  if (Number(it.mtime) > 0) { const d = new Date(Number(it.mtime)); parts.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')); }
+  return parts.join(' · ');
 }
 function nasPopupStatus(t) { const el = $('nasBrowseStatus'); if (el) el.textContent = t || ''; }
 function renderNasPopup() {
@@ -2616,7 +2629,7 @@ function renderNasPopup() {
   items.slice(0, nasPopup.shown).forEach((it) => {
     const row = document.createElement('div'); row.className = 'nas-browse-row';
     const b = document.createElement('button'); b.className = 'nas-browse-item' + (it.url && it.url === state.current ? ' active' : '');
-    b.textContent = (it.isDir ? '📁 ' : it.isSubtitle ? '💬 ' : it.isBook ? '📖 ' : '▶ ') + it.name; b.title = it.name;
+    b.textContent = (it.isDir ? '📁 ' : it.isSubtitle ? '💬 ' : it.isBook ? '📖 ' : '▶ ') + it.name; b.title = it.name + (nasMetaText(it) ? ' · ' + nasMetaText(it) : '');
     b.onclick = () => {
       if (it.isDir) { nasPopup.history.push(nasPopup.cfg); nasBrowse(it.cfg, true); return; }
       if (it.isBook && window.__todaBook) {
@@ -2640,6 +2653,11 @@ function renderNasPopup() {
       play(it.url);
     };
     row.appendChild(b);
+    if (it.isDir && nasMetaText(it)) {
+      const fb = document.createElement('span');
+      fb.className = 'nas-sub-badge'; fb.textContent = nasMetaText(it); fb.title = fb.textContent;
+      row.appendChild(fb);
+    }
     if (!it.isDir) {
       const badge = document.createElement('span');
       badge.className = 'nas-sub-badge' + (it.isSubtitle ? ' sidecar' : it.subtitleName ? ' sidecar' : it.embeddedLabel ? ' embedded' : ' none');
@@ -2648,6 +2666,7 @@ function renderNasPopup() {
         ? ('자막 파일' + (it.pairedName ? ' · 짝: ' + it.pairedName : ' · 짝 영상 없음'))
         : it.subtitleName ? ('같은 이름 자막 · ' + it.subtitleName)
         : (it.embeddedLabel || '자막 파일 없음 · 내장 확인 중');
+      if (nasMetaText(it)) badge.textContent += ' · ' + nasMetaText(it);
       badge.title = badge.textContent;
       row.appendChild(badge);
     }
@@ -2708,6 +2727,7 @@ async function nasBrowse(cfg, keepHistory) {
   if (!keepHistory) nasPopup.history = [];
   nasPopup.cfg = cfg; nasPopup.shown = 200; nasPopup.filter = '';
   const modal = $('nasBrowseModal'); if (modal) modal.hidden = false;
+  syncSortButtons();
   const search = $('nasBrowseSearch'); if (search) search.value = '';
   $('nasBrowseList').innerHTML = '<p class="nas-browse-empty">목록을 가져오는 중이에요…</p>';
   $('nasBrowseTitle').textContent = cfg.__name || cfg.host || 'NAS 탐색';
@@ -3174,6 +3194,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('input,select,textarea,[contenteditable]')) return;
   if (e.key === 'Escape') {
     if ($('opensubModal') && !$('opensubModal').hidden) { closeOpensub(); e.preventDefault(); return; }
+    if ($('mornyeModal') && !$('mornyeModal').hidden) { closeMornyeModal(); e.preventDefault(); return; }
     if ($('nasBrowseModal') && !$('nasBrowseModal').hidden) { closeNasBrowse(); e.preventDefault(); return; }
     if (activePopup) { closePopup(); e.preventDefault(); return; }
     if (!$('drawer').hidden) { $('drawer').hidden = true; e.preventDefault(); return; }

@@ -111,7 +111,7 @@ function smbList(cfg) {
     }
     const items = [];
     for (const e of entries) {
-      if (e.isDirectory()) items.push({ name: e.name, isDir: true, path: uncPath + '\\' + e.name });
+      if (e.isDirectory()) { let mtime = null; try { mtime = fs.statSync(uncPath + '\\' + e.name).mtimeMs; } catch {} items.push({ name: e.name, isDir: true, mtime, path: uncPath + '\\' + e.name }); }
       else if (NAS_MEDIA_RE.test(e.name) || NAS_SUB_RE.test(e.name) || NAS_BOOK_RE.test(e.name)) {
         let size = null, mtime = null;
         try { const st = fs.statSync(uncPath + '\\' + e.name); size = st.size; mtime = st.mtimeMs; } catch {}
@@ -160,11 +160,11 @@ function webdavAttempt(cfg, proto, port) {
         name = name.replace(/<!\[CDATA\[|\]\]>/g, '').trim();
         if (!name) { const parts = hrefPath.split('/').filter(Boolean); name = parts[parts.length - 1] || ''; }
         if (!name) continue;
-        if (isDir) items.push({ name, isDir: true, path: hrefPath });
+        const sizeRaw = (block.match(/<(?:[\w.-]+:)?getcontentlength[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getcontentlength>/) || [])[1];
+        const modRaw = (block.match(/<(?:[\w.-]+:)?getlastmodified[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getlastmodified>/) || [])[1];
+        const modMs = modRaw ? Date.parse(String(modRaw).trim()) : NaN;
+        if (isDir) items.push({ name, isDir: true, size: /^\d+$/.test(String(sizeRaw).trim()) ? Number(String(sizeRaw).trim()) : null, mtime: Number.isFinite(modMs) ? modMs : null, path: hrefPath });
         else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) {
-          const sizeRaw = (block.match(/<(?:[\w.-]+:)?getcontentlength[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getcontentlength>/) || [])[1];
-          const modRaw = (block.match(/<(?:[\w.-]+:)?getlastmodified[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getlastmodified>/) || [])[1];
-          const modMs = modRaw ? Date.parse(String(modRaw).trim()) : NaN;
           items.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: /^\d+$/.test(String(sizeRaw).trim()) ? Number(String(sizeRaw).trim()) : null, mtime: Number.isFinite(modMs) ? modMs : null, path: hrefPath, url: base + hrefPath.split('/').map((x) => encodeURIComponent(x)).join('/') });
         }
       }
@@ -308,25 +308,36 @@ class FtpClient {
         facts.forEach((f) => { const i = f.indexOf('='); if (i > 0) fmap[f.slice(0, i).toLowerCase()] = f.slice(i + 1); });
         name = name.trim();
         if (!name || name === '.' || name === '..') continue;
-        if (fmap.type === 'dir') out.push({ name, isDir: true });
-        else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) { const mm = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(fmap.modify || ''); out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: /^\d+$/.test(fmap.size || '') ? Number(fmap.size) : null, mtime: mm ? Date.UTC(+mm[1], +mm[2] - 1, +mm[3], +mm[4], +mm[5], +mm[6]) : null }); }
+        const mm = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(fmap.modify || '');
+        const meta = { size: /^\d+$/.test(fmap.size || '') ? Number(fmap.size) : null, mtime: mm ? Date.UTC(+mm[1], +mm[2] - 1, +mm[3], +mm[4], +mm[5], +mm[6]) : null };
+        if (fmap.type === 'dir') out.push({ name, isDir: true, ...meta });
+        else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), ...meta });
       } else {
         // UNIX 형식: drwxr-xr-x 1 owner group 4096 Jan 01 12:00 name
-        const unixM = rawLine.match(/^([\-dlbcps][rwxsStT\-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\w{3}\s+\d{1,2}\s+[\d:]{4,5}\s+(.+)$/);
+        const unixM = rawLine.match(/^([\-dlbcps][rwxsStT\-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\w{3})\s+(\d{1,2})\s+([\d:]{4,5})\s+(.+)$/);
         // DOS 형식: 01-01-24 12:00PM <DIR> name  /  01-01-24 12:00PM 4096 name
-        const dosDirM = rawLine.match(/^\d{2}-\d{2}-\d{2}\s+\d{2}:\d{2}(AM|PM)\s+<DIR>\s+(.+)$/i);
-        const dosFileM = rawLine.match(/^\d{2}-\d{2}-\d{2}\s+\d{2}:\d{2}(AM|PM)\s+(\d+)\s+(.+)$/i);
+        const dosDirM = rawLine.match(/^(\d{2})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(AM|PM)\s+<DIR>\s+(.+)$/i);
+        const dosFileM = rawLine.match(/^(\d{2})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(AM|PM)\s+(\d+)\s+(.+)$/i);
+        const dosMtime = (m) => { let hh = Number(m[4]) % 12; if (/pm/i.test(m[6])) hh += 12; const yy = Number(m[3]); return new Date(yy < 70 ? 2000 + yy : 1900 + yy, Number(m[1]) - 1, Number(m[2]), hh, Number(m[5])).getTime(); };
         if (unixM) {
-          const perm = unixM[1]; const size = Number(unixM[2]); const name = unixM[3].trim();
+          const perm = unixM[1]; const size = Number(unixM[2]); const name = unixM[6].trim();
           if (!name || name === '.' || name === '..') continue;
-          if (perm[0] === 'd') out.push({ name, isDir: true });
-          else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size });
+          // v1.8.8 LIST 날짜 파싱: "Jan 01 12:00"(최근 6개월, 연도 없음) / "Jan 01 2024"
+          const mon = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(unixM[3].toLowerCase());
+          let mtime = null;
+          if (mon >= 0) {
+            const now = new Date();
+            if (/^\d{4}$/.test(unixM[5])) mtime = new Date(Number(unixM[5]), mon, Number(unixM[4])).getTime();
+            else { const [hh, mi] = unixM[5].split(':').map(Number); mtime = new Date(now.getFullYear(), mon, Number(unixM[4]), hh || 0, mi || 0).getTime(); if (mtime > now.getTime() + 86400000) mtime = new Date(now.getFullYear() - 1, mon, Number(unixM[4]), hh || 0, mi || 0).getTime(); }
+          }
+          if (perm[0] === 'd') out.push({ name, isDir: true, size, mtime });
+          else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size, mtime });
         } else if (dosDirM) {
-          const name = dosDirM[2].trim();
-          if (name && name !== '.' && name !== '..') out.push({ name, isDir: true });
+          const name = dosDirM[7].trim();
+          if (name && name !== '.' && name !== '..') out.push({ name, isDir: true, mtime: dosMtime(dosDirM) });
         } else if (dosFileM) {
-          const name = dosFileM[3].trim();
-          if (name && (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name))) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: Number(dosFileM[2]) });
+          const name = dosFileM[8].trim();
+          if (name && (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name))) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: Number(dosFileM[7]), mtime: dosMtime(dosFileM) });
         }
       }
     }
@@ -410,7 +421,7 @@ async function sftpList(cfg) {
       if (!name || name === '.' || name === '..') continue;
       const isDir = e.attrs && typeof e.attrs.isDirectory === 'function' ? e.attrs.isDirectory() : /^d/.test(e.longname || '');
       const path = (base === '.' ? '' : base) + '/' + name;
-      if (isDir) items.push({ name, isDir: true, path });
+      if (isDir) items.push({ name, isDir: true, size: e.attrs && e.attrs.size != null ? Number(e.attrs.size) : null, mtime: e.attrs && e.attrs.mtime ? Number(e.attrs.mtime) * 1000 : null, path });
       else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) {
         items.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name),
           size: e.attrs && e.attrs.size != null ? Number(e.attrs.size) : null,
@@ -598,7 +609,7 @@ async function quickconnectDsmList(cfg, sessions, parsed) {
     for (const f of files || []) {
       const add = f.additional || {};
       const isDir = f.isdir === true || f.is_dir === true;
-      if (isDir) items.push({ name: f.name, isDir: true, path: f.path });
+      if (isDir) items.push({ name: f.name, isDir: true, size: add.size != null ? add.size : null, mtime: add.time && (add.time.mtime || add.time.crtime) ? Number(add.time.mtime || add.time.crtime) * 1000 : null, path: f.path });
       else if (NAS_MEDIA_RE.test(f.name) || NAS_SUB_RE.test(f.name) || NAS_BOOK_RE.test(f.name)) items.push({ name: f.name, isDir: false, isSubtitle: NAS_SUB_RE.test(f.name), isBook: NAS_BOOK_RE.test(f.name), size: add.size != null ? add.size : null, mtime: add.time && (add.time.mtime || add.time.crtime) ? Number(add.time.mtime || add.time.crtime) * 1000 : null, path: f.path });
     }
     return items;
@@ -690,7 +701,7 @@ async function quickconnectList(cfg, sessions) {
     const items = [];
     for (const f of (j.data && j.data.files) || []) {
       const add = f.additional || {};
-      if (f.isdir) items.push({ name: f.name, isDir: true, path: f.path });
+      if (f.isdir) items.push({ name: f.name, isDir: true, size: add.size != null ? add.size : null, mtime: add.time && (add.time.mtime || add.time.crtime) ? Number(add.time.mtime || add.time.crtime) * 1000 : null, path: f.path });
       else if (NAS_MEDIA_RE.test(f.name) || NAS_SUB_RE.test(f.name) || NAS_BOOK_RE.test(f.name)) items.push({ name: f.name, isDir: false, isSubtitle: NAS_SUB_RE.test(f.name), isBook: NAS_BOOK_RE.test(f.name), size: add.size || null, mtime: add.time && (add.time.mtime || add.time.crtime) ? Number(add.time.mtime || add.time.crtime) * 1000 : null, path: f.path });
     }
     return { ok: true, items, root: rootPath };
