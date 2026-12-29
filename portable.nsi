@@ -1,32 +1,32 @@
 Unicode True
 Name "ToDa Player"
-OutFile "ToDaPlayer-Windows-FullCodec-v1.8.9.exe"
+OutFile "ToDaPlayer-Windows-FullCodec-v1.9.0.exe"
 Icon "..\assets\icon.ico"
 RequestExecutionLevel user
 CRCCheck off
 WindowIcon Off
 AutoCloseWindow True
 SetCompress off
-BrandingText "ToDa Player v1.8.9 · 제작자 기쁜날의왈츠 · ldw0403@gmail.com · 텔레그램 @ldw0403"
-VIProductVersion "1.8.9.0"
+BrandingText "ToDa Player v1.9.0 · 제작자 기쁜날의왈츠 · ldw0403@gmail.com · 텔레그램 @ldw0403"
+VIProductVersion "1.9.0.0"
 VIAddVersionKey "ProductName" "ToDa Player"
 VIAddVersionKey "FileDescription" "ToDa Player 포터블"
 VIAddVersionKey "CompanyName" "기쁜날의왈츠"
-VIAddVersionKey "FileVersion" "1.8.9"
-VIAddVersionKey "ProductVersion" "1.8.9"
+VIAddVersionKey "FileVersion" "1.9.0"
+VIAddVersionKey "ProductVersion" "1.9.0"
 !addplugindir /x86-unicode "/home/hatch/.cache/electron-builder/nsis/nsis-resources-3.4.1/plugins/x86-unicode"
 !addplugindir /x86-unicode "/home/hatch/.cache/electron-builder/nsis/nsis-3.0.4.1/Plugins/x86-unicode"
 !include "/home/hatch/.npm/_npx/009083ec26dc578f/node_modules/app-builder-lib/templates/nsis/include/StdUtils.nsh"
 !include "LogicLib.nsh"
 
-; v1.8.9 재빌드: 기존 포터블은 SetSilent silent라 617MB 압축 해제가
+; v1.9.0 재빌드: 기존 포터블은 SetSilent silent라 617MB 압축 해제가
 ; 아무 표시 없이 진행돼 실행 안 되는 것처럼 보였다.
 ; 1) Banner 진행 창을 띄워 실행 중임을 보인다.
-; 2) %LOCALAPPDATA%\ToDaPlayer\portable-cache\v1.8.9-<해시> 에 한 번만 풀고
+; 2) %LOCALAPPDATA%\ToDaPlayer\portable-cache\v1.9.0-<해시> 에 한 번만 풀고
 ;    완료 마커(내장 app-64.7z SHA-256)와 핵심 파일 존재를 확인해 재사용한다.
 ;    두 번째 실행부터는 압축 해제를 건너뛴다.
-!define CACHE_NAME "v1.8.9-b23cd5784403"
-!define PACKAGE_SHA256 "b23cd578440380197577ed927c45660069ec1398edf5dfc8e64066bc0fbf2cbb"
+!define CACHE_NAME "v1.9.0-c14e9c28881a"
+!define PACKAGE_SHA256 "c14e9c28881a90d6be6a17c8cacfe7acbb45200bf84c937d883c73d73d3a00ea"
 
 Var CacheDir
 Var StageDir
@@ -44,6 +44,7 @@ Function CheckCache
   IfFileExists "$CacheDir\resources\engine\ffmpeg.exe" 0 done
   IfFileExists "$CacheDir\resources\engine\ffprobe.exe" 0 done
   IfFileExists "$CacheDir\resources\engine\yt-dlp.exe" 0 done
+  IfFileExists "$CacheDir\resources\engine\mpv.exe" 0 done
   ClearErrors
   FileOpen $1 "$CacheDir\.toda-complete" r
   IfErrors done
@@ -72,7 +73,7 @@ FunctionEnd
 
 Section
   StrCpy $CacheDir "$LOCALAPPDATA\ToDaPlayer\portable-cache\${CACHE_NAME}"
-  Banner::show /NOUNLOAD "ToDa Player v1.8.9 실행 준비 중입니다. 최초 실행은 압축 해제로 시간이 걸릴 수 있어요."
+  Banner::show /NOUNLOAD "ToDa Player v1.9.0 실행 준비 중입니다. 최초 실행은 압축 해제로 시간이 걸릴 수 있어요."
   Call CheckCache
   ${If} $0 == 1
     StrCpy $RunDir $CacheDir

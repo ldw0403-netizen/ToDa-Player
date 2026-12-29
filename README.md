@@ -2,31 +2,31 @@
 
 풀코덱 내장 동영상·음원 플레이어. 제작자 **기쁜날의왈츠**.
 
-현재 버전: **v1.8.9** (Windows & Android)
+현재 버전: **v1.9.0** (Windows & Android)
 
 ## 다운로드
 
-릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.8.9
+릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.0
 
 | 파일 | 용도 | 크기 |
 |---|---|---|
-| `ToDaPlayer-Windows-FullCodec-v1.8.9.exe` | Windows exe형 (포터블, 설치 없이 실행) | 167,356,696 B |
-| `ToDaPlayer-Setup-v1.8.9.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 194,947,389 B |
-| `ToDaPlayer-Windows-Folder-v1.8.9.zip` | Windows 폴더형 (압축 풀고 실행) | 245,748,610 B |
-| `ToDaPlayer-Android-FullCodec-v1.8.9.apk` | Android APK (arm64 전용) | 74,001,478 B |
-| `ToDaPlayer-macOS-universal-v1.8.9.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 369,481,681 B |
+| `ToDaPlayer-Windows-FullCodec-v1.9.0.exe` | Windows exe형 (포터블, 설치 없이 실행) | 184,985,293 B |
+| `ToDaPlayer-Setup-v1.9.0.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 232,360,626 B |
+| `ToDaPlayer-Windows-Folder-v1.9.0.zip` | Windows 폴더형 (압축 풀고 실행) | 296,309,984 B |
+| `ToDaPlayer-Android-FullCodec-v1.9.0.apk` | Android APK (arm64 전용) | 74,001,478 B |
+| `ToDaPlayer-macOS-universal-v1.9.0.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 369,553,253 B |
 
-Windows 세 가지 모두 같은 v1.8.9입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
+Windows 세 가지 모두 같은 v1.9.0입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
 
 앱 안에서도 업데이트할 수 있습니다. 실행할 때 자동으로, 또는 정보 화면의 업데이트 확인 버튼으로 이 저장소의 최신 릴리즈를 확인하고, 새 버전이 있으면 앱 안에서 다운로드(진행률 표시)한 뒤 설치·실행까지 이어집니다.
 
 SHA-256:
 
-- Windows exe형: `1431ce50cdff9c6935948db20c773bf60c38500a193cf0ae0018fda2497f41b5`
-- Windows 설치형: `266f23d0d0d2119b97c93082c72abad4297e2ef8514dfc1679e23351740a91d1`
-- Windows 폴더형: `53491f3b568ef497af8e5fea7953842645775ec7269c59a376f1a60395e6cbfe`
-- Android APK: `0078ee4944450d696987f17db1ab101256b0255c3c6b13492503b61587c72a8c`
-- macOS DMG: `6ebc87de4be9ca1bc29af78268fdd89dcd142d1c725ccea41dfe21d5a1ab5f3a`
+- Windows exe형: `3d417a312e48a52a9a4616ed6898de086f41bc1e053bb8d2794a280b76f3d8f4`
+- Windows 설치형: `eda262effc747d2484607f96f2002d5b3bfcad715a51e40aa810994de7f9ea70`
+- Windows 폴더형: `f1b91f1d01e63ccd6bdabf6fecb97500ae91e815e7581ea5f2a88010bdfe2d26`
+- Android APK: `e2cc83aea9e6ec4195551aadf841fa56a65f656ca610e709bfaac8a162efb473`
+- macOS DMG: `a61cc2a98fdcac94ea4fcd216ba20bd068c6c7e639506ae1150de239a6c6eb1d`
 
 ## 주요 기능
 

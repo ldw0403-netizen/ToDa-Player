@@ -872,3 +872,11 @@ body.side-collapsed #sidebar{display:none}
 body.side-collapsed .control-row{justify-content:space-between}
 body.side-collapsed .group-left{flex:1 1 0;min-width:0;justify-content:space-evenly}
 body.side-collapsed .group-right{flex:1 1 0;min-width:0;justify-content:space-evenly;margin-left:0}
+
+/* v1.9.0 하단 UI: 왼쪽 메뉴 펼침/숨김 모두 전체화면과 동일하게
+   두 그룹이 폭을 반씩 나눠 갖고 안에서 고르게 퍼진다(space-evenly).
+   미니 PiP는 기존 규칙 유지. */
+body:not(.minipip) .control-row{justify-content:space-between}
+body:not(.minipip) .spacer{display:none}
+body:not(.minipip) .group-left{flex:1 1 0;min-width:0;justify-content:space-evenly}
+body:not(.minipip) .group-right{flex:1 1 0;min-width:0;justify-content:space-evenly;margin-left:0}

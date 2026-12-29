@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.8.9";
+    private static final String VERSION = "1.9.0";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
@@ -752,14 +752,22 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         return t.contains("-->") || up.contains("<SYNC") || t.contains("Dialogue:")
                 || Pattern.compile("(?m)^\\[\\d{1,3}:\\d{2}").matcher(t).find();
     }
+    // v1.9.0 시스템 바: 평소에는 상태표시줄만 숨기고 하단 홈바(내비게이션 바)는
+    // 보이게 둔다. 전체화면(immersive)에서만 홈바까지 가린다.
     private void hideSystemBars() {
         try { WindowInsetsController c = getWindow().getInsetsController();
-            if (c != null) { c.hide(WindowInsets.Type.systemBars());
+            if (c != null) {
+                if (immersive) c.hide(WindowInsets.Type.systemBars());
+                else { c.hide(WindowInsets.Type.statusBars()); c.show(WindowInsets.Type.navigationBars()); }
                 c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); } } catch (Exception ignored) {}
-        try { getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE); } catch (Exception ignored) {}
+        try { getWindow().getDecorView().setSystemUiVisibility(immersive
+            ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            : View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE); } catch (Exception ignored) {}
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) { super.onWindowFocusChanged(hasFocus); if (hasFocus) hideSystemBars(); }
     private void refreshSideList() {
@@ -2162,6 +2170,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void exitImmersive() {
         if (!immersive) return;
         immersive = false;
+        hideSystemBars(); // 전체화면 해제 시 홈바 복원
         try { setRequestedOrientation(
             android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED); } catch (Exception ignored) {}
         log("exit immersive (orientation released)");
@@ -4568,8 +4577,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
     }
     private void showAbout() {
-        String msg = "ToDa Player\n제작자 기쁜날의왈츠\n이메일: ldw0403@gmail.com\n텔레그램: @ldw0403\n버전 v" + VERSION + " (Windows와 동일 버전)\n엔진: libmpv + FFmpeg 풀코덱 내장 (arm64, 앱 업데이트로 갱신)\n엔진 일괄 업데이트는 yt-dlp만 받아요 (libmpv·FFmpeg는 앱 내장이라 따로 못 바꿔요).\n유튜브 엔진: yt-dlp " + ytDlpVersion + " (첫 유튜브 사용 때만 준비)\n설정·로그는 앱 내부 저장소에 쌓여요.";
-        String[] items = {"업데이트 확인 (GitHub)", "Muse 초대코드 9URTOM 복사", "로그 내보내기", "엔진 일괄 업데이트 (yt-dlp)", "오픈소스 고지", "이메일 보내기", "텔레그램 열기"};
+        String msg = "ToDa Player\n제작자 기쁜날의왈츠\n이메일: ldw0403@gmail.com\n텔레그램: @ldw0403\n버전 v" + VERSION + " (Windows와 동일 버전)\n엔진: libmpv + FFmpeg 풀코덱 내장 (arm64, 앱 업데이트로 갱신)\n엔진 일괄 업데이트는 유튜브 엔진만 받아요 (libmpv·FFmpeg는 앱 내장이라 따로 못 바꿔요).\n유튜브 엔진: " + ytDlpVersion + " (첫 유튜브 사용 때만 준비)\n설정·로그는 앱 내부 저장소에 쌓여요.";
+        String[] items = {"업데이트 확인 (GitHub)", "Muse 초대코드 9URTOM 복사", "로그 내보내기", "엔진 일괄 업데이트", "오픈소스 고지", "이메일 보내기", "텔레그램 열기"};
         pretty().setTitle("정보").setMessage(msg).setItems(items, (d, w) -> {
             if (w == 0) checkForUpdate(true);
             else if (w == 1) { ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Muse invite code", "9URTOM"));
@@ -7039,7 +7048,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 }
                 if (tmp.length() < 100000) throw new Exception("받은 파일이 너무 작아요.");
                 // 공식 파일은 shebang+zip 구조라 앞부분을 건너뛰어 검사한다.
-                if (!isYtDlpZipapp(tmp)) throw new Exception("yt-dlp 파일 형식이 아니에요.");
+                if (!isYtDlpZipapp(tmp)) throw new Exception("받은 파일 형식이 아니에요.");
                 File script = ytDlpScript();
                 script.getParentFile().mkdirs();
                 File backup = new File(getCacheDir(), "yt-dlp-old");
@@ -7084,7 +7093,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         .getBytes(StandardCharsets.UTF_8));
                 }
                 hideProgress();
-                toast("유튜브 엔진 업데이트 완료: yt-dlp " + ytDlpVersion);
+                toast("유튜브 엔진 업데이트 완료: " + ytDlpVersion);
                 log("yt-dlp updated to " + ytDlpVersion);
             } catch (Exception e) {
                 hideProgress();

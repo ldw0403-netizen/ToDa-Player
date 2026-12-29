@@ -471,8 +471,9 @@ function startMpv() {
   if (!exe) { sendEvent({ type: 'engine-missing' }); return false; }
   positionVideoWindow();
   mpvProcess = spawn(exe, mpvArgs(), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  mpvProcess.on('error', (err) => { todaLogLine('[mpv] spawn error ' + (err && err.message || err)); mpvProcess = null; mpvReady = false; if (pendingFile) { const f = pendingFile; pendingFile = null; sendEvent({ type: 'fallback-play', file: f }); } });
   mpvProcess.stderr.on('data', (d) => { sendEvent({ type: 'log', message: String(d).slice(0, 500) }); try{fs.appendFileSync(logFilePath(), String(d));}catch{} });
-  mpvProcess.on('exit', (code) => { mpvProcess = null; mpvReady = false; setTray('stopped'); sendEvent({ type: 'engine-exit', code }); });
+  mpvProcess.on('exit', (code) => { const wasReady = mpvReady; mpvProcess = null; mpvReady = false; setTray('stopped'); sendEvent({ type: 'engine-exit', code }); if (!wasReady && pendingFile) { const f = pendingFile; pendingFile = null; todaLogLine('[mpv] ready 전 종료 code=' + code + ' HTML5 폴백'); sendEvent({ type: 'fallback-play', file: f }); } });
   connectMpv(0);
   return true;
 }
@@ -3038,8 +3039,8 @@ async function downloadWhisperEngine(e, force) {
       const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.8.3', Accept: 'application/vnd.github+json' } });
       if (!relRes.ok) throw new Error('엔진 릴리스 조회 실패(' + relRes.status + ')');
       const releases = await relRes.json();
-      let asset = null;
-      for (const rel of releases) { asset = (rel.assets || []).find((a) => a.name === 'whisper-bin-x64.zip'); if (asset) break; }
+      let asset = null; let assetTag = '';
+      for (const rel of releases) { asset = (rel.assets || []).find((a) => a.name === 'whisper-bin-x64.zip'); if (asset) { assetTag = rel.tag_name || ''; break; } }
       if (!asset) throw new Error('whisper-bin-x64.zip을 릴리스에서 찾지 못했어요.');
       const zip = path.join(dir, 'whisper-bin-x64.zip');
       await downloadToFile(asset.browser_download_url, zip, (r, t) => send('Whisper 엔진 받는 중… ' + (t ? Math.round(r / t * 100) + '%' : Math.round(r / 1048576) + 'MB')));
@@ -3068,6 +3069,7 @@ async function downloadWhisperEngine(e, force) {
       const missingDll = ['whisper.dll', 'ggml.dll'].filter((n) => !haveDll.some((h) => h.toLowerCase() === n));
       if (missingDll.length) throw new Error('엔진 DLL이 빠졌어요: ' + missingDll.join(', ') + ' (받은 DLL ' + haveDll.length + '개). 강제 다시 받기를 눌러주세요.');
       todaLogLine('[whisper] 엔진 복사 whisper-cli.exe + DLL ' + haveDll.length + '개: ' + haveDll.join(','));
+      try { fs.writeFileSync(path.join(dir, '.whisper-asset'), assetTag + '|' + asset.name + '|' + (asset.updated_at || '') + '|' + (asset.size || ''), 'utf8'); } catch {}
       fs.rmSync(extractDir, { recursive: true, force: true });
       try { fs.unlinkSync(zip); } catch {}
     }
@@ -3097,10 +3099,11 @@ async function downloadWhisperEngine(e, force) {
   }
 }
 ipcMain.handle('ai:whisperDownload', async (e, force) => downloadWhisperEngine(e, force));
-/* v1.8.9 엔진 일괄 업데이트: 정보 화면 버튼 하나로 yt-dlp·FFmpeg·Whisper를
+/* v1.9.0 엔진 일괄 업데이트: 정보 화면 버튼 하나로 yt-dlp·FFmpeg·Whisper·mpv를
    확인·다운로드·설치한다. 받은 파일은 userData/engine에 두고 내장본보다 먼저 쓴다.
-   mpv는 현재 패키지에 내장돼 있지 않고(FFmpeg 재생 사용) 설치하면 재생 경로가
-   바뀌므로, 상태만 알리고 앱 업데이트로만 제공한다. 맥 FFmpeg는 아키텍처별
+   mpv는 v1.9.0부터 Windows 패키지에 내장(shinchiro 빌드)하고, 일괄 업데이트로
+   최신 빌드를 받아 교체한다(7z 해제는 내장 7za.exe 사용). 맥은 mpv 창 임베드가
+   안 돼 FFmpeg 재생을 유지하고 mpv를 내장하지 않는다. 맥 FFmpeg는 아키텍처별
    내장본을 유지한다(외부 빌드가 인텔 전용이라 arm64에서 오히려 나빠진다). */
 function runCapture(cmd, args, timeoutMs) {
   return new Promise((resolve) => {
@@ -3116,7 +3119,7 @@ function runCapture(cmd, args, timeoutMs) {
   });
 }
 async function ghLatestRelease(repo) {
-  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.8.9', Accept: 'application/vnd.github+json' } });
+  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.9.0', Accept: 'application/vnd.github+json' } });
   if (!r.ok) throw new Error('릴리스 조회 실패(' + r.status + ')');
   return r.json();
 }
@@ -3208,25 +3211,84 @@ ipcMain.handle('engine:updateAll', async (e) => {
       }
     } catch (err) { results.push({ name: 'FFmpeg', status: '실패: ' + String(err && err.message || err) }); send('FFmpeg 실패: ' + String(err && err.message || err)); }
 
-    /* Whisper (Windows만 엔진 존재) */
+    /* Whisper (Windows만 엔진 존재): 최신 릴리스 확인 후 엔진 교체, 모델은 없으면 받기 */
     try {
       if (process.platform !== 'win32') {
         results.push({ name: 'Whisper', status: '맥 엔진 없음 (Windows 전용)' });
         send('Whisper: 맥 엔진은 없어요.');
       } else {
+        send('Whisper 확인 중…');
         const st = whisperStatusInfo();
-        if (st.engine && st.model) { results.push({ name: 'Whisper', status: '준비됨 (엔진·모델 있음)' }); send('Whisper 준비돼 있어요.'); }
-        else {
-          send('Whisper 받는 중…');
+        let latestStamp = '', latestTag = '';
+        try {
+          const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.9.0', Accept: 'application/vnd.github+json' } });
+          if (relRes.ok) {
+            for (const rel of await relRes.json()) {
+              const a = (rel.assets || []).find((x) => x.name === 'whisper-bin-x64.zip');
+              if (a) { latestTag = rel.tag_name || ''; latestStamp = latestTag + '|' + a.name + '|' + (a.updated_at || '') + '|' + (a.size || ''); break; }
+            }
+          }
+        } catch {}
+        let prevStamp = ''; try { prevStamp = fs.readFileSync(path.join(st.dir, '.whisper-asset'), 'utf8').trim(); } catch {}
+        const engineCurrent = st.engine && latestStamp && prevStamp === latestStamp;
+        if (engineCurrent && st.model && st.modelSize >= 135 * 1048576) {
+          results.push({ name: 'Whisper', status: '최신 (' + (latestTag || '엔진·모델 준비됨') + ')' });
+          send('Whisper 최신이에요 (' + latestTag + ').');
+        } else {
+          // 엔진이 구버전이거나 없으면 기존 파일을 지우고 최신을 받는다(모델은 유지).
+          if (st.engine && !engineCurrent) {
+            send('Whisper 새 엔진 받는 중… (' + (latestTag || '최신') + ')');
+            try { for (const name of fs.readdirSync(st.dir)) if (/^(whisper-cli|main)\.exe$/i.test(name) || /\.dll$/i.test(name)) fs.rmSync(path.join(st.dir, name), { force: true }); } catch {}
+          } else send('Whisper 받는 중…');
           const r = await downloadWhisperEngine({ sender: { send: (_ch, d) => send(d && d.message ? d.message : 'Whisper 받는 중…') } }, false);
-          results.push({ name: 'Whisper', status: r && r.ok ? '다운로드 완료' : '실패: ' + ((r && r.error) || '알 수 없음') });
+          results.push({ name: 'Whisper', status: r && r.ok ? '업데이트 완료 (' + (latestTag || '최신') + '·모델 준비됨)' : '실패: ' + ((r && r.error) || '알 수 없음') });
         }
       }
-    } catch (err) { results.push({ name: 'Whisper', status: '실패: ' + String(err && err.message || err) }); }
+    } catch (err) { results.push({ name: 'Whisper', status: '실패: ' + String(err && err.message || err) }); send('Whisper 실패: ' + String(err && err.message || err)); }
 
-    /* mpv 상태 안내 (설치하면 재생 경로가 바뀌어 일괄 업데이트에서 받지 않는다) */
-    const mpv = enginePath();
-    results.push({ name: 'mpv', status: mpv ? '있음 (' + mpv + ')' : '미내장 — FFmpeg 재생 사용, 앱 업데이트로만 제공' });
+    /* mpv (Windows 내장 + 일괄 업데이트로 최신 교체 / 맥은 창 임베드 불가라 미내장) */
+    try {
+      if (process.platform !== 'win32') {
+        results.push({ name: 'mpv', status: '맥은 미내장 (FFmpeg 재생 사용)' });
+        send('mpv: 맥은 내장하지 않아요.');
+      } else {
+        send('mpv 확인 중…');
+        const rel = await ghLatestRelease('shinchiro/mpv-winbuild-cmake');
+        const asset = (rel.assets || []).find((a) => /^mpv-x86_64-\d+-git-[0-9a-f]+\.7z$/i.test(a.name));
+        if (!asset) throw new Error('mpv Windows 빌드 자산을 찾지 못했어요.');
+        const marker = path.join(dir, '.mpv-asset');
+        const stamp = asset.name + '|' + (asset.updated_at || '') + '|' + (asset.size || '');
+        let prev = ''; try { prev = fs.readFileSync(marker, 'utf8').trim(); } catch {}
+        if (prev === stamp && userEngineFile('mpv.exe')) {
+          results.push({ name: 'mpv', status: '최신 (' + asset.name.replace(/\.7z$/i, '') + ')' });
+          send('mpv 최신이에요.');
+        } else {
+          const sevenZa = [userEngineFile('7za.exe'), path.join(engineDir(), '7za.exe')].find((f) => f && fs.existsSync(f));
+          if (!sevenZa) throw new Error('내장 7za.exe가 없어 mpv 압축을 풀 수 없어요.');
+          const arc = path.join(dir, 'mpv-update.7z');
+          await downloadToFile(asset.browser_download_url, arc, pct('mpv'));
+          send('mpv 압축 푸는 중…');
+          const ex = path.join(dir, '_mpv');
+          fs.rmSync(ex, { recursive: true, force: true }); fs.mkdirSync(ex, { recursive: true });
+          const un = await runCapture(sevenZa, ['x', '-y', '-o' + ex, arc], 180000);
+          if (un.code !== 0) throw new Error('mpv 압축 해제 실패(종료 코드 ' + un.code + ')');
+          for (const name of ['mpv.exe', 'mpv.com', 'd3dcompiler_43.dll']) {
+            const srcFile = findFileDeep(ex, name, 2);
+            if (srcFile) fs.copyFileSync(srcFile, path.join(dir, name));
+            else if (name === 'mpv.exe') throw new Error('압축 안에 mpv.exe가 없어요.');
+          }
+          const fonts = findFileDeep(ex, 'fonts.conf', 3);
+          if (fonts) { fs.mkdirSync(path.join(dir, 'mpv'), { recursive: true }); fs.copyFileSync(fonts, path.join(dir, 'mpv', 'fonts.conf')); }
+          fs.rmSync(ex, { recursive: true, force: true }); try { fs.unlinkSync(arc); } catch {}
+          const chk = await runCapture(path.join(dir, 'mpv.exe'), ['--version'], 20000);
+          if (chk.code !== 0) throw new Error('받은 mpv 실행 확인 실패');
+          fs.writeFileSync(marker, stamp, 'utf8');
+          const ver = (chk.out.split(/\r?\n/)[0] || 'mpv').trim();
+          results.push({ name: 'mpv', status: '업데이트 완료 (' + ver + ')' });
+          send('mpv 업데이트 완료 (' + ver + '). 다음 재생부터 적용돼요.');
+        }
+      }
+    } catch (err) { results.push({ name: 'mpv', status: '실패: ' + String(err && err.message || err) }); send('mpv 실패: ' + String(err && err.message || err)); }
     send('엔진 일괄 업데이트 끝났어요.');
     return { ok: true, results };
   } finally { engineUpdating = false; }
