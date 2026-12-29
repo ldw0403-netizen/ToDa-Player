@@ -4,12 +4,13 @@
   "license": "UNLICENSED",
   "main": "src/main.js",
   "name": "toda-player",
-  "version": "1.7.0",
+  "version": "1.8.6",
   "dependencies": {
-    "koffi": "^3.5.1"
+    "koffi": "^3.5.1",
+    "ssh2": "^2.0.0"
   },
   "scripts": {
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/renderer/app.js"
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/ai-context.js && node --check src/renderer/app.js && node --check src/renderer/book.js"
   },
   "build": {
     "appId": "com.todaplayer.app",
@@ -60,6 +61,21 @@
       "artifactName": "ToDaPlayer-Setup-v${version}.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.entertainment",
+      "identity": null
+    },
+    "dmg": {
+      "artifactName": "ToDaPlayer-macOS-universal-v${version}.dmg"
     }
   }
 }

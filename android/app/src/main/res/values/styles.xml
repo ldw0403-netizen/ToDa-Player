@@ -5,4 +5,9 @@
         <item name="android:statusBarColor">#05070A</item>
         <item name="android:navigationBarColor">#05070A</item>
     </style>
+    <!-- 팝업 기본 창 애니메이션 완전 제거: setWindowAnimations(0)은 기본값이라 테마 애니메이션이 끼어든다 -->
+    <style name="DialogNoAnim">
+        <item name="android:windowEnterAnimation">@null</item>
+        <item name="android:windowExitAnimation">@null</item>
+    </style>
 </resources>

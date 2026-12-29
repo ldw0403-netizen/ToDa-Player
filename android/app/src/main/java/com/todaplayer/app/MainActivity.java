@@ -3,7 +3,7 @@ package com.todaplayer.app;
 // ToDa Player Android v1.7.0 — 라이트 UI, ToDa 아이덴티티(녹색 #159B06·로고·glossy) 유지.
 // 풀코덱 libmpv(arm64) 내장, 능동형 적응형 UI, 기본 풀페이지 → 전체화면, 제스처.
 // Windows 기능 중 Android에서 가능한 것: 재생목록·최근·즐겨찾기·폴더, 음원·가사·앨범아트,
-// 셔플·반복·자동 다음 곡, 유튜브 검색·임베드, NAS(WebDAV·QuickConnect 탐색/재생/다운로드,
+// 셔플·반복·자동 다음 곡, 유튜브 검색·임베드, NAS(WebDAV·QuickConnect·SFTP 탐색/재생/다운로드,
 // SMB·FTP 직접 주소 재생), 자막(SRT/VTT/ASS/SMI·카라오케·색상·싱크), AI 번역 10종,
 // OpenSubtitles 검색·다운로드, 토렌트 서치 인덱서 36곳, PiP·스크린샷·트랙 전환·EQ·정보·로그.
 // 유튜브 다운로드(진행형/720p 합본 시도/음원), 이어보기, 화면잠금 해제 버튼 포함.
@@ -51,6 +51,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -90,27 +91,46 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.7.0";
+    private static final String VERSION = "1.8.6";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
-            REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18;
+            REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
+    private static final Pattern BOOK_RE = Pattern.compile("(?i)\\.(pdf|epub|cbz|zip|txt)$");
+    private static final Pattern IMAGE_RE = Pattern.compile("(?i)\\.(jpg|jpeg|png|webp|gif|bmp|avif)$");
     private static final Pattern AUDIO_RE = Pattern.compile("(?i)\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
 
     static class Item { String title, path, kind; boolean isDir; long size;
+        // NAS 폴더 목록에서 찾은 같은 이름 자막의 실제 주소·파일명.
+        // 주소 확장자만 바꿔 추측하면 대문자 확장자·.ko 접미사·QuickConnect
+        // 다운로드 API 주소에서 자막을 놓치므로 목록 단계에서 짝을 붙인다.
+        String subPath, subTitle;
+        // NAS 목록 표시용: 내장자막 판별 결과(null=확인 전, ""=없음, "?"=미확인, 그 외=언어/이름)
+        String embeddedSub; boolean subProbed; String pairedTitle;
+        long dateMs; long durMs; // size=바이트, dateMs=수정시각, durMs=재생시간
+        // Mornye 라이브러리 메타데이터(제목·아티스트·앨범). 목록·음악 화면에 그대로 쓴다.
+        String metaTitle, artist, album;
+        String folder; // v1.8.3 가사 짝짓기 폴더 키(relative_path/부모 문서)
         Item(String t, String p, String k) { title = t; path = p; kind = k; } }
     static class Cue { long start, end; String text; Cue(long s, long e, String t) { start = s; end = e; text = t; } }
-    static class Resp { int code; String body = ""; Map<String, List<String>> headers = new HashMap<>(); }
+    static class Resp { int code; String body = ""; byte[] bytes; Map<String, List<String>> headers = new HashMap<>(); }
 
     private SurfaceView video; private ImageView albumArt; private View rotationCover;
     private boolean mpvReady = false, surfaceReady = false, paused = true, immersive = false, controlsVisible = true;
     private long positionMs = 0, durationMs = 0, mpvCueStart = 0, mpvCueEnd = 0;
     private String pendingFile = null, mpvCueText = "", currentPath = "", currentTitle = "";
     private TextView title, subtitle, timeLabel, gestureLabel, speedLabel, subSyncLabel;
-    private ImageButton playBtn, favBtn, menuBtn2, lockBtn, unlockBtn; private Button shuffleBtn, repeatBtn;
+    private ImageButton playBtn, favBtn, menuBtn2, lockBtn, unlockBtn; private Button shuffleBtn, repeatBtn, modeShuffleBtn, modeRepeatBtn; private LinearLayout modeRow, musicInfo; private TextView musicTitle, musicSub, musicArtist;
     private boolean isAudioCurrent = false; private String currentYtId = "", pendingAudioUrl = "";
     private long resumeSeekMs = 0; private int tickCount = 0; private boolean hwdecRetried = false;
     private SeekBar seek; private FrameLayout root, stage, mainCol; private LinearLayout topBar, bottomBar, emptyView, sidebar, sideList, homeView, tabBar;
@@ -122,6 +142,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private ExecutorService bg = Executors.newCachedThreadPool();
+    private volatile boolean updateChecking = false; // GitHub 업데이트 확인 중복 가드
+    // 앱 내 업데이트 다운로드 상태. 진행 창을 닫아도 다운로드는 계속되고,
+    // 취소 버튼을 눌렀을 때만 updateDlCancel로 중단한다.
+    private volatile boolean updateDownloading = false;
+    private volatile boolean updateDlCancel = false;
+    private volatile HttpURLConnection updateDlConn = null;
+    private Dialog updateDlDlg; private TextView updateDlText; private ProgressBar updateDlBar;
+    private volatile File pendingInstallApk = null; // 받아 둔 업데이트 APK(설치 미룸·실패 시 보관)
+    private volatile boolean installAfterSettings = false; // 설치 허용 설정에서 돌아온 경우만 자동 이어가기
+    private boolean updateCheckBypassPending = false;
     private volatile List<Cue> cues = new ArrayList<>();
     private String lastCueKey = "";
     private List<Item> playlist = new ArrayList<>();
@@ -131,9 +161,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private double speed = 1.0, subDelay = 0;
     private boolean shuffle = false; private int repeatMode = 0; // 0 끔 1 전체 2 한곡
     private List<Integer> shuffleBag = new ArrayList<>(); private List<Integer> history = new ArrayList<>();
+    private boolean shuffleRoundDone = false; // v1.8.3 반복 꺼짐+셔플 한 바퀴 후 멈춤(Windows와 일치)
     private String endedKey = "";
     private String nasAuthHeader = "", nasCookie = "";
-    private Dialog progressDlg; private TextView progressText; private ProgressBar progressBar;
+    private Dialog progressDlg; private TextView progressText; private ProgressBar progressBar; private Button progressCancelBtn;
+    private volatile boolean aiCancel = false; private volatile boolean aiRunning = false; // v1.8.3 번역 중단·중복 가드
     private String ytQuery = "", ytApiKey = "", ytToken = null;
     private final Set<String> ytSeen = new HashSet<>();
     private final List<String[]> ytResults = new ArrayList<>();
@@ -143,9 +175,28 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     // 재생을 바꿀 수 있게 한다. 로컬 재생을 시작하면 세션을 무효화한다.
     private volatile int ytPlayGeneration = 0;
     private volatile String ytDlpPlayError = "";
+    // 클릭부터 재생 시작까지 측정용. 프리페치는 전용 풀에서 돌려 클릭 추출과
+    // 스레드를 다투지 않게 한다(동시 추출이 많으면 서로 느려진다).
+    private volatile long ytClickAtMs = 0; private volatile boolean ytStartLogged = false;
+    private final ExecutorService ytPrefetchBg = Executors.newFixedThreadPool(3);
+    // 빠른 경로(Innertube) 스트림 캐시. 조회 목록이 뜨는 동안 상위 항목을 미리
+    // 받아 두면 클릭 즉시 릴레이 재생을 시작할 수 있다. yt-dlp 추출(10초 안팎)은
+    // 뒤에서 계속돼 캐시에 남고, 빠른 경로가 막히면 HLS로 전환한다.
+    private static class YtFastCache { String[] g; long at; }
+    private final Map<String, YtFastCache> ytFastCache = new ConcurrentHashMap<>();
+    private final ExecutorService ytFastBg = Executors.newFixedThreadPool(4);
+    private volatile boolean ytWarmStarted = false;
+    private volatile long ytSwitchResumeMs = 0;
+    // 재생 중 끊김 감시: 위치가 오래 안 움직이면 다른 경로로 이어서 전환한다.
+    private volatile int ytAttemptCur = -99; private long ytStallPos = -1;
+    private long ytStallSince = 0, ytLastSwitchAt = 0; private int ytStallSwitches = 0;
     private float gestureVolume = 100f;
     private Item pendingRecent; private String recentDoneKey = "", currentKey = "";
+    private volatile int recentWatchGen = 0;
     private Item currentItem = null; private long loadStartMs = 0; private volatile boolean wantPlay = false;
+    private boolean playbackServiceOn = false;
+    private android.media.AudioFocusRequest audioFocusReq = null;
+    private boolean resumeAfterFocusLoss = false;
     private String currentUaKind = "";
     private final java.util.concurrent.Semaphore relaySem = new java.util.concurrent.Semaphore(8);
     private String ytLastError = ""; private long abLoopA = -1;
@@ -333,7 +384,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case "note": c.drawCircle(38*u,72*u,11*u,paint); c.drawCircle(72*u,66*u,11*u,paint);
                 paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(7*u); paint.setStrokeCap(Paint.Cap.ROUND);
                 c.drawLine(49*u,72*u,49*u,28*u,paint); c.drawLine(83*u,66*u,83*u,22*u,paint); c.drawLine(49*u,28*u,83*u,22*u,paint); break;
-            case "dots": c.drawCircle(50*u,28*u,7*u,paint); c.drawCircle(50*u,50*u,7*u,paint); c.drawCircle(50*u,72*u,7*u,paint); break;
+            case "gear": { // 설정 기어: 이빨 8개 + 몸통 원 + 가운데 구멍
+                for (int i=0;i<8;i++){ c.save(); c.rotate(i*45, 50*u, 50*u);
+                    c.drawRoundRect(43*u,14*u,57*u,32*u,4*u,4*u,paint); c.restore(); }
+                c.drawCircle(50*u,50*u,25*u,paint);
+                paint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+                c.drawCircle(50*u,50*u,11*u,paint); paint.setXfermode(null); break; }
             default: c.drawCircle(50*u,50*u,16*u,paint);
         }
         iconCache.put(cacheKey, b);
@@ -354,6 +410,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         String title, message; CharSequence[] items; DialogInterface.OnClickListener itemL;
         View view; String posT, negT, neuT;
         DialogInterface.OnClickListener posL, negL, neuL; boolean cancelable = true;
+        LinearLayout panelRef;
         PrettyBuilder setTitle(String t) { title = t; return this; }
         PrettyBuilder setMessage(String m) { message = m; return this; }
         PrettyBuilder setItems(CharSequence[] it, DialogInterface.OnClickListener l) { items = it; itemL = l; return this; }
@@ -367,6 +424,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             Dialog dlg = new Dialog(MainActivity.this);
             dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
             LinearLayout panel = new LinearLayout(MainActivity.this);
+            panelRef = panel;
             panel.setOrientation(LinearLayout.VERTICAL);
             panel.setPadding(dp(18), dp(16), dp(18), dp(14));
             GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -419,12 +477,38 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 }
             }
             scroll.addView(body);
-            int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.72);
-            panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
-            scroll.post(() -> { if (scroll.getHeight() > maxH) {
-                scroll.getLayoutParams().height = maxH; scroll.requestLayout(); } });
             boolean closeOnlyNeg = negT != null && (negT.equals("닫기") || negT.startsWith("닫기 "));
-            if (posT != null || neuT != null || (negT != null && !closeOnlyNeg) || (closeOnlyNeg && title == null)) {
+            boolean hasBtns = posT != null || neuT != null || (negT != null && !closeOnlyNeg) || (closeOnlyNeg && title == null);
+            // 상단 칩 줄과 하단 동영상·음악 버튼(62dp+아래 여백 22dp)을 모두 피하는 구간에만 팝업을 둔다.
+            // 실기기에서 92dp 예약으로는 버튼 윗부분을 가렸고 140dp는 여유가 컸다.
+            // 하단 버튼을 가리지 않는 선에서 마지막 항목이 덜 잘리게 108dp를 비운다.
+            float density = getResources().getDisplayMetrics().density;
+            int screenHdp = (int) (getResources().getDisplayMetrics().heightPixels / density);
+            // 적응형: 상단 예약은 화면 높이에 비례(120~150dp), 하단은 버튼 높이+여백 고정.
+            int topDp = Math.max(120, Math.min(150, Math.round(screenHdp * 0.155f)));
+            int availDp = screenHdp - topDp - 108;
+            int popupYdp = topDp + (availDp > 720 ? (availDp - 720) / 2 : 0);
+            int maxH;
+            if (availDp >= 360) {
+                int chromeDp = 46 + (title != null ? 48 : 0) + (hasBtns ? 60 : 0);
+                maxH = dp(Math.max(240, availDp - chromeDp));
+            } else {
+                // 가로처럼 세로가 짧으면 가운데에 두고 스크롤로 본다.
+                maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.62);
+            }
+            // 표시 후 post로 높이를 줄이면 첫 프레임 뒤 레이아웃이 튀어 위에서 떨어져 보인다.
+            // 표시 전에 본문을 재서 상한을 확정한다.
+            {
+                int screenWdp0 = (int) (getResources().getDisplayMetrics().widthPixels / density);
+                int w0 = Math.min(dp(screenWdp0 >= 840 ? 640 : 560),
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.94));
+                body.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(Math.max(0, w0 - dp(36)), android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+                int bodyH = body.getMeasuredHeight();
+                panel.addView(scroll, new LinearLayout.LayoutParams(-1, bodyH > maxH ? maxH : -2));
+            }
+            if (hasBtns) {
                 LinearLayout btns = new LinearLayout(MainActivity.this);
                 btns.setGravity(Gravity.CENTER); btns.setPadding(0, dp(12), 0, 0);
                 // 액션 버튼은 같은 폭으로 나란히. 닫기는 제목 오른쪽 X가 맡는다.
@@ -442,13 +526,35 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             dlg.setCancelable(cancelable);
             if (dlg.getWindow() != null) {
                 dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-                int w = Math.min(dp(560), (int) (getResources().getDisplayMetrics().widthPixels * 0.94));
+                int screenWdp = (int) (getResources().getDisplayMetrics().widthPixels / density);
+                int w = Math.min(dp(screenWdp >= 840 ? 640 : 560), (int) (getResources().getDisplayMetrics().widthPixels * 0.94));
                 dlg.getWindow().setLayout(w, android.view.WindowManager.LayoutParams.WRAP_CONTENT);
                 dlg.getWindow().setDimAmount(0.55f);
+                // 모든 팝업 공통: 상단 칩 아래에서 시작해 하단 버튼 위에서 끝나게 한다.
+                android.view.WindowManager.LayoutParams wlp = dlg.getWindow().getAttributes();
+                if (availDp >= 360) { wlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL; wlp.y = dp(popupYdp); }
+                else { wlp.gravity = Gravity.CENTER; wlp.y = 0; }
+                dlg.getWindow().setAttributes(wlp);
+                // setWindowAnimations(0)은 "기본값"이라 테마 창 애니메이션이 간헐적으로 끼어들어
+                // TOP 중력 팝업이 위에서 떨어져 보인다. null 애니메이션 스타일로 확정해 막는다.
+                dlg.getWindow().setWindowAnimations(R.style.DialogNoAnim);
             }
             return dlg;
         }
-        Dialog show() { Dialog d = create(); try { if (!isFinishing() && !isDestroyed()) d.show(); } catch (Throwable t) { log("dialog show fail " + t); } return d; }
+        Dialog show() { Dialog d = create(); try { if (!isFinishing() && !isDestroyed()) {
+            // 매번 같은 페이드+확대: 표시 전 초기 상태를 확정하고, 첫 레이아웃 뒤에 시작해
+            // 프레임이 밀려도 중간 상태가 튀지 않게 한다.
+            if (panelRef != null) { panelRef.animate().cancel();
+                panelRef.setAlpha(0f); panelRef.setScaleX(0.96f); panelRef.setScaleY(0.96f);
+                panelRef.setTranslationY(0f); }
+            d.show();
+            if (panelRef != null) { final LinearLayout p = panelRef;
+                p.post(() -> { p.setPivotX(p.getWidth() / 2f); p.setPivotY(p.getHeight() / 2f);
+                    p.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                        .setDuration(220)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                        .start(); }); }
+        } } catch (Throwable t) { log("dialog show fail " + t); } return d; }
         private LinearLayout.LayoutParams btnLp() {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
             lp.leftMargin = dp(6); lp.rightMargin = dp(6); return lp; }
@@ -474,6 +580,176 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
     }
     private PrettyBuilder pretty() { return new PrettyBuilder(); }
+    // 이름순 정렬: 폴더 먼저, 숫자 덩어리는 숫자값으로(2 < 10), 글자는
+    // 한국어 로캘 대소문자 무시로 비교한다. NAS 서버가 주는 순서(랜덤처럼
+    // 보임)에 기대지 않고 클라이언트에서 항상 같은 순서로 보여준다.
+    private int naturalCompare(String a, String b) {
+        if (a == null) a = ""; if (b == null) b = "";
+        int i = 0, j = 0;
+        while (i < a.length() && j < b.length()) {
+            char ca = a.charAt(i), cb = b.charAt(j);
+            if (Character.isDigit(ca) && Character.isDigit(cb)) {
+                int i2 = i, j2 = j;
+                while (i2 < a.length() && Character.isDigit(a.charAt(i2))) i2++;
+                while (j2 < b.length() && Character.isDigit(b.charAt(j2))) j2++;
+                String na = a.substring(i, i2).replaceFirst("^0+(?!$)", "");
+                String nb = b.substring(j, j2).replaceFirst("^0+(?!$)", "");
+                if (na.length() != nb.length()) return na.length() - nb.length();
+                int c = na.compareTo(nb); if (c != 0) return c;
+                i = i2; j = j2;
+            } else {
+                int c = String.valueOf(Character.toLowerCase(ca))
+                        .compareTo(String.valueOf(Character.toLowerCase(cb)));
+                if (c != 0) return c;
+                i++; j++;
+            }
+        }
+        return (a.length() - i) - (b.length() - j);
+    }
+    // 정렬 방식: 이름순 기본, 날짜순(최신 먼저)·크기순(큰 먼저) 선택 가능.
+    // 폴더는 어떤 정렬에서도 먼저 온다. 선택은 저장돼 다음 목록에도 적용된다.
+    private String listSort() { return prefs == null ? "name" : prefs.getString("listSort", "name"); }
+    private void sortItems(List<Item> items) {
+        String mode = listSort();
+        Collections.sort(items, (a, b) -> {
+            if (a.isDir != b.isDir) return a.isDir ? -1 : 1;
+            int ra = "subtitle".equals(a.kind) ? 2 : ("book".equals(a.kind) || "image".equals(a.kind)) ? 1 : 0;
+            int rb = "subtitle".equals(b.kind) ? 2 : ("book".equals(b.kind) || "image".equals(b.kind)) ? 1 : 0;
+            if (ra != rb) return ra - rb; // 영상·음원, 책·이미지, 자막 파일 순
+            int c = 0;
+            if ("date".equals(mode)) c = Long.compare(b.dateMs, a.dateMs);
+            else if ("size".equals(mode)) c = Long.compare(b.size, a.size);
+            return c != 0 ? c : naturalCompare(a.title, b.title);
+        });
+    }
+    private void sortNasItems(List<Item> items) { sortItems(items); }
+    private String fmtBytes(long n) {
+        if (n <= 0) return "";
+        if (n >= 1073741824L) return String.format(java.util.Locale.US, "%.1fGB", n / 1073741824.0);
+        if (n >= 1048576L) return String.format(java.util.Locale.US, "%.0fMB", n / 1048576.0);
+        if (n >= 1024L) return (n / 1024) + "KB";
+        return n + "B";
+    }
+    private String fmtDate(long ms) {
+        if (ms <= 0) return "";
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.KOREA)
+                .format(new java.util.Date(ms));
+    }
+    // 목록 위에 작게 두는 정렬 버튼 줄. 누르면 저장하고 목록을 다시 그린다.
+    private View sortBar(Runnable refresh) {
+        LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), 0, dp(2), dp(8));
+        TextView lab = new TextView(this); lab.setText("정렬"); lab.setTextSize(12);
+        lab.setTextColor(mutedColor()); lab.setPadding(0, 0, dp(8), 0); row.addView(lab);
+        String[][] modes = {{"name", "이름순"}, {"date", "날짜순"}, {"size", "크기순"}};
+        for (String[] m : modes) {
+            boolean sel = m[0].equals(listSort());
+            TextView chip = new TextView(this); chip.setText(m[1]); chip.setTextSize(12);
+            chip.setGravity(Gravity.CENTER); chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            chip.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            chip.setTextColor(sel ? Color.WHITE : textColor());
+            chip.setBackground(rounded(sel ? Color.rgb(0x15, 0x9B, 0x06)
+                    : (darkTheme() ? Color.argb(34, 255, 255, 255) : Color.argb(20, 21, 155, 6)), 14, 0));
+            chip.setOnClickListener(v -> { prefs.edit().putString("listSort", m[0]).apply(); refresh.run(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(6); row.addView(chip, lp);
+        }
+        return row;
+    }
+    private String stripExt(String name) {
+        return name == null ? "" : name.replaceFirst("(?i)\\.[^.]+$", "");
+    }
+    // 자막 짝 점수: 낮을수록 우선. 같은 이름 > .ko/.kor/.korean >
+    // .en/.eng > 그 외 언어·표시 접미사. 짝이 아니면 -1.
+    private int nasSubScore(String mediaTitle, String subTitle) {
+        String mb = stripExt(mediaTitle).toLowerCase(java.util.Locale.US);
+        String sb = stripExt(subTitle).toLowerCase(java.util.Locale.US);
+        if (sb.equals(mb)) return 0;
+        if (!sb.startsWith(mb + ".")) return -1;
+        String tag = sb.substring(mb.length() + 1);
+        if (tag.equals("ko") || tag.equals("kor") || tag.equals("korean")
+                || tag.startsWith("ko.") || tag.startsWith("kor.")) return 1;
+        if (tag.equals("en") || tag.equals("eng") || tag.equals("english")) return 3;
+        return 2;
+    }
+    private void attachNasSubtitles(List<Item> items, List<Item> subs) {
+        if (subs == null || subs.isEmpty()) return;
+        for (Item it : items) {
+            if (it.isDir || "subtitle".equals(it.kind)) continue;
+            Item best = null; int bestScore = Integer.MAX_VALUE;
+            for (Item sub : subs) {
+                int score = nasSubScore(it.title, sub.title);
+                if (score >= 0 && score < bestScore) { bestScore = score; best = sub; }
+            }
+            if (best != null) { it.subPath = best.path; it.subTitle = best.title; }
+        }
+        // 자막 파일 행에도 짝 영상을 표시해 같은 이름 자막파일인지 판별하게 한다.
+        for (Item sub : subs) {
+            Item best = null; int bestScore = Integer.MAX_VALUE;
+            for (Item it : items) {
+                if (it.isDir || "subtitle".equals(it.kind)) continue;
+                int score = nasSubScore(it.title, sub.title);
+                if (score >= 0 && score < bestScore) { bestScore = score; best = it; }
+            }
+            sub.pairedTitle = best == null ? null : best.title;
+        }
+    }
+    // NAS 목록 한 줄 설명: 같은 이름 자막파일과 내장자막을 구분해 표시한다.
+    private String nasInfo(Item it, String path) {
+        if (it.isDir) return "폴더";
+        StringBuilder sb = new StringBuilder();
+        if (it.size > 0) sb.append(fmtBytes(it.size));
+        if (it.dateMs > 0) { if (sb.length() > 0) sb.append(" · "); sb.append(fmtDate(it.dateMs)); }
+        String subLabel;
+        if ("subtitle".equals(it.kind)) {
+            subLabel = "자막 파일" + (it.pairedTitle != null
+                ? " · 같은 이름 영상: " + it.pairedTitle : " · 짝 영상 없음");
+        } else if ("book".equals(it.kind)) {
+            String ext = it.title.contains(".") ? it.title.substring(it.title.lastIndexOf('.') + 1).toUpperCase() : "";
+            subLabel = "이북·만화 뷰어 · " + ext;
+        } else if ("image".equals(it.kind)) {
+            subLabel = "이미지 · 이미지 폴더로 보기 가능";
+        } else if (AUDIO_RE.matcher(it.title).find()) {
+            subLabel = it.subTitle != null ? "같은 이름 가사파일: " + it.subTitle : "";
+        } else {
+            String filePart = it.subTitle != null
+                ? "같은 이름 자막파일: " + it.subTitle : "자막파일 없음";
+            String embPart = it.embeddedSub == null ? "내장자막 확인 중"
+                : it.embeddedSub.isEmpty() ? "내장자막 없음"
+                : "?".equals(it.embeddedSub) ? "내장자막 미확인"
+                : "내장자막: " + it.embeddedSub;
+            subLabel = filePart + " · " + embPart;
+        }
+        if (!subLabel.isEmpty()) { if (sb.length() > 0) sb.append(" · "); sb.append(subLabel); }
+        return sb.length() == 0 ? path : sb.toString();
+    }
+    // 자막 바이트 디코딩: BOM(UTF-8/16) → 엄격한 UTF-8 → EUC-KR(CP949).
+    // 한국어 SMI/SRT는 EUC-KR인 경우가 많아 UTF-8로만 읽으면 깨져 안 보인다.
+    private String decodeSubtitleBytes(byte[] bytes) {
+        if (bytes == null) return "";
+        try {
+            if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF
+                    && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF)
+                return new String(bytes, 3, bytes.length - 3, StandardCharsets.UTF_8);
+            if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE)
+                return new String(bytes, StandardCharsets.UTF_16LE);
+            if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF)
+                return new String(bytes, StandardCharsets.UTF_16BE);
+            java.nio.charset.CharsetDecoder dec = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            return dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (Exception e) {
+            try { return new String(bytes, java.nio.charset.Charset.forName("EUC-KR")); }
+            catch (Exception e2) { return new String(bytes, StandardCharsets.UTF_8); }
+        }
+    }
+    private boolean looksLikeSubtitle(String t) {
+        if (t == null || t.length() < 20) return false;
+        String up = t.toUpperCase(java.util.Locale.US);
+        return t.contains("-->") || up.contains("<SYNC") || t.contains("Dialogue:")
+                || Pattern.compile("(?m)^\\[\\d{1,3}:\\d{2}").matcher(t).find();
+    }
     private void hideSystemBars() {
         try { WindowInsetsController c = getWindow().getInsetsController();
             if (c != null) { c.hide(WindowInsets.Type.systemBars());
@@ -492,6 +768,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             e.setTextColor(mutedColor()); e.setTextSize(14); e.setPadding(dp(4), dp(10), dp(4), dp(10)); sideList.addView(e); return; }
         for (int i = 0; i < Math.min(a.length(), 50); i++) { JSONObject o = a.optJSONObject(i); if (o == null) continue;
             final String path = o.optString("p"), name = o.optString("t");
+            final String kind = o.optString("kind", "local");
+            final String subP = o.optString("sp"), subT = o.optString("st");
             boolean audio = AUDIO_RE.matcher(name).find();
             LinearLayout rowL = new LinearLayout(this); rowL.setGravity(Gravity.CENTER_VERTICAL);
             rowL.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -505,8 +783,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             TextView t2 = new TextView(this); t2.setText(audio ? "음악" : path.startsWith("http") ? "스트림" : "동영상");
             t2.setTextColor(mutedColor()); t2.setTextSize(12); t2.setPadding(0, dp(3), 0, 0); texts.addView(t2);
             rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
-            rowL.setOnClickListener(v -> { playlist = new ArrayList<>(Collections.singletonList(new Item(name, path, "local")));
-                playIndex = 0; playItem(playlist.get(0)); });
+            rowL.setOnClickListener(v -> { Item ri = new Item(name, path, kind);
+                ri.subPath = subP.isEmpty() ? null : subP; ri.subTitle = subT.isEmpty() ? null : subT;
+                playlist = new ArrayList<>(Collections.singletonList(ri));
+                playIndex = 0; playRecent(playlist.get(0)); });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(8); sideList.addView(rowL, lp); }
     }
     private void closeSidebarIfCompact() { sidebarOpen = false; applyAdaptiveLayout(); }
@@ -522,6 +802,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("toda", MODE_PRIVATE);
+        PlaybackService.setControl(this::onPlaybackControl);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            try { requestPermissions(
+                new String[]{"android.permission.POST_NOTIFICATIONS"}, 78); }
+            catch (Throwable ignored) {}
+        }
         // 튕기면 사유가 남아야 한다: 잡히지 않은 예외를 로그 파일에 스택까지 남기고,
         // 다음 실행 때 알려준다. 로그는 설정·정보의 로그 내보내기로 확인할 수 있다.
         final Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
@@ -593,7 +881,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         gestureLabel.setPadding(dp(18), dp(10), dp(18), dp(10)); gestureLabel.setVisibility(View.GONE);
         stage.addView(gestureLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
-        // 재생 상단 오버레이 (메뉴·제목·CC·목록·더보기)
+        // 재생 상단 오버레이 (메뉴·제목·CC·목록·설정 기어) — 더보기는 하단에만 둔다
         topBar = new LinearLayout(this); topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL); topBar.setPadding(dp(8), dp(10), dp(8), dp(18));
         GradientDrawable topGrad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -616,13 +904,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ccBtn.setOnClickListener(v -> showSubtitleSettings()); topBar.addView(ccBtn, new LinearLayout.LayoutParams(dp(46), dp(36)));
         ImageButton listBtn = iconBtn("list", Color.WHITE);
         listBtn.setOnClickListener(v -> showListMenu()); topBar.addView(listBtn, new LinearLayout.LayoutParams(dp(48), dp(46)));
-        ImageButton moreTop = iconBtn("dots", Color.WHITE);
-        moreTop.setOnClickListener(v -> showMore()); topBar.addView(moreTop, new LinearLayout.LayoutParams(dp(44), dp(46)));
+        ImageButton gearTop = iconBtn("gear", Color.WHITE);
+        gearTop.setContentDescription("설정");
+        gearTop.setOnClickListener(v -> showSettings()); topBar.addView(gearTop, new LinearLayout.LayoutParams(dp(44), dp(46)));
         mainCol.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         // 재생 하단 오버레이: 꼭 필요한 것만 (나머지는 더보기 격자)
         bottomBar = new LinearLayout(this); bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setPadding(dp(14), dp(22), dp(14), dp(8));
+        bottomBar.setPadding(dp(8), dp(22), dp(8), dp(8));
         GradientDrawable botGrad = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{Color.TRANSPARENT, Color.argb(150,0,0,0), Color.argb(215,0,0,0)});
         bottomBar.setBackground(botGrad);
@@ -635,34 +924,69 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, -2, 1); seekLp.leftMargin = dp(10);
         seekRow.addView(seek, seekLp);
+        // 음악 화면: 셔플·반복 토글을 눈에 보이게 (상태 색으로 표시, 실제로 동작)
+        // 음악 정보 패널: 큰 제목 + 곡 위치·형식·셔플/반복 상태 (모바일 음악 화면)
+        musicInfo = new LinearLayout(this); musicInfo.setOrientation(LinearLayout.VERTICAL);
+        musicInfo.setGravity(Gravity.CENTER_HORIZONTAL); musicInfo.setPadding(dp(16), 0, dp(16), dp(8));
+        musicInfo.setVisibility(View.GONE);
+        musicTitle = new TextView(this); musicTitle.setTextSize(20); musicTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        musicTitle.setTextColor(Color.WHITE); musicTitle.setGravity(Gravity.CENTER);
+        musicTitle.setSingleLine(true); musicTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        musicTitle.setShadowLayer(5, 0, 2, Color.BLACK);
+        musicTitle.setTextSize(23);
+        musicInfo.addView(musicTitle);
+        musicArtist = new TextView(this); musicArtist.setTextSize(15);
+        musicArtist.setTextColor(Color.rgb(226,232,240)); musicArtist.setGravity(Gravity.CENTER);
+        musicArtist.setSingleLine(true); musicArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        musicArtist.setPadding(0, dp(3), 0, 0); musicArtist.setShadowLayer(4, 0, 1, Color.BLACK);
+        musicInfo.addView(musicArtist);
+        musicSub = new TextView(this); musicSub.setTextSize(13); musicSub.setTextColor(Color.rgb(187,247,208));
+        musicSub.setGravity(Gravity.CENTER); musicSub.setPadding(0, dp(4), 0, 0);
+        musicInfo.addView(musicSub);
+        bottomBar.addView(musicInfo);
+        modeRow = new LinearLayout(this); modeRow.setGravity(Gravity.CENTER);
+        modeRow.setPadding(0, 0, 0, dp(6)); modeRow.setVisibility(View.GONE);
+        modeShuffleBtn = btn("⇄ 셔플"); modeShuffleBtn.setTextSize(14); modeShuffleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeShuffleBtn.setOnClickListener(v -> toggleShuffle());
+        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(-2, dp(48)); msLp.rightMargin = dp(10);
+        modeRow.addView(modeShuffleBtn, msLp);
+        modeRepeatBtn = btn("↻ 반복"); modeRepeatBtn.setTextSize(14); modeRepeatBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeRepeatBtn.setOnClickListener(v -> toggleRepeat());
+        modeRow.addView(modeRepeatBtn, new LinearLayout.LayoutParams(-2, dp(48)));
+        bottomBar.addView(modeRow);
         bottomBar.addView(seekRow);
         LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER);
+        // 재생 버튼만 크고 나머지가 작아 보이지 않게: 재생은 줄이고 나머지는 패딩을 줄여 아이콘을 키운다.
+        int swDp = getResources().getConfiguration().screenWidthDp;
+        int playSize = swDp >= 600 ? 64 : 58;
         lockBtn = iconBtn("unlock", Color.WHITE);
         lockBtn.setOnClickListener(v -> setLock(!prefs.getBoolean("screenLock", false)));
-        row.addView(lockBtn, new LinearLayout.LayoutParams(0, dp(52), 1));
+        row.addView(lockBtn, new LinearLayout.LayoutParams(0, dp(56), 1));
         ImageButton prev = iconBtn("prev", Color.WHITE); prev.setOnClickListener(v -> playStep(-1));
-        row.addView(prev, new LinearLayout.LayoutParams(0, dp(52), 1));
+        row.addView(prev, new LinearLayout.LayoutParams(0, dp(56), 1.1f));
         ImageButton back = iconBtn("back10", Color.WHITE); back.setOnClickListener(v -> seekBy(-10000));
-        row.addView(back, new LinearLayout.LayoutParams(0, dp(52), 1.15f));
+        row.addView(back, new LinearLayout.LayoutParams(0, dp(56), 1.2f));
         playBtn = new ImageButton(this);
         GradientDrawable playBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{Color.WHITE, Color.rgb(220,252,231)});
         playBg.setShape(GradientDrawable.OVAL); playBtn.setBackground(playBg);
         playBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        playBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
+        playBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
         setPlayIcon(); playBtn.setOnClickListener(v -> toggle());
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(58), dp(58));
-        playLp.leftMargin = dp(8); playLp.rightMargin = dp(8); row.addView(playBtn, playLp);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(playSize), dp(playSize));
+        playLp.leftMargin = dp(4); playLp.rightMargin = dp(4); row.addView(playBtn, playLp);
         ImageButton fwd = iconBtn("fwd10", Color.WHITE); fwd.setOnClickListener(v -> seekBy(10000));
-        row.addView(fwd, new LinearLayout.LayoutParams(0, dp(52), 1.15f));
+        row.addView(fwd, new LinearLayout.LayoutParams(0, dp(56), 1.2f));
         ImageButton next = iconBtn("next", Color.WHITE); next.setOnClickListener(v -> playStep(1));
-        row.addView(next, new LinearLayout.LayoutParams(0, dp(52), 1));
+        row.addView(next, new LinearLayout.LayoutParams(0, dp(56), 1.1f));
         favBtn = iconBtn("star", Color.WHITE); favBtn.setOnClickListener(v -> toggleFav());
-        row.addView(favBtn, new LinearLayout.LayoutParams(0, dp(52), 1));
+        row.addView(favBtn, new LinearLayout.LayoutParams(0, dp(56), 1));
         ImageButton more = iconBtn("more", Color.WHITE); more.setOnClickListener(v -> showMore());
-        row.addView(more, new LinearLayout.LayoutParams(0, dp(52), 1));
+        row.addView(more, new LinearLayout.LayoutParams(0, dp(56), 1));
         ImageButton full = iconBtn("full", Color.WHITE); full.setOnClickListener(v -> toggleImmersive());
-        row.addView(full, new LinearLayout.LayoutParams(0, dp(52), 1));
+        row.addView(full, new LinearLayout.LayoutParams(0, dp(56), 1));
+        for (ImageButton b : new ImageButton[]{lockBtn, prev, back, fwd, next, favBtn, more, full})
+            b.setPadding(dp(4), dp(6), dp(4), dp(6));
         bottomBar.addView(row);
         // 더보기 격자에서 쓰는 상태 표시용 (하단 바에는 안 얹음)
         shuffleBtn = btn("⇄"); repeatBtn = btn("↻");
@@ -707,9 +1031,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         LinearLayout chips = new LinearLayout(this); chips.setPadding(dp(16), dp(8), dp(16), dp(10));
         // 위 칩과 아래 탭이 같은 메뉴를 반복하던 중복을 없앴다. 진입점은 칩 한 줄만.
         String[][] chipDefs = {{"동영상", "video"}, {"음악", "audio"}, {"재생 리스트", "list"},
-            {"유튜브", "yt"}, {"Mornye", "mornye"}, {"NAS", "nas"}, {"자막", "sub"}, {"AI · 검색", "ai"}, {"다운로드", "downloads"}, {"테마", "theme"}, {"설정", "settings"}};
+            {"유튜브", "yt"}, {"Mornye", "mornye"}, {"NAS", "nas"}, {"책·만화", "book"}, {"자막", "sub"}, {"AI · 검색", "ai"}, {"다운로드", "downloads"}, {"테마", "theme"}, {"설정", "settings"}};
         int[][] chipColors = {{0x22C55E, 0x158B3D}, {0xF59E0B, 0xEA580C}, {0x334155, 0x1E293B},
-            {0xF43F5E, 0x991B1B}, {0x7C3AED, 0xDB2777}, {0x0EA5E9, 0x1D4ED8}, {0x158B3D, 0x14532D}, {0x0F766E, 0x134E4A}, {0x0891B2, 0x155E75}, {0xDB2777, 0x7C3AED}, {0x475569, 0x1E293B}};
+            {0xF43F5E, 0x991B1B}, {0x7C3AED, 0xDB2777}, {0x0EA5E9, 0x1D4ED8}, {0xF97316, 0x9A3412}, {0x158B3D, 0x14532D}, {0x0F766E, 0x134E4A}, {0x0891B2, 0x155E75}, {0xDB2777, 0x7C3AED}, {0x475569, 0x1E293B}};
         for (int i = 0; i < chipDefs.length; i++) {
             Button c = chip(chipDefs[i][0], chipDefs[i][1], chipColors[i][0] | 0xFF000000, chipColors[i][1] | 0xFF000000);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, dp(44)); clp.rightMargin = dp(9);
@@ -794,7 +1118,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         LinearLayout sideCol = new LinearLayout(this); sideCol.setOrientation(LinearLayout.VERTICAL);
         LinearLayout navRow1 = new LinearLayout(this);
         navRow1.addView(sidePlain("최근 재생", "recent"), halfLp(42, false));
-        navRow1.addView(sidePlain("영상 폴더", "folder"), halfLp(42, true));
+        navRow1.addView(sidePlain("영상 폴더 지정", "folder"), halfLp(42, true));
         sideCol.addView(navRow1);
         LinearLayout navRow2 = new LinearLayout(this);
         navRow2.addView(sidePlain("즐겨찾기", "favorite"), halfLp(42, false));
@@ -806,7 +1130,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         sideCol.addView(sideGrad("AI 자막 · 자막 받기 · 토렌트 받기", "ai", Color.rgb(0x0F,0x76,0x6E), Color.rgb(0x13,0x4E,0x4A)), sideLp(46));
         LinearLayout audioRow = new LinearLayout(this);
         audioRow.addView(sideGrad("음원 열기", "audio", Color.rgb(0xF5,0x9E,0x0B), Color.rgb(0xEA,0x58,0x0C)), halfLp(46, false));
-        audioRow.addView(sideGrad("음원 폴더", "audioFolder", Color.rgb(0xEA,0x58,0x0C), Color.rgb(0x9A,0x34,0x12)), halfLp(46, true));
+        audioRow.addView(sideGrad("음원 폴더 지정", "audioFolder", Color.rgb(0xEA,0x58,0x0C), Color.rgb(0x9A,0x34,0x12)), halfLp(46, true));
         sideCol.addView(audioRow);
         LinearLayout sideActions = new LinearLayout(this);
         sideActions.addView(sideGrad("영상 열기", "video", Color.rgb(0x22,0xC5,0x5E), Color.rgb(0x15,0x8B,0x3D)), halfLp(46, false));
@@ -866,6 +1190,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             public void onStartTrackingTouch(SeekBar s) {} public void onStopTrackingTouch(SeekBar s) {}
         });
         applyAspect(); applyDecoding(); applyHdrUpscale(); applyAudioMode();
+        applyVideoAdjust(); applyAudioChannels(); applyAssPlain();
         eqFilter = prefs.getString("eqFilter", "");
         String nm = prefs.getString("normMode", "off");
         normFilter = "normalize".equals(nm) ? "dynaudnorm=f=150:g=15:p=0.95"
@@ -873,8 +1198,29 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         applyAudioFilters();
         try { MPVLib.INSTANCE.setPropertyDouble("audio-delay", prefs.getFloat("audioDelay", 0)); } catch (Throwable ignored) {}
         if (getIntent() != null && getIntent().getData() != null) playUri(getIntent().getData());
+        else if (prefs.getBoolean("startLast", true)) {
+            // 피드백: 시작하면 전에 재생했던 동영상이 바로 나오게.
+            // 최근 재생 목록을 재생 리스트로 잡아 다음 곡·셔플도 이어진다.
+            handler.postDelayed(() -> {
+                if (!homeVisible || currentItem != null) return;
+                JSONArray a = storedList("recent");
+                if (a.length() == 0) return;
+                List<Item> items = new ArrayList<>();
+                for (int i = 0; i < a.length(); i++) { JSONObject o = a.optJSONObject(i);
+                    if (o != null && !o.optString("p").isEmpty()) {
+                        Item ri = new Item(o.optString("t"), o.optString("p"), o.optString("kind", "local"));
+                        if (!o.optString("sp").isEmpty()) { ri.subPath = o.optString("sp"); ri.subTitle = o.optString("st"); }
+                        items.add(ri);
+                    } }
+                if (!items.isEmpty()) { playlist = items; playIndex = 0;
+                    log("start last playback " + items.get(0).title);
+                    playRecent(items.get(0)); }
+            }, 400);
+        }
         handler.post(tick);
         log("start v" + VERSION);
+        // 실행 직후 화면을 막지 않게 늦춰서 조용히 확인한다. 새 버전일 때만 알린다.
+        handler.postDelayed(() -> checkForUpdate(false), 3000);
     }
     private Runnable tick = new Runnable() { public void run() { update(); handler.postDelayed(this, 200); } };
 
@@ -907,7 +1253,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void doReset() {
         saveResume();
-        playlist.clear(); playIndex = -1; shuffleBag.clear(); history.clear();
+        playlist.clear(); playIndex = -1; shuffleBag.clear(); shuffleRoundDone = false; history.clear();
         prefs.edit().remove("recent").apply();
         refreshSideList();
         toast("목록·최근 재생을 초기화했어요. 즐겨찾기는 유지돼요.");
@@ -926,7 +1272,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case "yt": showYouTube(); break;
             case "mornye": showMornye(); break;
             case "nas": showNasMenu(); break;
-            case "sub": pick(REQ_SUBTITLE, "*/*"); break;
+            case "book": showBookMenu(); break;
+            case "sub": showSubtitleMenu(); break;
             case "ai": showAiMenu(); break;
             case "downloads": showDownloads(); break;
             case "theme": showThemePick(); break;
@@ -964,8 +1311,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             try {
                 Uri base = audio ? android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                                  : android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-                String[] cols = {"_id", "_display_name", "bucket_display_name", "relative_path", "duration", "date_modified"};
-                try (android.database.Cursor c = getContentResolver().query(base, cols, null, null, "date_modified DESC")) {
+                String[] cols = {"_id", "_display_name", "bucket_display_name", "relative_path", "duration", "date_modified", "_size"};
+                try (android.database.Cursor c = getContentResolver().query(base, cols, null, null, "_display_name ASC")) {
                     while (c != null && c.moveToNext()) {
                         long id = c.getLong(0); String name = c.getString(1);
                         String bucket = c.getString(2); String rel = c.getString(3);
@@ -973,7 +1320,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         String folder = (rel != null && !rel.isEmpty()) ? rel.replaceAll("/$", "")
                             : (bucket != null ? bucket : "기타");
                         Item it = new Item(name, Uri.withAppendedPath(base, String.valueOf(id)).toString(), "local");
-                        try { it.size = c.getLong(4); } catch (Exception ignored) {} // duration ms
+                        try { it.durMs = c.getLong(4); } catch (Exception ignored) {}
+                        try { it.dateMs = c.getLong(5) * 1000L; } catch (Exception ignored) {}
+                        try { it.size = c.getLong(6); } catch (Exception ignored) {}
                         folders.computeIfAbsent(folder, k -> new ArrayList<>()).add(it);
                     }
                 }
@@ -989,7 +1338,24 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void showFolderList(boolean audio, java.util.LinkedHashMap<String, List<Item>> folders) {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         List<String> keys = new ArrayList<>(folders.keySet());
+        String mode = listSort();
+        Collections.sort(keys, (a, b) -> {
+            int c = 0;
+            if ("date".equals(mode)) {
+                long da = 0, db = 0;
+                for (Item x : folders.get(a)) da = Math.max(da, x.dateMs);
+                for (Item x : folders.get(b)) db = Math.max(db, x.dateMs);
+                c = Long.compare(db, da);
+            } else if ("size".equals(mode)) {
+                long sa = 0, sb = 0;
+                for (Item x : folders.get(a)) sa += x.size;
+                for (Item x : folders.get(b)) sb += x.size;
+                c = Long.compare(sb, sa);
+            }
+            return c != 0 ? c : naturalCompare(a, b);
+        });
         Dialog[] ref = new Dialog[1];
+        box.addView(sortBar(() -> { if (ref[0] != null) ref[0].dismiss(); showFolderList(audio, folders); }));
         // 파일 직접 열기 행
         box.addView(folderRow("📂", "파일 직접 열기", "한 개만 골라 재생", v -> {
             if (ref[0] != null) ref[0].dismiss();
@@ -1003,7 +1369,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     showFolderFiles(shortName, items);
                 }));
         }
-        ref[0] = pretty().setTitle(audio ? "음악 폴더" : "동영상 폴더").setView(box)
+        ref[0] = pretty().setTitle(audio ? "기기 음악 폴더" : "기기 동영상 폴더").setView(box)
             .setNegativeButton("닫기", null).show();
     }
     private View folderRow(String icon, String title, String sub, View.OnClickListener l) {
@@ -1033,16 +1399,39 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         return rowL;
     }
     private void showFolderFiles(String folderName, List<Item> items) {
+        sortItems(items);
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         Dialog[] ref = new Dialog[1];
+        box.addView(sortBar(() -> { if (ref[0] != null) ref[0].dismiss(); showFolderFiles(folderName, items); }));
+        long imgCount = items.stream().filter(x -> "image".equals(x.kind)).count();
+        if (imgCount > 0) box.addView(folderRow("🖼", "이미지 폴더로 보기", imgCount + "장 · 웹툰·만화 세로 스크롤/페이지", v -> {
+            if (ref[0] != null) ref[0].dismiss();
+            List<Item> imgs = new ArrayList<>();
+            for (Item x : items) if ("image".equals(x.kind)) imgs.add(x);
+            sortItems(imgs); openImagePages(imgs, 0, folderName);
+        }));
         for (int i = 0; i < items.size(); i++) {
             final int idx = i; Item it = items.get(i);
             boolean isAudio = AUDIO_RE.matcher(it.title).find();
-            box.addView(folderRow(isAudio ? "🎵" : "🎬", it.title,
-                (idx + 1) + " / " + items.size() + (it.size > 0 ? " · " + fmt(it.size) : ""), v -> {
+            String info = (idx + 1) + " / " + items.size()
+                + (it.artist != null && !it.artist.isEmpty() ? " · " + it.artist : "")
+                + (it.album != null && !it.album.isEmpty() ? " · " + it.album : "")
+                + (it.durMs > 0 ? " · " + fmt(it.durMs) : "")
+                + (it.size > 0 ? " · " + fmtBytes(it.size) : "")
+                + (it.dateMs > 0 ? " · " + fmtDate(it.dateMs) : "")
+                + (isAudio && it.subTitle != null ? " · 가사 " + it.subTitle : "");
+            String icon = "book".equals(it.kind) ? "📖" : "image".equals(it.kind) ? "🖼"
+                : isAudio ? "🎵" : "🎬";
+            box.addView(folderRow(icon, it.title, info, v -> {
                     if (ref[0] != null) ref[0].dismiss();
-                    playlist = new ArrayList<>(items); playIndex = idx;
-                    shuffleBag.clear(); history.clear(); playItem(items.get(idx));
+                    if ("book".equals(it.kind) || "image".equals(it.kind)) openBook(it, items);
+                    else {
+                        List<Item> media = new ArrayList<>(); int at = 0;
+                        for (Item x : items) if (!"book".equals(x.kind) && !"image".equals(x.kind)
+                                && !"subtitle".equals(x.kind)) { if (x == it) at = media.size(); media.add(x); }
+                        playlist = media; playIndex = at;
+                        shuffleBag.clear(); shuffleRoundDone = false; history.clear(); playItem(it);
+                    }
                 }));
         }
         ref[0] = pretty().setTitle(folderName + " (" + items.size() + ")").setView(box)
@@ -1057,8 +1446,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
         if (req == REQ_VIDEO || req == REQ_AUDIO) { playlist = new ArrayList<>(Collections.singletonList(new Item(nameOf(uri), uri.toString(), "local"))); playIndex = 0; playItem(playlist.get(0)); }
         else if (req == REQ_SUBTITLE) loadSubtitle(uri);
+        else if (req == REQ_SUB_FOLDER) loadSubtitleFolder(uri);
+        else if (req == REQ_BOOK) { Item bi = new Item(nameOf(uri), uri.toString(), bookKind(nameOf(uri))); openBook(bi, Collections.singletonList(bi)); }
         else if (req == REQ_FOLDER) loadFolder(uri, "재생 리스트");
-        else if (req == REQ_MORNYE) { prefs.edit().putString("mornyeTree", uri.toString()).apply(); loadFolder(uri, "Mornye 라이브러리"); }
+        else if (req == REQ_MORNYE) { prefs.edit().putString("mornyeTree", uri.toString()).apply(); loadMornyeTree(uri, true); }
         else if (req == REQ_SAVE_AI) saveDirSet("ai", uri);
         else if (req == REQ_SAVE_OS) saveDirSet("opensub", uri);
         else if (req == REQ_LOG) exportLogTo(uri);
@@ -1092,7 +1483,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (s != null && s.isValid()) {
                 MPVLib.INSTANCE.attachSurface(s);
                 surfaceReady = true;
-            }
+            } else surfaceReady = false;
             MPVLib.INSTANCE.setOptionString("force-window", "yes");
             MPVLib.INSTANCE.setPropertyString("vo", "gpu");
             int w = video.getWidth(), h = video.getHeight();
@@ -1100,9 +1491,58 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 MPVLib.INSTANCE.setPropertyString("android-surface-size", w + "x" + h);
         } catch (Throwable t) { log("surface reattach fail " + t); }
     }
+    // 최근 재생 재클릭 전용 경로. 홈으로 나올 때 mpv는 pause+keep-open 상태로
+    // 남아 있고 표면은 파괴(vo=null)될 수 있는데, 그 상태로 loadfile replace를
+    // 던지면 같은 항목·다른 항목 모두 시작이 버려지는 경우가 있었다.
+    // 같은 항목이면 이어서 재생하고, 다르면 stop으로 상태를 비운 뒤 새로 연다.
+    // 시작 감시가 동영상·음악·유튜브 모두에서 안 잡히면 한 번 더 다시 연다.
+    private void playRecent(Item it) {
+        if (it == null || it.path == null || it.path.isEmpty()) { toast("재생할 주소가 없어요."); return; }
+        final int gen = ++recentWatchGen;
+        String scheme = it.path.contains("://") ? it.path.substring(0, it.path.indexOf("://")) : "file";
+        log("recent click kind=" + it.kind + " scheme=" + scheme + " title=" + it.title
+            + " home=" + homeVisible + " surfaceReady=" + surfaceReady
+            + " dur=" + durationMs + " pos=" + positionMs + " paused=" + paused);
+        sidebarOpen = false; applyAdaptiveLayout();
+        hideProgress(); hideRotationCoverNow();
+        boolean yt = "yt".equals(it.kind)
+            || Pattern.compile("(?:youtube\\.com/watch\\?v=|youtu\\.be/)").matcher(it.path).find();
+        // 이전 수정은 stop으로 상태를 비웠는데, idle=once와 만나면 mpv 코어가
+        // 종료돼 이후 모든 loadfile이 버려졌다(번갈아 눌러도 안 됨).
+        // 이제 stop 없이 loadfile replace로 무조건 새 재생 세션을 연다.
+        // 이어보기 위치는 playItem의 resumeSeekMs가 복원한다.
+        durationMs = 0; positionMs = 0; pendingFile = null; paused = false;
+        ensureVideoSurfaceAttached();
+        log("recent fresh session yt=" + yt + " surfaceReady=" + surfaceReady + " " + it.title);
+        playItem(it);
+        // 시작 감시: 3.5초 안에 길이·위치가 안 잡히면 표면을 다시 붙이고 한 번 더 연다.
+        handler.postDelayed(() -> {
+            if (gen != recentWatchGen || homeVisible || !wantPlay) return;
+            boolean started = durationMs > 0 && (positionMs > 300 || !paused);
+            // 유튜브는 추출이 수 초 걸린다. 준비 창이 떠 있으면 진행 중이므로 건드리지 않는다.
+            if (yt) {
+                // 유튜브는 자체 워치독·폴백 체인이 있다. 여기서 재시작하면
+                // ytSession이 바뀌어 진행 중 폴백이 전부 무효가 된다.
+                log("recent yt watchdog delegated " + it.title + " dur=" + durationMs);
+                return;
+            }
+            if (started) { log("recent started ok " + it.title + " dur=" + durationMs + " pos=" + positionMs); return; }
+            log("recent start watchdog reload " + it.title + " dur=" + durationMs
+                + " pos=" + positionMs + " paused=" + paused + " surfaceReady=" + surfaceReady);
+            toast("재생이 안 잡혀 다시 열어요.");
+            ensureVideoSurfaceAttached();
+            if (yt) {
+                Matcher m = Pattern.compile("(?:youtube\\.com/watch\\?v=|youtu\\.be/)([A-Za-z0-9_-]{6,})").matcher(it.path);
+                if (m.find()) { ytFastCache.remove(m.group(1)); ytPlay(m.group(1), it.title); }
+            } else {
+                durationMs = 0; positionMs = 0; pendingFile = null;
+                playItem(it);
+            }
+        }, 3500);
+    }
     private void playItem(Item it) {
         Matcher ytm = Pattern.compile("(?:youtube\\.com/watch\\?v=|youtu\\.be/)([A-Za-z0-9_-]{6,})").matcher(it.path == null ? "" : it.path);
-        if (!"yt".equals(it.kind) && ytm.find()) { ytPlay(ytm.group(1), it.title); return; }
+        if (ytm.find()) { log("playItem yt route kind=" + it.kind + " id=" + ytm.group(1)); ytPlay(ytm.group(1), it.title); return; }
         // 로컬·NAS 재생은 베이스다. 유튜브 워치독/백그라운드 폴백이 뒤늦게
         // loadfile을 덮어 검정·무음으로 만들지 못하게 먼저 무효화한다.
         if (!"yt".equals(it.kind)) invalidateYouTubePlayback("local play " + it.title);
@@ -1112,6 +1552,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         homeVisible = false; homeView.setVisibility(View.GONE); fabBtn.setVisibility(View.GONE); if (musicFab != null) musicFab.setVisibility(View.GONE);
         subtitle.bringToFront(); gestureLabel.bringToFront();
         currentPath = it.path; currentTitle = it.title; endedKey = "";
+        { int at = playlist.indexOf(it); if (at >= 0) shuffleBag.remove(Integer.valueOf(at)); } // 수동 선택 곡은 셔플 가방에서 제거
         currentItem = it; loadStartMs = System.currentTimeMillis(); wantPlay = true;
         currentKey = canonicalKey(it.path, it.kind);
         pendingRecent = it; recentDoneKey = "";
@@ -1125,6 +1566,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         boolean isAudio = AUDIO_RE.matcher(it.title).find()
             || (it.path != null && AUDIO_RE.matcher(it.path.split("\\?")[0]).find());
         isAudioCurrent = isAudio;
+        if (modeRow != null) modeRow.setVisibility(isAudio ? View.VISIBLE : View.GONE);
+        if (musicArtist != null) musicArtist.setText("");
+        if (musicInfo != null) { musicInfo.setVisibility(isAudio ? View.VISIBLE : View.GONE);
+            if (isAudio) updateMusicInfo(); }
         // 음원일 때 SurfaceView를 GONE으로 숨기면 표면이 파괴돼 surfaceDestroyed가
         // mpv vo를 null로 떨어뜨리고, 재생 버튼이 무반응이 됐다(후퇴 원인).
         // 표면은 살려 두고, 불투명 검은 앨범아트 화면이 전체를 덮어 타일을 가린다.
@@ -1134,7 +1579,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (isAudio) { albumArt.setImageResource(R.mipmap.ic_launcher); albumArt.bringToFront();
             subtitle.bringToFront(); gestureLabel.bringToFront(); }
         applySubtitleStyle(); subtitle.bringToFront();
-        if (isAudio) loadAlbumArt(it.path);
+        if (isAudio) loadAlbumArt(it);
         // NAS 인증 헤더
         String headers = "";
         if ("nas".equals(it.kind) && !nasAuthHeader.isEmpty()) headers += "Authorization: " + nasAuthHeader;
@@ -1149,7 +1594,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         // HLS 매니페스트를 일반 파일처럼 릴레이하면 상대 세그먼트 주소가 깨진다.
         // yt-dlp가 준 m3u8은 mpv가 직접 열고, 그 외 HTTP 스트림만 기존 릴레이를 탄다.
         boolean isHls = playPath != null && playPath.toLowerCase(java.util.Locale.US).contains(".m3u8");
-        if (!isHls && playPath != null && (playPath.startsWith("http://") || playPath.startsWith("https://")))
+        if (!isHls && playPath != null && (playPath.startsWith("http://") || playPath.startsWith("https://")
+                || playPath.startsWith("sftp://")))
             playPath = relayUrl(playPath, it.title, "yt".equals(it.kind) ? currentUaKind : "");
         ensureVideoSurfaceAttached();
         paused = false; setPlayIcon();
@@ -1158,7 +1604,24 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (surfaceReady) {
                 pendingFile = null;
                 MPVLib.INSTANCE.command(new String[]{"loadfile", playPath, "replace"});
-            } else pendingFile = playPath;
+            } else {
+                pendingFile = playPath;
+                // 표면 콜백이 이미 지나갔거나 다시 오지 않으면 pendingFile이
+                // 방치돼 클릭해도 아무것도 안 나오는 상태가 된다. 잠시 뒤
+                // 표면을 다시 붙이고 직접 연다.
+                final String pf = playPath; final String pTitle = it.title;
+                handler.postDelayed(() -> {
+                    if (pf.equals(pendingFile) && wantPlay && !homeVisible) {
+                        ensureVideoSurfaceAttached();
+                        log("pendingFile stranded -> load now " + pTitle
+                            + " surfaceReady=" + surfaceReady);
+                        pendingFile = null;
+                        try { MPVLib.INSTANCE.command(new String[]{"loadfile", pf, "replace"});
+                            MPVLib.INSTANCE.setPropertyBoolean("pause", false);
+                        } catch (Throwable t) { log("pendingFile load fail " + t); }
+                    }
+                }, 1200);
+            }
             MPVLib.INSTANCE.setPropertyBoolean("pause", false);
         } catch (Throwable t) { log("loadfile fail " + it.title + " " + t); toast("재생을 시작하지 못했어요: " + t.getMessage()); }
         // 일반 영상 검정화면 감시: 길이 0·화면 폭 0·위치 정체를 감지해 SW 디코딩으로 다시 연다.
@@ -1190,6 +1653,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }
         }
         updateFavBtn(); trySameNameSubtitle(it);
+        updatePlaybackService();
         log("play " + it.title);
         String mode = prefs.getString("subtitleMode", "existing");
         if (!isAudio && ("ask".equals(mode) || "ai".equals(mode))) {
@@ -1203,7 +1667,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 if (sess != nasSession || durationMs > 0 || !ttl.equals(currentTitle)) return;
                 log("nas watchdog retry direct " + ttl);
                 toast("NAS 재생이 안 잡혀 직접 주소로 다시 시도해요.");
-                try { MPVLib.INSTANCE.command(new String[]{"loadfile", direct, "replace"}); } catch (Throwable ignored) {}
+                try { String dp2 = direct.startsWith("sftp://") ? relayUrl(direct, ttl) : direct;
+                    MPVLib.INSTANCE.command(new String[]{"loadfile", dp2, "replace"}); } catch (Throwable ignored) {}
                 handler.postDelayed(() -> {
                     if (sess == nasSession && durationMs == 0 && ttl.equals(currentTitle))
                         toast("NAS 재생 실패. 로그(설정·정보)에서 relay 응답 코드를 확인해 주세요.");
@@ -1325,6 +1790,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }
             OutputStream out = c.getOutputStream();
             if (target == null) { out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.UTF_8)); out.flush(); c.close(); return; }
+            if (target.startsWith("sftp://")) { relaySftp(c, out, method, target, range); return; }
             if (target.contains("googlevideo.com")) {
                 // 유튜브 adaptive 스트림은 열린 Range(bytes=0-)나 무Range 요청을 403으로 막는다.
                 // 1MB 이하로 나눠 받아 mpv에는 하나의 연속 스트림처럼 흘려보낸다. (실측 확인)
@@ -1396,23 +1862,52 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if ("HEAD".equals(method)) { first.disconnect(); c.close(); return; }
             long cur = start;
             HttpURLConnection conn = first;
-            byte[] buf = new byte[65536];
+            byte[] buf = new byte[262144];
+            int fails = 0;
             while (cur <= realEnd) {
                 if (conn == null) {
                     long chunkEnd = Math.min(realEnd, cur + CHUNK - 1);
-                    conn = relayOpenFollow(targetHolder, "bytes=" + cur + "-" + chunkEnd, ua);
-                    int cc = conn.getResponseCode();
-                    if (cc != 206) { log("relay chunked -> " + cc + " at " + cur); break; }
+                    try {
+                        conn = relayOpenFollow(targetHolder, "bytes=" + cur + "-" + chunkEnd, ua);
+                        int cc = conn.getResponseCode();
+                        if (cc != 206) {
+                            // 일시적 403/429/5xx 한 번에 스트림을 끊지 않는다.
+                            // 같은 위치를 백오프 뒤 다시 요청한다.
+                            log("relay chunked -> " + cc + " at " + cur + " retry " + fails);
+                            conn.disconnect(); conn = null;
+                            if (++fails > 5) break;
+                            Thread.sleep(Math.min(3000L, 300L * fails));
+                            continue;
+                        }
+                    } catch (Exception e) {
+                        log("relay chunked open fail at " + cur + " " + e + " retry " + fails);
+                        if (conn != null) { conn.disconnect(); conn = null; }
+                        if (++fails > 5) break;
+                        Thread.sleep(Math.min(3000L, 300L * fails));
+                        continue;
+                    }
                 }
+                boolean clientGone = false, upstreamFail = false;
                 try (InputStream in = conn.getInputStream()) {
                     int n;
-                    while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); cur += n; }
-                } catch (Exception e) {
-                    // mpv가 연결을 닫으면(탐색·종료) 여기서 멈춘다.
-                    log("relay chunked stop at " + cur + " " + e.getClass().getSimpleName());
-                    conn.disconnect(); c.close(); return;
-                }
+                    while ((n = in.read(buf)) > 0) {
+                        try { out.write(buf, 0, n); }
+                        catch (Exception e) { clientGone = true; break; }
+                        cur += n; fails = 0;
+                    }
+                } catch (Exception e) { upstreamFail = true; }
                 conn.disconnect(); conn = null;
+                if (clientGone) {
+                    // mpv가 연결을 닫으면(탐색·종료) 여기서 멈춘다.
+                    log("relay chunked stop at " + cur);
+                    c.close(); return;
+                }
+                if (upstreamFail && cur <= realEnd) {
+                    // 중간에 끊긴 구간은 받은 위치부터 다시 요청해 이어 붙인다.
+                    log("relay chunked resume at " + cur + " retry " + fails);
+                    if (++fails > 5) break;
+                    Thread.sleep(Math.min(3000L, 300L * fails));
+                }
             }
             out.flush(); c.close();
         } catch (Exception e) {
@@ -1488,8 +1983,108 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             return v > 0 ? v : map.optLong(path, 0); }
         catch (Exception e) { return 0; }
     }
+
+    // 백그라운드 재생 유지: 포그라운드 서비스+웨이크락+미디어 세션.
+    // 없으면 화면을 끈 뒤 30~40분쯤 지나 시스템이 프로세스를 정리해 꺼진다.
+    private void updatePlaybackService() {
+        try {
+            if (homeVisible || currentPath == null || currentPath.isEmpty()) {
+                stopPlaybackService(); return;
+            }
+            Intent i = new Intent(this, PlaybackService.class)
+                .setAction(PlaybackService.ACTION_UPDATE)
+                .putExtra("title", currentTitle == null || currentTitle.isEmpty()
+                    ? "ToDa Player" : currentTitle)
+                .putExtra("playing", wantPlay && !paused)
+                .putExtra("audio", isAudioCurrent);
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+            if (!playbackServiceOn) log("playback service start audio=" + isAudioCurrent
+                + " title=" + currentTitle);
+            playbackServiceOn = true;
+            if (wantPlay && !paused) requestAudioFocus();
+        } catch (Throwable t) { log("playback service fail " + t); }
+    }
+    private void stopPlaybackService() {
+        if (!playbackServiceOn) return;
+        playbackServiceOn = false;
+        try {
+            startService(new Intent(this, PlaybackService.class)
+                .setAction(PlaybackService.ACTION_STOP));
+        } catch (Throwable ignored) {}
+        try { stopService(new Intent(this, PlaybackService.class)); }
+        catch (Throwable ignored) {}
+        abandonAudioFocus();
+        log("playback service stop");
+    }
+    private void requestAudioFocus() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            if (audioFocusReq == null) {
+                android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(isAudioCurrent
+                        ? android.media.AudioAttributes.CONTENT_TYPE_MUSIC
+                        : android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build();
+                audioFocusReq = new android.media.AudioFocusRequest.Builder(
+                        AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(change -> runOnUiThread(() -> {
+                        if (change == AudioManager.AUDIOFOCUS_LOSS
+                                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                            if (wantPlay && !paused) {
+                                resumeAfterFocusLoss =
+                                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT;
+                                try { MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+                                catch (Throwable ignored) {}
+                                log("audio focus loss pause transient=" + resumeAfterFocusLoss);
+                            }
+                        } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                            if (resumeAfterFocusLoss && wantPlay && !homeVisible
+                                    && currentPath != null && !currentPath.isEmpty()) {
+                                resumeAfterFocusLoss = false;
+                                try { MPVLib.INSTANCE.setPropertyBoolean("pause", false); }
+                                catch (Throwable ignored) {}
+                                log("audio focus gain resume");
+                            }
+                        }
+                    }))
+                    .build();
+            }
+            am.requestAudioFocus(audioFocusReq);
+        } catch (Throwable t) { log("audio focus fail " + t); }
+    }
+    private void abandonAudioFocus() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null && audioFocusReq != null) am.abandonAudioFocusRequest(audioFocusReq);
+        } catch (Throwable ignored) {}
+        resumeAfterFocusLoss = false;
+    }
+    private void onPlaybackControl(String action) {
+        runOnUiThread(() -> {
+            log("playback control " + action);
+            if (PlaybackService.ACTION_TOGGLE.equals(action)) toggle();
+            else if (PlaybackService.ACTION_NEXT.equals(action)) playStep(1);
+            else if (PlaybackService.ACTION_PREV.equals(action)) playStep(-1);
+            else if (PlaybackService.ACTION_CLOSE.equals(action)) stopPlayback();
+        });
+    }
+    // 전체화면(가로 고정) 해제: 뒤로가기·홈·중지 어느 경로로 나가도
+    // 가로 고정이 남아 세로로 안 돌아오는 일이 없게 한곳에서 푼다.
+    private void exitImmersive() {
+        if (!immersive) return;
+        immersive = false;
+        try { setRequestedOrientation(
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED); } catch (Exception ignored) {}
+        log("exit immersive (orientation released)");
+    }
     private void goHome() {
+        exitImmersive();
         wantPlay = false;
+        stopPlaybackService();
         invalidateYouTubePlayback("go home");
         hideRotationCoverNow();
         saveResume();
@@ -1505,11 +2100,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     @Override public void onBackPressed() {
         if (sidebarOpen) { sidebarOpen = false; applyAdaptiveLayout(); return; }
         if (prefs.getBoolean("screenLock", false)) { showUnlockBtn(); return; }
+        // 전체화면에서는 뒤로가기 첫 번에 가로 고정을 풀어 세로로 돌아온다.
+        // 재생은 그대로 두고, 한 번 더 누르면 홈으로 간다.
+        if (immersive && !homeVisible) { exitImmersive(); showControls(); return; }
         if (!homeVisible) { goHome(); return; }
         super.onBackPressed();
     }
     @Override protected void onPause() { saveResume(); super.onPause(); }
-    private void stopPlayback() { wantPlay = false; invalidateYouTubePlayback("stop"); hideRotationCoverNow(); saveResume(); if (prefs.getBoolean("screenLock", false)) setLock(false); if (mpvReady) try { MPVLib.INSTANCE.command(new String[]{"stop"}); } catch (Throwable ignored) {} currentPath = ""; title.setText("동영상을 선택하세요"); subtitle.setText("");
+    private void stopPlayback() { exitImmersive(); wantPlay = false; stopPlaybackService(); invalidateYouTubePlayback("stop"); hideRotationCoverNow(); saveResume(); if (prefs.getBoolean("screenLock", false)) setLock(false); if (mpvReady) try { MPVLib.INSTANCE.setPropertyBoolean("pause", true); } catch (Throwable ignored) {} currentPath = ""; title.setText("동영상을 선택하세요"); subtitle.setText("");
         homeVisible = true; homeView.setVisibility(View.VISIBLE); fabBtn.setVisibility(View.VISIBLE); if (musicFab != null) musicFab.setVisibility(View.VISIBLE);
         topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE); refreshSideList(); }
     private void toggle() { if (!mpvReady) { toast("재생 엔진이 준비되지 않았어요."); return; }
@@ -1529,13 +2127,63 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (playIndex >= 0 && playIndex < playlist.size()) { playItem(playlist.get(playIndex)); return; }
         }
         wantPlay = paused;
-        try { MPVLib.INSTANCE.setPropertyBoolean("pause", !wantPlay); } catch (Throwable ignored) {} }
+        try { MPVLib.INSTANCE.setPropertyBoolean("pause", !wantPlay); } catch (Throwable ignored) {}
+        paused = !wantPlay; setPlayIcon(); updatePlaybackService(); }
     private void seekBy(int ms) { if (!mpvReady) return; try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(ms / 1000.0), "relative"}); } catch (Throwable ignored) {} }
     private void setSpeed(double s) { speed = Math.max(0.25, Math.min(4, Math.round(s * 4) / 4.0)); MPVLib.INSTANCE.setPropertyDouble("speed", speed); speedLabel.setText((speed == (int) speed ? String.valueOf((int) speed) : String.valueOf(speed)) + "x"); }
     private void setSubDelay(double d) { subDelay = Math.round(d * 10) / 10.0; prefs.edit().putFloat("subtitleDelay", (float) subDelay).apply();
         try { if (mpvReady) MPVLib.INSTANCE.setPropertyDouble("sub-delay", subDelay); } catch (Throwable ignored) {}
         if (subSyncLabel != null) subSyncLabel.setText(String.format("%.1fs", subDelay)); }
+    // 최근재생·파일 직접 열기는 목록이 한 곡만 남아 셔플 후보가 없었다.
+    // 음원 한 곡만 잡혀 있으면 같은 폴더(없으면 기기 음악 전체)로 목록을 복원한다.
+    private void ensureAudioPlaylistContext() {
+        if (playlist.size() > 1 || currentItem == null) return;
+        boolean audio = AUDIO_RE.matcher(currentItem.title == null ? "" : currentItem.title).find()
+            || (currentItem.path != null && AUDIO_RE.matcher(currentItem.path.split("\\?")[0]).find());
+        if (!audio || "yt".equals(currentItem.kind) || "nas".equals(currentItem.kind)) return;
+        try {
+            // 파일 경로면 같은 폴더의 음원 파일들
+            if (currentItem.path != null && currentItem.path.startsWith("/")) {
+                java.io.File parent = new java.io.File(currentItem.path).getParentFile();
+                java.io.File[] fs = parent == null ? null : parent.listFiles();
+                if (fs != null) {
+                    List<Item> items = new ArrayList<>();
+                    java.util.Arrays.sort(fs, (a, b) -> naturalCompare(a.getName(), b.getName()));
+                    int at = -1;
+                    for (java.io.File f : fs) if (f.isFile() && AUDIO_RE.matcher(f.getName()).find()) {
+                        if (f.getAbsolutePath().equals(currentItem.path)) at = items.size();
+                        items.add(new Item(f.getName(), f.getAbsolutePath(), "local"));
+                    }
+                    if (items.size() > 1 && at >= 0) { playlist = items; playIndex = at; shuffleBag.clear(); shuffleRoundDone = false;
+                        log("shuffle context folder size=" + items.size() + " at=" + at); return; }
+                }
+            }
+            // MediaStore: 현재 곡과 같은 relative_path 폴더, 못 찾으면 전체 음악
+            Uri base = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String[] cols = {"_id", "_display_name", "relative_path"};
+            List<Item> all = new ArrayList<>(); List<String> rels = new ArrayList<>();
+            int curAt = -1; String curRel = null;
+            try (android.database.Cursor c = getContentResolver().query(base, cols, null, null, "relative_path ASC, _display_name ASC")) {
+                while (c != null && c.moveToNext()) {
+                    String name = c.getString(1); if (name == null) continue;
+                    String uri = Uri.withAppendedPath(base, String.valueOf(c.getLong(0))).toString();
+                    if (uri.equals(currentItem.path) || name.equals(currentItem.title)) { curAt = all.size(); curRel = c.getString(2); }
+                    all.add(new Item(name, uri, "local")); rels.add(c.getString(2));
+                }
+            }
+            if (all.size() <= 1) return;
+            List<Item> items = new ArrayList<>(); int at = -1;
+            if (curRel != null) {
+                for (int i = 0; i < all.size(); i++) if (curRel.equals(rels.get(i))) {
+                    if (i == curAt) at = items.size(); items.add(all.get(i)); }
+            }
+            if (items.size() <= 1 || at < 0) { items = all; at = Math.max(0, curAt); }
+            playlist = items; playIndex = at; shuffleBag.clear(); shuffleRoundDone = false;
+            log("shuffle context mediastore size=" + items.size() + " at=" + at);
+        } catch (Exception e) { log("shuffle context fail " + e); }
+    }
     private void playStep(int dir) {
+        ensureAudioPlaylistContext();
         if (playlist.isEmpty()) { toast("재생 리스트가 비어 있어요."); return; }
         if (dir < 0 && !history.isEmpty()) { int idx = history.remove(history.size() - 1); playIndex = idx; playItem(playlist.get(idx)); return; }
         int idx = nextIndex(dir, false);
@@ -1546,8 +2194,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private int nextIndex(int dir, boolean auto) {
         if (playlist.isEmpty()) return -1;
         if (shuffle && dir > 0) {
-            if (shuffleBag.isEmpty()) { for (int i = 0; i < playlist.size(); i++) if (i != playIndex) shuffleBag.add(i); Collections.shuffle(shuffleBag, new Random()); }
-            return shuffleBag.isEmpty() ? -1 : shuffleBag.remove(0);
+            ensureAudioPlaylistContext();
+            shuffleBag.removeIf(i -> i < 0 || i >= playlist.size() || i == playIndex);
+            if (shuffleBag.isEmpty()) {
+                if (auto && repeatMode != 1 && shuffleRoundDone) return -1; // 한 바퀴 끝, 반복 꺼짐이면 멈춤
+                for (int i = 0; i < playlist.size(); i++) if (i != playIndex) shuffleBag.add(i);
+                Collections.shuffle(shuffleBag, new Random()); shuffleRoundDone = true;
+            }
+            // 첫 뽑기가 우연히 바로 다음 곡이면 셔플이 안 된 것처럼 보인다. 후보가 여럿이면 피한다.
+            if (shuffleBag.size() > 1 && shuffleBag.get(0) == playIndex + 1)
+                Collections.swap(shuffleBag, 0, shuffleBag.size() - 1);
+            int pick = shuffleBag.isEmpty() ? -1 : shuffleBag.remove(0);
+            log("shuffle next from=" + playIndex + " to=" + pick + " size=" + playlist.size() + " bag=" + shuffleBag.size());
+            return pick;
         }
         int idx = playIndex + dir;
         if (idx >= playlist.size()) return (repeatMode == 1 || (auto && repeatMode == 1)) ? 0 : -1;
@@ -1560,15 +2219,72 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (repeatMode == 2) { endedKey = "";
             try { MPVLib.INSTANCE.command(new String[]{"seek", "0", "absolute"});
                   MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {} return; }
+        ensureAudioPlaylistContext();
         int idx = nextIndex(1, true);
         if (idx >= 0 && idx != playIndex) { if (playIndex >= 0) history.add(playIndex); playIndex = idx; playItem(playlist.get(idx)); }
+        else if (idx >= 0 && idx == playIndex && repeatMode == 1) { endedKey = "";
+            try { MPVLib.INSTANCE.command(new String[]{"seek", "0", "absolute"});
+                  MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {} }
         else goHome();
     }
-    private void updateModeBtns() { shuffleBtn.setText(shuffle ? "⇄✓" : "⇄"); repeatBtn.setText(repeatMode == 1 ? "↻전체" : repeatMode == 2 ? "↻1" : "↻"); }
-    private void loadAlbumArt(String path) {
+    private void updateMusicInfo() {
+        if (musicTitle == null) return;
+        if (musicArtist != null && (musicArtist.getText() == null || musicArtist.getText().length() == 0))
+            musicArtist.setText("ToDa Music");
+        String dispTitle = currentItem != null && currentItem.metaTitle != null && !currentItem.metaTitle.isEmpty()
+            ? currentItem.metaTitle
+            : (currentTitle == null ? "" : currentTitle.replaceAll("(?i)\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$", ""));
+        musicTitle.setText(dispTitle);
+        if (musicArtist != null && currentItem != null
+                && currentItem.artist != null && !currentItem.artist.isEmpty())
+            musicArtist.setText(currentItem.artist
+                + (currentItem.album != null && !currentItem.album.isEmpty() ? " · " + currentItem.album : ""));
+        String ext = "";
+        if (currentTitle != null && currentTitle.contains(".")) ext = currentTitle.substring(currentTitle.lastIndexOf('.') + 1).toUpperCase();
+        String pos = playlist.isEmpty() ? "" : ((playIndex + 1) + " / " + playlist.size() + "곡");
+        musicSub.setText(pos + (ext.isEmpty() ? "" : " · " + ext)
+            + " · 셔플 " + (shuffle ? "켬" : "끔")
+            + " · 반복 " + (repeatMode == 1 ? "전체" : repeatMode == 2 ? "한곡" : "끔"));
+    }
+    private void toggleShuffle() { shuffle = !shuffle; prefs.edit().putBoolean("shuffle", shuffle).apply(); shuffleBag.clear(); shuffleRoundDone = false;
+        if (shuffle) ensureAudioPlaylistContext();
+        updateModeBtns(); gestureToast("셔플 " + (shuffle ? "켬" : "끔"));
+        log("shuffle toggle on=" + shuffle + " size=" + playlist.size() + " at=" + playIndex); }
+    private void toggleRepeat() { repeatMode = (repeatMode + 1) % 3; prefs.edit().putInt("repeatMode", repeatMode).apply(); updateModeBtns();
+        gestureToast(repeatMode == 1 ? "반복 전체" : repeatMode == 2 ? "한곡 반복" : "반복 끔"); }
+    private void styleModeBtn(Button b, boolean on) {
+        if (b == null) return;
+        b.setTextColor(on ? Color.WHITE : Color.rgb(203,213,225));
+        b.setBackground(on ? grad(Color.rgb(0x22,0xC5,0x5E), Color.rgb(0x15,0x8B,0x3D))
+            : rounded(Color.argb(70,0,0,0), 999, Color.argb(90,255,255,255)));
+        if (on) ((GradientDrawable) b.getBackground()).setCornerRadius(dp(999));
+        b.setPadding(dp(18), dp(8), dp(18), dp(8));
+    }
+    private void updateModeBtns() { shuffleBtn.setText(shuffle ? "⇄✓" : "⇄"); repeatBtn.setText(repeatMode == 1 ? "↻전체" : repeatMode == 2 ? "↻1" : "↻");
+        if (modeShuffleBtn != null) { modeShuffleBtn.setText(shuffle ? "⇄ 셔플 켬" : "⇄ 셔플"); styleModeBtn(modeShuffleBtn, shuffle); }
+        if (modeRepeatBtn != null) { modeRepeatBtn.setText(repeatMode == 1 ? "↻ 반복 전체" : repeatMode == 2 ? "↻ 한곡 반복" : "↻ 반복"); styleModeBtn(modeRepeatBtn, repeatMode != 0); }
+        updateMusicInfo(); }
+    private void loadAlbumArt(Item it) {
+        String path = it.path;
+        // Mornye 라이브러리에서 읽은 메타데이터가 있으면 먼저 보여주고,
+        // 파일 태그는 빈 항목만 채운다(목록에서 본 정보와 재생 화면이 어긋나지 않게).
+        if (musicArtist != null && it.artist != null && !it.artist.isEmpty())
+            musicArtist.setText(it.artist
+                + (it.album != null && !it.album.isEmpty() ? " · " + it.album : ""));
         bg.execute(() -> { try { MediaMetadataRetriever r = new MediaMetadataRetriever();
             if (path.startsWith("content://")) r.setDataSource(this, Uri.parse(path)); else if (path.startsWith("http")) r.setDataSource(path, new HashMap<>()); else r.setDataSource(path);
-            byte[] pic = r.getEmbeddedPicture(); r.release();
+            byte[] pic = r.getEmbeddedPicture();
+            String artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+            String album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+            String mTitle0 = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+            r.release();
+            if (it.metaTitle == null || it.metaTitle.isEmpty()) it.metaTitle = mTitle0;
+            if (it.artist == null || it.artist.isEmpty()) it.artist = artist;
+            if (it.album == null || it.album.isEmpty()) it.album = album;
+            runOnUiThread(() -> { if (musicArtist != null && it.path.equals(currentPath))
+                musicArtist.setText(it.artist != null && !it.artist.isEmpty()
+                    ? it.artist + (it.album != null && !it.album.isEmpty() ? " · " + it.album : "") : "ToDa Music");
+                if (it.path.equals(currentPath)) updateMusicInfo(); });
             if (pic != null) { Bitmap b = BitmapFactory.decodeByteArray(pic, 0, pic.length); runOnUiThread(() -> albumArt.setImageBitmap(b)); }
             else runOnUiThread(() -> albumArt.setImageResource(R.mipmap.ic_launcher));
         } catch (Exception e) { runOnUiThread(() -> albumArt.setImageResource(R.mipmap.ic_launcher)); } });
@@ -1576,9 +2292,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     // 최근·즐겨찾기
     private JSONArray storedList(String key) { try { return new JSONArray(prefs.getString(key, "[]")); } catch (Exception e) { return new JSONArray(); } }
     private void addRecent(Item it) { JSONArray a = storedList("recent"); JSONArray out = new JSONArray();
+        // v1.8.3 최근/즐겨찾기 주소에 자격증명(user:pass@)을 남기지 않는다
+        if (it.path != null && it.path.matches("(?i)^[a-z][a-z0-9+.-]*://[^/@\\s]+@.*")) it = new Item(it.title, stripUrlUserinfo(it.path), it.kind);
         String key = canonicalKey(it.path, it.kind);
         String storePath = key.startsWith("yt:") ? "https://www.youtube.com/watch?v=" + key.substring(3) : it.path;
-        try { out.put(new JSONObject().put("t", it.title).put("p", storePath).put("k", key).put("kind", it.kind));
+        try { JSONObject rec = new JSONObject().put("t", it.title).put("p", storePath).put("k", key).put("kind", it.kind);
+            if (it.subPath != null && !it.subPath.isEmpty()) rec.put("sp", it.subPath).put("st", it.subTitle == null ? "" : it.subTitle);
+            out.put(rec);
             for (int i = 0; i < a.length() && out.length() < 50; i++) { JSONObject o = a.getJSONObject(i);
                 String ok = o.optString("k", canonicalKey(o.optString("p"), o.optString("kind")));
                 if (!ok.equals(key) && !o.optString("p").equals(storePath)) out.put(o); }
@@ -1589,12 +2309,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void toggleFav() { if (currentPath.isEmpty()) { toast("재생 중인 파일이 없어요."); return; }
         JSONArray a = storedList("favorites"); JSONArray out = new JSONArray(); boolean removed = false;
         try { for (int i = 0; i < a.length(); i++) { JSONObject o = a.getJSONObject(i); if (o.optString("p").equals(currentPath)) removed = true; else out.put(o); }
-            if (!removed) out.put(new JSONObject().put("t", currentTitle).put("p", currentPath));
+            if (!removed) { JSONObject rec = new JSONObject().put("t", currentTitle).put("p", currentPath)
+                .put("kind", currentItem == null ? "local" : currentItem.kind);
+                if (currentItem != null && currentItem.subPath != null && !currentItem.subPath.isEmpty())
+                    rec.put("sp", currentItem.subPath).put("st", currentItem.subTitle == null ? "" : currentItem.subTitle);
+                out.put(rec); }
         } catch (Exception ignored) {}
         prefs.edit().putString("favorites", out.toString()).apply(); updateFavBtn(); toast(removed ? "즐겨찾기에서 뺐어요." : "즐겨찾기에 넣었어요."); }
 
     private void showListMenu() {
-        String[] items = {"재생 리스트 (" + playlist.size() + ")", "최근 재생", "즐겨찾기", "영상 폴더 열기", "음원 폴더 열기", "초기화 (즐겨찾기 유지)"};
+        String[] items = {"재생 리스트 (" + playlist.size() + ")", "최근 재생", "즐겨찾기", "영상 폴더 직접 지정", "음원 폴더 직접 지정", "초기화 (즐겨찾기 유지)"};
         pretty().setTitle("목록").setItems(items, (d, w) -> {
             if (w == 0) showPlaylist(playlist, "재생 리스트");
             else if (w == 1) showStored("recent", "최근 재생");
@@ -1604,43 +2328,164 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }).setNegativeButton("닫기", null).show();
     }
     private void showStored(String key, String label) { JSONArray a = storedList(key); List<Item> items = new ArrayList<>();
-        for (int i = 0; i < a.length(); i++) { JSONObject o = a.optJSONObject(i); if (o != null) items.add(new Item(o.optString("t"), o.optString("p"), "local")); }
-        showPlaylist(items, label); }
-    private void showPlaylist(List<Item> items, String label) {
+        for (int i = 0; i < a.length(); i++) { JSONObject o = a.optJSONObject(i); if (o != null) { Item ri = new Item(o.optString("t"), o.optString("p"), o.optString("kind", "local"));
+            if (!o.optString("sp").isEmpty()) { ri.subPath = o.optString("sp"); ri.subTitle = o.optString("st"); } items.add(ri); } }
+        showPlaylist(items, label, true); }
+    private void showPlaylist(List<Item> items, String label) { showPlaylist(items, label, false); }
+    private void showPlaylist(List<Item> items, String label, boolean stored) {
         if (items.isEmpty()) { toast(label + "가 비어 있어요."); return; }
         String[] names = new String[items.size()];
         for (int i = 0; i < items.size(); i++) names[i] = (i == playIndex && items == playlist ? "▶ " : "") + items.get(i).title;
-        pretty().setTitle(label).setItems(names, (d, w) -> { playlist = new ArrayList<>(items); playIndex = w; shuffleBag.clear(); history.clear(); playItem(playlist.get(w)); })
+        pretty().setTitle(label).setItems(names, (d, w) -> { playlist = new ArrayList<>(items); playIndex = w; shuffleBag.clear(); shuffleRoundDone = false; history.clear();
+                if (stored) playRecent(playlist.get(w)); else playItem(playlist.get(w)); })
             .setNegativeButton("닫기", null).show();
+    }
+
+    // ---------- 자막 폴더 (영상·음악 폴더와 같은 디자인, 짝 표시) ----------
+    private static final Pattern SUB_RE = Pattern.compile("(?i)\\.(smi|srt|ass|ssa|vtt|lrc)$");
+    private static final Pattern VIDEO_RE2 = Pattern.compile("(?i)\\.(mkv|mp4|avi|mov|webm|ts|m2ts|wmv|flv|mpg|mpeg|m4v|3gp|ogv|vob|rmvb|rm|asf|divx|f4v|mts|tp|ogm)$");
+    private void showSubtitleMenu() {
+        String[] items = {"자막 폴더", "자막 파일 열기"};
+        pretty().setTitle("자막").setItems(items, (d, w) -> {
+            if (w == 0) pickTree(REQ_SUB_FOLDER); else pick(REQ_SUBTITLE, "*/*");
+        }).setNegativeButton("닫기", null).show();
+    }
+    private String baseNoExt(String name) {
+        int i = name.lastIndexOf('.');
+        String b = i > 0 ? name.substring(0, i) : name;
+        return b.replaceAll("(?i)\\.(ko|kor|korean|en|eng|ja|jpn|zh|chs|cht)$", "").toLowerCase();
+    }
+    private void scanTree(Uri tree, String docId, int depth, List<Item> subs, List<Item> videos) {
+        if (depth > 2 || subs.size() + videos.size() > 800) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        try (android.database.Cursor c = getContentResolver().query(children,
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0), name = c.getString(1), mime = c.getString(2);
+                if (name == null) continue;
+                if ("vnd.android.document/directory".equals(mime)) { scanTree(tree, id, depth + 1, subs, videos); continue; }
+                String uri = DocumentsContract.buildDocumentUriUsingTree(tree, id).toString();
+                if (SUB_RE.matcher(name).find()) subs.add(new Item(name, uri, "subtitle"));
+                else if (VIDEO_RE2.matcher(name).find() || AUDIO_RE.matcher(name).find()) videos.add(new Item(name, uri, "local"));
+            }
+        } catch (Exception e) { log("subtitle folder scan fail " + e); }
+    }
+    private void loadSubtitleFolder(Uri tree) {
+        showProgress("자막 폴더 읽는 중…", -1);
+        bg.execute(() -> {
+            List<Item> subs = new ArrayList<>(), videos = new ArrayList<>();
+            try { scanTree(tree, DocumentsContract.getTreeDocumentId(tree), 0, subs, videos); }
+            catch (Exception e) { log("subtitle folder fail " + e); }
+            Collections.sort(subs, (a, b) -> naturalCompare(a.title, b.title));
+            hideProgress();
+            runOnUiThread(() -> {
+                if (subs.isEmpty()) { toast("폴더에서 자막 파일(smi·srt·ass·vtt·lrc)을 찾지 못했어요."); return; }
+                showSubtitleFolderList(subs, videos);
+            });
+        });
+    }
+    private void showSubtitleFolderList(List<Item> subs, List<Item> videos) {
+        java.util.Map<String, Item> byBase = new java.util.HashMap<>();
+        for (Item v : videos) byBase.put(baseNoExt(v.title), v);
+        int paired = 0;
+        for (Item s : subs) if (byBase.containsKey(baseNoExt(s.title))) paired++;
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        Dialog[] ref = new Dialog[1];
+        box.addView(folderRow("📂", "자막 파일 직접 열기", "한 개만 골라 현재 재생에 적용", v -> {
+            if (ref[0] != null) ref[0].dismiss(); pick(REQ_SUBTITLE, "*/*"); }));
+        for (Item s : subs) {
+            Item pair = byBase.get(baseNoExt(s.title));
+            String ext = s.title.contains(".") ? s.title.substring(s.title.lastIndexOf('.') + 1).toUpperCase() : "";
+            String sub = (pair != null ? "✓ 짝 영상 있음 · " + pair.title : "짝 영상 없음") + " · " + ext;
+            box.addView(folderRow("💬", s.title, sub, v -> {
+                if (ref[0] != null) ref[0].dismiss();
+                showSubtitleActions(s, pair, videos);
+            }));
+        }
+        ref[0] = pretty().setTitle("자막 폴더 (" + subs.size() + "개 · 짝 " + paired + "개)").setView(box)
+            .setNegativeButton("닫기", null).show();
+    }
+    private void showSubtitleActions(Item sub, Item pair, List<Item> videos) {
+        List<String> labels = new ArrayList<>();
+        if (pair != null) labels.add("짝 영상 재생 (자막 함께)");
+        if (currentItem != null && !homeVisible) labels.add("현재 재생에 자막 적용");
+        labels.add("미리보기");
+        pretty().setTitle(sub.title)
+            .setMessage(pair != null ? "짝 영상: " + pair.title : "같은 이름 영상이 이 폴더에 없어요.")
+            .setItems(labels.toArray(new String[0]), (d, w) -> {
+                String pickLabel = labels.get(w);
+                if (pickLabel.startsWith("짝 영상")) {
+                    playlist = new ArrayList<>(videos);
+                    playIndex = Math.max(0, videos.indexOf(pair));
+                    shuffleBag.clear(); shuffleRoundDone = false; history.clear();
+                    playItem(pair);
+                    handler.postDelayed(() -> loadSubtitle(Uri.parse(sub.path)), 900);
+                } else if (pickLabel.startsWith("현재 재생")) {
+                    loadSubtitle(Uri.parse(sub.path));
+                } else previewSubtitle(sub);
+            }).setNegativeButton("닫기", null).show();
+    }
+    private void previewSubtitle(Item sub) {
+        bg.execute(() -> {
+            String preview;
+            try (InputStream in = getContentResolver().openInputStream(Uri.parse(sub.path))) {
+                String text = new String(readAll(in), StandardCharsets.UTF_8);
+                List<String> lines = new ArrayList<>();
+                for (String line : text.replace("\r\n", "\n").split("\n")) {
+                    String t = line.replaceAll("<[^>]+>", "").replaceAll("\\{[^}]*\\}", "").trim();
+                    if (t.isEmpty() || t.matches("^\\d+$") || t.contains("-->") || t.startsWith("[") && t.contains("]") && t.length() < 14) continue;
+                    if (t.toLowerCase().startsWith("dialogue:")) t = t.substring(t.lastIndexOf(',') + 1).trim();
+                    if (!t.isEmpty()) lines.add(t);
+                    if (lines.size() >= 8) break;
+                }
+                preview = lines.isEmpty() ? "미리볼 자막 줄을 찾지 못했어요." : String.join("\n", lines);
+            } catch (Exception e) { preview = "자막을 읽지 못했어요."; }
+            String msg = preview;
+            runOnUiThread(() -> pretty().setTitle(sub.title).setMessage(msg)
+                .setPositiveButton("닫기", null).show());
+        });
     }
     private void loadFolder(Uri tree, String label) {
         bg.execute(() -> { List<Item> items = new ArrayList<>();
             try { String treeId = DocumentsContract.getTreeDocumentId(tree);
                 Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeId);
-                try (android.database.Cursor c = getContentResolver().query(children, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+                try (android.database.Cursor c = getContentResolver().query(children, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
                     while (c != null && c.moveToNext()) { String id = c.getString(0), name = c.getString(1), mime = c.getString(2);
-                        if (name != null && MEDIA_RE.matcher(name).find() && !"vnd.android.document/directory".equals(mime))
-                            items.add(new Item(name, DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), "local")); }
+                        if (name != null && (MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find()) && !"vnd.android.document/directory".equals(mime)) {
+                            Item it = new Item(name, DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), bookKind(name));
+                            try { it.size = c.getLong(3); } catch (Exception ignored) {}
+                            try { it.dateMs = c.getLong(4); } catch (Exception ignored) {}
+                            items.add(it); } }
                 }
             } catch (Exception e) { toast("폴더를 읽지 못했어요: " + e.getMessage()); return; }
-            Collections.sort(items, (a, b) -> a.title.compareToIgnoreCase(b.title));
-            runOnUiThread(() -> { if (items.isEmpty()) toast("폴더에 재생할 파일이 없어요."); else { playlist = items; playIndex = 0; shuffleBag.clear(); history.clear(); toast(label + " " + items.size() + "개"); playItem(items.get(0)); } });
+            sortItems(items);
+            runOnUiThread(() -> { if (items.isEmpty()) toast("폴더에 재생할 파일이 없어요.");
+                else if (items.stream().anyMatch(x -> "book".equals(x.kind) || "image".equals(x.kind))) showFolderFiles(label, items);
+                else { playlist = items; playIndex = 0; shuffleBag.clear(); shuffleRoundDone = false; history.clear(); toast(label + " " + items.size() + "개"); playItem(items.get(0)); } });
         });
     }
     private void showAudioMenu() {
-        String[] items = {"음악 폴더", "음원 열기", "음원 폴더 열기", "Mornye 라이브러리"};
+        String[] items = {"기기 음악 폴더 목록", "음원 파일 열기", "폴더 직접 지정해 열기", "Mornye"};
         pretty().setTitle("음원").setItems(items, (d, w) -> { if (w == 0) showMediaFolders(true); else if (w == 1) pick(REQ_AUDIO, "audio/*"); else if (w == 2) pickTree(REQ_FOLDER); else showMornye(); })
             .setNegativeButton("닫기", null).show();
     }
     private void showMornye() {
         String tree = prefs.getString("mornyeTree", "");
-        String[] items = tree.isEmpty()
-            ? new String[]{"Mornye 앱 실행 · 설치", "Mornye 라이브러리 (Music/Mornye)", "Mornye 폴더 지정"}
-            : new String[]{"Mornye 앱 실행 · 설치", "Mornye 라이브러리 (Music/Mornye)", "지정한 폴더 열기", "Mornye 폴더 변경"};
-        pretty().setTitle("Mornye").setMessage("설치되어 있으면 실행하고, 없으면 설치 페이지를 열어요. 라이브러리 폴더를 한 번 지정하면 목록이 바로 떠요.")
-            .setItems(items, (d, w) -> { if (w == 0) launchMornyeApp();
-                else if (w == 1) loadMornyeDefaultLibrary();
-                else if (!tree.isEmpty() && w == 2) loadFolder(Uri.parse(tree), "Mornye 라이브러리");
+        // Mornye 연동: 라이브러리를 재생 리스트로 바로 열고, 곡별 메타데이터
+        // (제목·아티스트·앨범)와 같은 이름 가사파일(.lrc)을 함께 가져온다.
+        String[] items = {"Mornye 라이브러리를 재생 리스트로 열기", "Mornye 라이브러리 목록 보기",
+            "Mornye 앱 실행 · 설치",
+            tree.isEmpty() ? "라이브러리 폴더 직접 지정" : "지정 폴더 변경"};
+        pretty().setTitle("Mornye").setMessage("Mornye는 선택 기능이에요. 앱이 없으면 설치 페이지가 열리고, 안 써도 재생에는 문제없어요.\n"
+                + (tree.isEmpty()
+                ? "Music/Mornye 폴더를 읽어 재생 리스트로 열어요. 제목·아티스트·앨범과 같은 이름 가사파일도 함께 가져와요."
+                : "지정한 폴더(하위 폴더 포함)를 읽어 재생 리스트로 열어요. 제목·아티스트·앨범과 같은 이름 가사파일도 함께 가져와요."))
+            .setItems(items, (d, w) -> {
+                if (w == 0) loadMornyeLibrary(true);
+                else if (w == 1) loadMornyeLibrary(false);
+                else if (w == 2) launchMornyeApp();
                 else pickTree(REQ_MORNYE); })
             .setNegativeButton("닫기", null).show();
     }
@@ -1681,8 +2526,73 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             toast("Mornye가 설치되어 있지 않아 설치 페이지를 열었어요."); }
         catch (Exception e) { toast("설치 페이지를 열지 못했어요: " + e.getMessage()); }
     }
-    private void loadMornyeDefaultLibrary() {
+    private void loadMornyeLibrary(boolean playNow) {
+        String tree = prefs.getString("mornyeTree", "");
+        if (!tree.isEmpty()) loadMornyeTree(Uri.parse(tree), playNow);
+        else loadMornyeDefaultLibrary(playNow);
+    }
+    // 라이브러리를 재생 리스트로 확정한다. playNow면 첫 곡부터 바로 재생하고,
+    // 아니면 목록을 보여줘 고른 곡부터 같은 리스트로 이어 재생한다.
+    private void openMornyePlaylist(List<Item> items, boolean playNow) {
+        sortItems(items);
+        long withLyrics = items.stream().filter(x -> x.subTitle != null).count();
+        log("mornye library items=" + items.size() + " lyrics=" + withLyrics + " playNow=" + playNow);
+        runOnUiThread(() -> {
+            if (items.isEmpty()) { toast("Mornye 라이브러리에서 곡을 찾지 못했어요. 폴더 지정을 이용해 주세요."); return; }
+            if (playNow) {
+                playlist = items; playIndex = 0; shuffleBag.clear(); shuffleRoundDone = false; history.clear();
+                toast("Mornye 라이브러리 " + items.size() + "곡을 재생 리스트로 열었어요"
+                    + (withLyrics > 0 ? " · 가사 " + withLyrics + "곡" : ""));
+                playItem(items.get(0));
+            } else showFolderFiles("Mornye 라이브러리", items);
+        });
+    }
+    // v1.8.3 가사 순위: 언어 접미사(.ko/.kor/.korean)를 확장자보다 먼저,
+    // 그 안에서 .lrc > .srt > .smi 결정적 우선순위.
+    private int lyricsRank(String name) {
+        String low = name.toLowerCase(java.util.Locale.ROOT);
+        int ext = low.endsWith(".lrc") ? 0 : low.endsWith(".srt") ? 1 : low.endsWith(".smi") ? 2 : 9;
+        String base = low.replaceFirst("\\.[^.]+$", "");
+        boolean ko = base.endsWith(".ko") || base.endsWith(".kor") || base.endsWith(".korean");
+        return (ko ? 0 : 10) + ext;
+    }
+    private String lyricsBaseKey(String name) {
+        return name.replaceFirst("(?i)\\.(lrc|srt|smi)$", "")
+                .replaceFirst("(?i)\\.(ko|kor|korean)$", "").toLowerCase(java.util.Locale.ROOT);
+    }
+    // 2차 매칭 키: NFC, 트랙번호 접두사 제거, 공백·구두점 제거
+    private String normalizeMatchKey(String name) {
+        String b = java.text.Normalizer.normalize(name == null ? "" : name, java.text.Normalizer.Form.NFC);
+        b = b.replaceFirst("(?i)\\.[a-z0-9]{2,5}$", "").replaceFirst("(?i)\\.(ko|kor|korean)$", "");
+        b = b.replaceFirst("^\\s*(?:\\d{1,3}|track\\s*\\d{1,3})\\s*[-._)\\]]\\s*", "");
+        b = b.replaceFirst("^\\s*\\d{1,3}\\s+", "");
+        return b.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s\\-_.,'’\"()\\[\\]{}!?:;·…~]+", "");
+    }
+    private void pairMornyeLyrics(List<Item> items, List<Item> lyricFiles) {
+        // 폴더 키를 포함해 다른 폴더 가사가 오짝되지 않게 한다.
+        Map<String, Item> byKey = new HashMap<>();
+        for (Item lf : lyricFiles) {
+            if (lf.size == 0 && lf.folder != null) { /* 크기 미상이면 통과, 0으로 확인된 빈 파일만 아래서 제외 */ }
+            String folder = lf.folder == null ? "" : lf.folder;
+            String[] keys = {folder + "|" + lyricsBaseKey(lf.title), folder + "|~" + normalizeMatchKey(lf.title)};
+            for (int k = 0; k < keys.length; k++) {
+                int rank = lyricsRank(lf.title) + (k == 1 ? 20 : 0);
+                Item cur = byKey.get(keys[k]);
+                if (cur == null || rank < lyricsRank(cur.title) + (k == 1 ? 20 : 0)) byKey.put(keys[k], lf);
+            }
+        }
+        for (Item it : items) {
+            String folder = it.folder == null ? "" : it.folder;
+            Item lf = byKey.get(folder + "|" + lyricsBaseKey(it.title));
+            if (lf == null) lf = byKey.get(folder + "|~" + normalizeMatchKey(it.title));
+            // 폴더 정보가 없는 옛 경로만 폴더 없는 키로 폴백
+            if (lf == null && folder.isEmpty()) lf = byKey.get("|" + lyricsBaseKey(it.title));
+            if (lf != null) { it.subPath = lf.path; it.subTitle = lf.title; }
+        }
+    }
+    private void loadMornyeDefaultLibrary(boolean playNow) {
         // Mornye 기본 저장 폴더 Music/Mornye 를 MediaStore에서 바로 읽는다.
+        // 제목·아티스트·앨범 메타데이터와 같은 이름 가사파일(.lrc 등)까지 가져온다.
         if (checkSelfPermission("android.permission.READ_MEDIA_AUDIO")
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             pendingAudioFolders = true;
@@ -1691,23 +2601,109 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         showProgress("Mornye 라이브러리 읽는 중…", -1);
         bg.execute(() -> {
             List<Item> items = new ArrayList<>();
+            List<Item> lyricFiles = new ArrayList<>();
             try {
                 Uri base = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
                 try (android.database.Cursor c = getContentResolver().query(base,
-                        new String[]{"_id", "_display_name", "relative_path"},
+                        new String[]{"_id", "_display_name", "relative_path", "duration", "date_modified", "_size",
+                            "title", "artist", "album"},
                         "relative_path LIKE ?", new String[]{"Music/Mornye%"},
                         "_display_name ASC")) {
-                    while (c != null && c.moveToNext())
-                        items.add(new Item(c.getString(1),
-                            Uri.withAppendedPath(base, String.valueOf(c.getLong(0))).toString(), "local"));
+                    while (c != null && c.moveToNext()) {
+                        Item it = new Item(c.getString(1),
+                            Uri.withAppendedPath(base, String.valueOf(c.getLong(0))).toString(), "local");
+                        try { it.durMs = c.getLong(3); } catch (Exception ignored) {}
+                        try { it.dateMs = c.getLong(4) * 1000L; } catch (Exception ignored) {}
+                        try { it.size = c.getLong(5); } catch (Exception ignored) {}
+                        try { it.metaTitle = c.getString(6); } catch (Exception ignored) {}
+                        try { it.artist = c.getString(7); } catch (Exception ignored) {}
+                        try { it.album = c.getString(8); } catch (Exception ignored) {}
+                        try { it.folder = c.getString(2); } catch (Exception ignored) {}
+                        if ("<unknown>".equals(it.artist)) it.artist = null;
+                        if ("<unknown>".equals(it.album)) it.album = null;
+                        items.add(it); }
+                }
+                // 같은 폴더의 가사파일(.lrc/.srt/.smi)을 파일 목록에서 찾아 짝짓는다.
+                Uri files = android.provider.MediaStore.Files.getContentUri("external");
+                try (android.database.Cursor c = getContentResolver().query(files,
+                        new String[]{"_id", "_display_name", "relative_path", "_size"},
+                        "relative_path LIKE ? AND (_display_name LIKE '%.lrc' OR _display_name LIKE '%.srt' OR _display_name LIKE '%.smi')",
+                        new String[]{"Music/Mornye%"}, null)) {
+                    while (c != null && c.moveToNext()) {
+                        String name = c.getString(1);
+                        if (name == null) continue;
+                        long sz = 0; try { sz = c.getLong(3); } catch (Exception ignored) {}
+                        if (sz == 0) continue; // 빈 가사 파일은 짝짓지 않음(내장 가사 폴백)
+                        Item lf = new Item(name,
+                            Uri.withAppendedPath(files, String.valueOf(c.getLong(0))).toString(), "subtitle");
+                        lf.folder = c.getString(2); lf.size = sz;
+                        lyricFiles.add(lf);
+                    }
                 }
             } catch (Exception e) { log("mornye library fail " + e); }
+            pairMornyeLyrics(items, lyricFiles);
             hideProgress();
-            runOnUiThread(() -> {
-                if (items.isEmpty()) toast("Music/Mornye 폴더에서 곡을 찾지 못했어요. 폴더 지정을 이용해 주세요.");
-                else showFolderFiles("Mornye 라이브러리", items);
-            });
+            openMornyePlaylist(items, playNow);
         });
+    }
+    private void loadMornyeTree(Uri tree, boolean playNow) {
+        // 지정 폴더는 하위 폴더(아티스트/앨범)까지 훑어 음원과 가사파일을 모은다.
+        showProgress("Mornye 라이브러리 읽는 중…", -1);
+        bg.execute(() -> {
+            List<Item> items = new ArrayList<>();
+            List<Item> lyricFiles = new ArrayList<>();
+            try {
+                String treeId = DocumentsContract.getTreeDocumentId(tree);
+                walkMornyeTree(tree, treeId, 0, items, lyricFiles);
+            } catch (Exception e) { log("mornye tree fail " + e); }
+            // 지정 폴더 파일은 MediaStore 메타데이터가 없을 수 있어 태그를 직접 읽는다.
+            for (Item it : items) {
+                if (it.artist != null && !it.artist.isEmpty()) continue;
+                try {
+                    MediaMetadataRetriever r = new MediaMetadataRetriever();
+                    r.setDataSource(this, Uri.parse(it.path));
+                    it.metaTitle = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                    it.artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                    it.album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                    String dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (dur != null) it.durMs = Long.parseLong(dur);
+                    r.release();
+                } catch (Exception ignored) {}
+            }
+            pairMornyeLyrics(items, lyricFiles);
+            hideProgress();
+            openMornyePlaylist(items, playNow);
+        });
+    }
+    private void walkMornyeTree(Uri tree, String docId, int depth, List<Item> items, List<Item> lyricFiles) {
+        if (depth > 6 || items.size() > 5000) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        try (android.database.Cursor c = getContentResolver().query(children,
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0), name = c.getString(1), mime = c.getString(2);
+                if (name == null) continue;
+                if ("vnd.android.document/directory".equals(mime)) {
+                    walkMornyeTree(tree, id, depth + 1, items, lyricFiles);
+                } else if (AUDIO_RE.matcher(name).find()) {
+                    Item it = new Item(name,
+                        DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), "local");
+                    it.folder = docId;
+                    try { it.size = c.getLong(3); } catch (Exception ignored) {}
+                    try { it.dateMs = c.getLong(4); } catch (Exception ignored) {}
+                    items.add(it);
+                } else if (name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(lrc|srt|smi)$")) {
+                    long sz = 0; try { sz = c.getLong(3); } catch (Exception ignored) {}
+                    if (sz > 0) { Item lf = new Item(name,
+                        DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), "subtitle");
+                        lf.folder = docId; lf.size = sz; lyricFiles.add(lf); }
+                }
+            }
+        } catch (Exception e) { log("mornye walk fail " + e); }
     }
     // ---------- mpv ----------
     private void initMpv() {
@@ -1729,10 +2725,30 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         MPVLib.INSTANCE.setOptionString("opengl-es", "yes");
         MPVLib.INSTANCE.setOptionString("ao", "audiotrack,opensles");
         MPVLib.INSTANCE.setOptionString("audio-set-media-role", "yes");
-        MPVLib.INSTANCE.setOptionString("demuxer-max-bytes", String.valueOf(64 * 1024 * 1024));
-        MPVLib.INSTANCE.setOptionString("demuxer-max-back-bytes", String.valueOf(64 * 1024 * 1024));
+        // 유튜브 끊김 대책: 앞버퍼를 크게 잡고, 언더런 때는 잘게 끊기지 않게
+        // 몇 초 분량을 다시 채운 뒤 이어 재생한다.
+        MPVLib.INSTANCE.setOptionString("demuxer-max-bytes", String.valueOf(192 * 1024 * 1024));
+        MPVLib.INSTANCE.setOptionString("demuxer-max-back-bytes", String.valueOf(32 * 1024 * 1024));
         MPVLib.INSTANCE.setOptionString("cache", "yes");
+        MPVLib.INSTANCE.setOptionString("cache-secs", "120");
+        MPVLib.INSTANCE.setOptionString("demuxer-readahead-secs", "60");
+        MPVLib.INSTANCE.setOptionString("cache-pause", "yes");
+        MPVLib.INSTANCE.setOptionString("cache-pause-wait", "4");
+        MPVLib.INSTANCE.setOptionString("network-timeout", "60");
+        MPVLib.INSTANCE.setOptionString("stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         MPVLib.INSTANCE.setOptionString("sub-auto", "fuzzy");
+        // 기억한 자막·오디오 언어(일본어 음성·한글 자막 등)를 다음 영상에도 적용
+        String prefAlang = prefs.getString("prefAudioLang", "");
+        String prefSlang = prefs.getString("prefSubLang", "");
+        if (!prefAlang.isEmpty()) MPVLib.INSTANCE.setOptionString("alang", prefAlang);
+        // 고른 적 없어도 내장 한글 자막은 자동으로 잡는다
+        MPVLib.INSTANCE.setOptionString("slang",
+            prefSlang.isEmpty() ? "ko,kor,korean" : prefSlang + ",ko,kor");
+        // ASS 효과 없애기 기본 켬: 스타일·위치·애니메이션 태그를 떼고 본문만
+        MPVLib.INSTANCE.setOptionString("sub-ass-override",
+            prefs.getBoolean("assPlain", true) ? "strip" : "yes");
+        MPVLib.INSTANCE.setOptionString("volume-max", "200");
         // 자막은 우리 카라오케 오버레이만 그린다. mpv 자체 렌더링이 같이 켜져 두 번 떴다.
         MPVLib.INSTANCE.setOptionString("sub-visibility", "no");
         MPVLib.INSTANCE.setOptionString("secondary-sub-visibility", "no");
@@ -1749,12 +2765,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         MPVLib.INSTANCE.setOptionString("ytdl", "no");
         MPVLib.INSTANCE.init();
         MPVLib.INSTANCE.setOptionString("force-window", "no");
-        MPVLib.INSTANCE.setOptionString("idle", "once");
+        MPVLib.INSTANCE.setOptionString("idle", "yes"); // once면 stop/종료 뒤 코어가 죽어 다음 loadfile이 버려진다
         MPVLib.addObserver(this);
         MPVLib.addLogObserver((prefix, level, text) -> { if (level <= 40) log("mpv/" + prefix + " " + text.trim()); });
         MPVLib.INSTANCE.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         MPVLib.INSTANCE.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         MPVLib.INSTANCE.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG);
+        MPVLib.INSTANCE.observeProperty("eof-reached", MPVLib.MpvFormat.MPV_FORMAT_FLAG);
         MPVLib.INSTANCE.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING);
         MPVLib.INSTANCE.observeProperty("sub-text", MPVLib.MpvFormat.MPV_FORMAT_STRING);
         MPVLib.INSTANCE.observeProperty("sub-start", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
@@ -1763,7 +2780,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     public void eventProperty(String p) {}
     public void eventProperty(String p, long v) {}
-    public void eventProperty(String p, boolean v) { if ("pause".equals(p)) runOnUiThread(() -> { paused = v; setPlayIcon(); if (v) saveResume(); else hideRotationCover.run(); }); }
+    public void eventProperty(String p, boolean v) {
+        if ("eof-reached".equals(p) && v) { runOnUiThread(() -> {
+            // keep-open=yes에서는 위치가 끝 직전에서 멈출 수 있어 EOF 이벤트로 다음 곡을 넘긴다.
+            if (homeVisible || !wantPlay || currentPath == null || currentPath.isEmpty()) return;
+            String key = currentPath + "|eof|" + durationMs;
+            if (!key.equals(endedKey)) { endedKey = key; log("eof-reached -> next " + currentTitle); onEnded(); }
+        }); return; }
+        if ("pause".equals(p)) runOnUiThread(() -> { paused = v; setPlayIcon(); if (v) saveResume(); else hideRotationCover.run(); updatePlaybackService(); }); }
     public void eventProperty(String p, String v) { runOnUiThread(() -> { if ("media-title".equals(p) && v != null && !v.isEmpty()) title.setText(v); if ("sub-text".equals(p)) mpvCueText = v == null ? "" : v; }); }
     public void eventProperty(String p, double v) { if ("time-pos".equals(p)) positionMs = (long) (v * 1000); if ("duration".equals(p)) durationMs = (long) (v * 1000);
         if ("sub-start".equals(p)) mpvCueStart = (long) (v * 1000); if ("sub-end".equals(p)) mpvCueEnd = (long) (v * 1000); }
@@ -1777,12 +2801,55 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     catch (Throwable t) { log("audio-add fail " + t); }
                 }
                 try { MPVLib.INSTANCE.setPropertyBoolean("sub-visibility", false); } catch (Throwable ignored) {}
+                applyVideoAdjust(); applyAspect();
+                applyPreferredTracks();
+                handler.postDelayed(this::applyPreferredTracks, 900);
+                handler.postDelayed(this::applyPreferredTracks, 2500);
                 if (wantPlay) try { MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {}
                 log("file-loaded " + currentTitle);
+                if (!ytStartLogged && ytClickAtMs > 0 && currentPath != null
+                        && currentPath.contains("youtube.com/watch")) {
+                    ytStartLogged = true;
+                    log("yt clickToStartMs=" + (System.currentTimeMillis() - ytClickAtMs)
+                        + " " + currentPath);
+                }
             });
         }
     }
+    private void ytStallCheck() {
+        long now = System.currentTimeMillis();
+        if (homeVisible || !wantPlay || paused || durationMs <= 0
+                || resumeSeekMs > 0 || currentPath == null
+                || !currentPath.contains("youtube.com/watch")
+                || currentYtId == null || currentYtId.isEmpty()) {
+            ytStallPos = positionMs; ytStallSince = now; return;
+        }
+        if (Math.abs(positionMs - ytStallPos) >= 200) {
+            ytStallPos = positionMs; ytStallSince = now; return;
+        }
+        if (now - ytStallSince < 9000 || positionMs >= durationMs - 3000
+                || ytStallSwitches >= 3 || now - ytLastSwitchAt < 25000) return;
+        ytStallSwitches++; ytLastSwitchAt = now; ytStallSince = now;
+        String videoId = currentYtId, label = currentTitle;
+        int attempt = ytAttemptCur, sess = ytSession;
+        log("yt mid stall switch attempt=" + attempt + " pos=" + positionMs
+            + " switches=" + ytStallSwitches + " " + videoId);
+        toast("유튜브가 끊겨 다른 경로로 이어 재생해요.");
+        ytSwitchResumeMs = Math.max(positionMs, 1);
+        if (attempt == -3) {
+            ytFastCache.remove(videoId);
+            ytPlayAttempt(videoId, label, 100, sess);
+        } else if (attempt == -1) {
+            ytInfoInvalidate(videoId);
+            ytPlayAttempt(videoId, label, 100, sess);
+        } else if (attempt == -2) {
+            ytPlayAttempt(videoId, label, 0, sess);
+        } else if (attempt >= 0 && attempt < YT_CLIENTS.length - 1) {
+            ytPlayAttempt(videoId, label, attempt + 1, sess);
+        }
+    }
     private void update() {
+        ytStallCheck();
         if (++tickCount % 5 == 0) updateDownloadChip();
         if (++tickCount % 10 == 0 && !paused) saveResume(); // 2초마다 이어보기 위치 저장
         if (pendingRecent != null && durationMs > 0 && positionMs > 300) {
@@ -1798,7 +2865,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         timeLabel.setText(fmt(positionMs) + " / " + fmt(durationMs));
         if (durationMs > 0) seek.setProgress((int) (positionMs * 1000 / durationMs));
         updateKaraoke(positionMs + (long) (subDelay * 1000));
-        if (durationMs > 3000 && positionMs >= durationMs - 450 && !currentPath.isEmpty()) {
+        if (durationMs > 3000 && wantPlay && positionMs >= durationMs - (isAudioCurrent ? 1200 : 450) && !currentPath.isEmpty()) {
             String key = currentPath + "|" + durationMs;
             if (!key.equals(endedKey)) { endedKey = key; onEnded(); }
         }
@@ -1850,6 +2917,21 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             ss.setSpan(new ForegroundColorSpan(progColor), 0, activeChars, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         subtitle.setText(ss);
     }
+    // v1.8.5 자막 위치 50~110%: 100% 이하는 기존 식 그대로(저장값 호환),
+    // 101~110%는 맨 아래 여백 6dp에서 -8dp까지 압축해 내린다(마이너스 여백).
+    // 자막 뷰 하단 패딩이 8dp라 -8dp에서도 글자 자체는 화면 안에 남는다.
+    private int subtitleUserMargin(int posPct, int stageH) {
+        int pos = Math.max(50, Math.min(110, posPct));
+        if (pos <= 100)
+            return Math.max(dp(6), Math.round((100 - pos) / 100f * stageH) + dp(6));
+        return dp(6) - Math.round((pos - 100) * dp(14) / 10f);
+    }
+    private int subtitleMarginToPos(int margin, int stageH) {
+        if (margin >= dp(6))
+            return Math.max(50, Math.min(100,
+                100 - Math.round((margin - dp(6)) * 100f / stageH)));
+        return Math.min(110, 100 + Math.round((dp(6) - margin) * 10f / dp(14)));
+    }
     private void applySubtitleStyle() {
         subtitle.setTextColor(prefs.getInt("subtitleTextColor", Color.WHITE));
         boolean landscape = getResources().getConfiguration().orientation
@@ -1863,24 +2945,40 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (isAudioCurrent && bg == 0) bg = 45; // 앨범아트 위 가사 가독성
         subtitle.setBackground(rounded(Color.argb(bg * 255 / 100, 0, 0, 0), 14, 0));
         FrameLayout.LayoutParams sp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
-        int posPct = prefs.getInt("subtitlePos", 92);
+        int posPct = Math.max(50, Math.min(110, prefs.getInt("subtitlePos", 92)));
         int margin;
-        if (isAudioCurrent) margin = landscape ? 108 : 118; // 가로: 탐색바·하단 바 위 여백에 가사 // 가로: 아트를 줄여 아래 여백에 가사
-        else margin = Math.max(76, (100 - posPct) * 4 + 84);
-        sp.bottomMargin = dp(margin);
+        if (isAudioCurrent) { margin = landscape ? 196 : 262; sp.bottomMargin = dp(margin); }
+        else {
+            // 위치 %는 실제 무대 높이 기준이다. 100%면 화면 맨 아래에 딱 붙는다
+            // (이전 식은 100%에서도 84dp나 떠 있어 중간에 보였다).
+            int stageH = stage != null && stage.getHeight() > 0 ? stage.getHeight()
+                : getResources().getDisplayMetrics().heightPixels;
+            int userMargin = subtitleUserMargin(posPct, stageH);
+            // 컨트롤이 보일 때만 하단 바 높이만큼 들어 올려 겹침을 피한다.
+            // 사용자 위치(%) 자체는 바꾸지 않으므로 컨트롤이 사라지면 원래 자리로 돌아온다.
+            if (controlsVisible && !homeVisible && bottomBar != null) {
+                int barH = bottomBar.getHeight() > 0 ? bottomBar.getHeight() : dp(128);
+                userMargin = Math.max(userMargin, barH + dp(6));
+            }
+            sp.bottomMargin = userMargin;
+        }
         sp.leftMargin = dp(20); sp.rightMargin = dp(20);
         sp.width = FrameLayout.LayoutParams.WRAP_CONTENT;
         sp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         subtitle.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.92));
         subtitle.setLayoutParams(sp);
+        if (mpvReady) try {
+            MPVLib.INSTANCE.setPropertyInt("sub-pos", Math.min(100, posPct)); // mpv sub-pos는 0~100, 100 초과는 오버레이만
+            MPVLib.INSTANCE.setPropertyDouble("sub-scale", size / 26.0);
+        } catch (Throwable ignored) {}
         if (albumArt != null && isAudioCurrent) {
             // 앨범아트 뷰 자체는 항상 화면 전체를 불투명 검정으로 덮는다.
             // 뷰를 줄이면 빈틈으로 뒤 영상 표면의 늘어난 타일이 비쳤다.
             // 아트 크기는 패딩으로 줄여 가사 여백을 만든다.
             albumArt.setLayoutParams(new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
             albumArt.setBackgroundColor(Color.BLACK);
-            if (landscape) albumArt.setPadding(dp(24), dp(8), dp(24), dp(182));
-            else albumArt.setPadding(dp(24), dp(56), dp(24), dp(150));
+            if (landscape) albumArt.setPadding(dp(24), dp(8), dp(24), dp(210));
+            else albumArt.setPadding(dp(20), dp(64), dp(20), dp(300));
         }
     }
     // ---------- 자막 ----------
@@ -1893,6 +2991,23 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 || it.path.contains("manifest.googlevideo.com")
                 || it.path.contains("youtube.com/watch"))) return;
         boolean isAudio = AUDIO_RE.matcher(it.title).find();
+        // Mornye 라이브러리 목록에서 짝지은 같은 이름 가사파일(.lrc 등)이 있으면
+        // 검색 없이 그 파일을 바로 읽는다.
+        if (it.subPath != null && it.subPath.startsWith("content://")) {
+            bg.execute(() -> {
+                try (InputStream in = getContentResolver().openInputStream(Uri.parse(it.subPath))) {
+                    if (in == null) return;
+                    String text = decodeSubtitleBytes(readAll(in));
+                    if (!looksLikeSubtitle(text) && !text.contains("[")) { log("paired lyrics empty/broken, embedded fallback " + it.subTitle); return; }
+                    runOnUiThread(() -> { if (!it.path.equals(currentPath)) return;
+                        parseSubtitleText(text, it.subTitle == null ? ".lrc" : it.subTitle);
+                        toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요"
+                            + (it.subTitle == null ? "." : ": " + it.subTitle)); });
+                    log("mornye paired lyrics " + it.subTitle);
+                } catch (Exception e) { log("paired lyrics fail " + e); }
+            });
+            return;
+        }
         String[] exts = isAudio ? new String[]{".lrc", ".srt", ".smi"}
                                 : new String[]{".smi", ".srt", ".ass", ".ssa", ".vtt", ".lrc"};
         if (it.path.startsWith("/")) {
@@ -1904,23 +3019,101 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }
             return;
         }
-        if (it.path.startsWith("http://") || it.path.startsWith("https://")) {
-            // NAS 같은 이름 자막: 영상 주소의 확장자만 바꿔 받아 본다.
+        if (it.path.startsWith("sftp://")) {
+            // SFTP 같은 이름 자막. 목록에서 붙인 실제 자막 주소를 먼저 쓰고,
+            // 없으면 확장자·언어 접미사를 바꿔 SFTP로 직접 읽는다.
             bg.execute(() -> {
+                List<String[]> cands = new ArrayList<>();
+                if (it.subPath != null && !it.subPath.isEmpty())
+                    cands.add(new String[]{it.subPath, it.subTitle == null ? ".smi" : it.subTitle});
                 String base = it.path.replaceFirst("(?i)\\.[^.]+$", "");
-                for (String ext : exts) {
+                String[] tags = {"", ".ko", ".kor", ".korean", ".en", ".eng"};
+                for (String tag : tags) for (String ext : exts) {
+                    cands.add(new String[]{base + tag + ext, ext});
+                    cands.add(new String[]{base + tag + ext.toUpperCase(java.util.Locale.US), ext});
+                }
+                java.util.Set<String> seen = new HashSet<>();
+                for (String[] cand : cands) {
+                    if (!seen.add(cand[0])) continue;
+                    if (!it.path.equals(currentPath)) return;
+                    try {
+                        byte[] bytes = sftpReadBytes(cand[0], 8 * 1024 * 1024);
+                        String text = decodeSubtitleBytes(bytes);
+                        log("sftp subtitle try hint=" + cand[1] + " len=" + text.length()
+                            + " ok=" + looksLikeSubtitle(text));
+                        if (looksLikeSubtitle(text)) {
+                            String hint = cand[1];
+                            runOnUiThread(() -> { if (!it.path.equals(currentPath)) return;
+                                parseSubtitleText(text, hint);
+                                toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요"
+                                    + (it.subTitle == null ? "." : ": " + it.subTitle)); });
+                            return;
+                        }
+                    } catch (Exception e) { log("sftp subtitle try fail " + cand[1] + " " + e); }
+                }
+                log("sftp subtitle not found for " + it.title);
+            });
+            return;
+        }
+        if (it.path.startsWith("http://") || it.path.startsWith("https://")) {
+            // NAS 같은 이름 자막. 1순위는 폴더 목록에서 찾은 실제 자막 주소
+            // (대문자 확장자·.ko 접미사·QuickConnect API 주소까지 정확하다).
+            // 없으면 주소 확장자를 바꿔 보되 대문자·언어 접미사까지 시도하고,
+            // QuickConnect 다운로드 API 주소는 path 파라미터 안의 파일명을 바꾼다.
+            bg.execute(() -> {
+                List<String[]> cands = new ArrayList<>(); // {url, nameHint}
+                if (it.subPath != null && !it.subPath.isEmpty())
+                    cands.add(new String[]{it.subPath, it.subTitle == null ? ".smi" : it.subTitle});
+                String[] tags = {"", ".ko", ".kor", ".korean", ".en", ".eng"};
+                if (!it.path.contains("?")) {
+                    String base = it.path.replaceFirst("(?i)\\.[^.]+$", "");
+                    for (String tag : tags) for (String ext : exts) {
+                        cands.add(new String[]{base + tag + ext, ext});
+                        cands.add(new String[]{base + tag + ext.toUpperCase(java.util.Locale.US), ext});
+                    }
+                } else if (it.path.contains("path=")) {
+                    try {
+                        int at = it.path.indexOf("path=");
+                        int end = it.path.indexOf('&', at);
+                        String raw = it.path.substring(at + 5, end < 0 ? it.path.length() : end);
+                        String dec = java.net.URLDecoder.decode(raw, "UTF-8");
+                        String inner = new JSONArray(dec).optString(0);
+                        if (!inner.isEmpty()) {
+                            String base = inner.replaceFirst("(?i)\\.[^.]+$", "");
+                            String pre = it.path.substring(0, at + 5);
+                            String post = end < 0 ? "" : it.path.substring(end);
+                            for (String tag : tags) for (String ext : exts) {
+                                cands.add(new String[]{pre + enc("[\"" + base + tag + ext + "\"]") + post, ext});
+                                cands.add(new String[]{pre + enc("[\"" + base + tag
+                                        + ext.toUpperCase(java.util.Locale.US) + "\"]") + post, ext});
+                            }
+                        }
+                    } catch (Exception e) { log("nas subtitle qc derive fail " + e); }
+                }
+                java.util.Set<String> seen = new HashSet<>();
+                for (String[] cand : cands) {
+                    if (!seen.add(cand[0])) continue;
+                    if (!it.path.equals(currentPath)) return;
                     try {
                         Map<String, String> h = new HashMap<>();
                         if (!nasAuthHeader.isEmpty()) h.put("Authorization", nasAuthHeader);
                         if (!nasCookie.isEmpty()) h.put("Cookie", nasCookie);
-                        Resp r = http("GET", base + ext, h, null, 8000);
-                        if (r.code == 200 && r.body != null && r.body.length() > 20) {
-                            parseSubtitleText(r.body, ext);
-                            toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요.");
+                        Resp r = http("GET", cand[0], h, null, 8000);
+                        String text = decodeSubtitleBytes(r.bytes);
+                        log("nas subtitle try code=" + r.code + " hint=" + cand[1]
+                            + " len=" + text.length() + " ok=" + looksLikeSubtitle(text));
+                        if (r.code == 200 && looksLikeSubtitle(text)) {
+                            if (!it.path.equals(currentPath)) return;
+                            String hint = cand[1];
+                            runOnUiThread(() -> { if (!it.path.equals(currentPath)) return;
+                                parseSubtitleText(text, hint);
+                                toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요"
+                                    + (it.subTitle == null ? "." : ": " + it.subTitle)); });
                             return;
                         }
-                    } catch (Exception ignored) {}
+                    } catch (Exception e) { log("nas subtitle try fail " + cand[1] + " " + e); }
                 }
+                log("nas subtitle not found for " + it.title);
             });
             return;
         }
@@ -1997,7 +3190,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (lower.endsWith(".ass") || lower.endsWith(".ssa") || t.contains("Dialogue:")) {
             Matcher m = Pattern.compile("(?m)^Dialogue:[^,]*,(\\d+:\\d+:\\d+[.,]\\d+),(\\d+:\\d+:\\d+[.,]\\d+),[^,]*,[^,]*,\\d+,\\d+,\\d+,[^,]*,(.*)$").matcher(t);
             while (m.find()) {
-                String tx = cleanCueText(m.group(3).replace("\\N", " "));
+                String tx = cleanCueText(cleanAssText(m.group(3)));
                 if (!tx.isEmpty()) out.add(new Cue(parseTime(m.group(1)), parseTime(m.group(2)), tx));
             }
             cues = out; lastCueKey = "";
@@ -2105,17 +3298,188 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         moreIconCache.put(cacheKey, b);
         return b;
     }
+
+    // ---------- 피드백 1.7.1: 영상 보정·비율 미세·트랙 기억·오디오 증폭/채널 ----------
+    private void applyVideoAdjust() {
+        if (!mpvReady) return;
+        try {
+            MPVLib.INSTANCE.setPropertyInt("brightness", prefs.getInt("vidBrightness", 0));
+            MPVLib.INSTANCE.setPropertyInt("contrast", prefs.getInt("vidContrast", 0));
+            MPVLib.INSTANCE.setPropertyInt("saturation", prefs.getInt("vidSaturation", 0));
+            MPVLib.INSTANCE.setPropertyInt("gamma", prefs.getInt("vidGamma", 0));
+            MPVLib.INSTANCE.setPropertyInt("hue", prefs.getInt("vidHue", 0));
+        } catch (Throwable t) { log("video adjust fail " + t); }
+    }
+    private String[] videoAdjustLabels() {
+        return new String[]{
+            "명도 -10 (현재 " + prefs.getInt("vidBrightness", 0) + ")",
+            "명도 +10",
+            "대비 -10 (현재 " + prefs.getInt("vidContrast", 0) + ")",
+            "대비 +10",
+            "채도 -10 (현재 " + prefs.getInt("vidSaturation", 0) + ")",
+            "채도 +10",
+            "감마 -10 (현재 " + prefs.getInt("vidGamma", 0) + ")",
+            "감마 +10",
+            "색상 -10 (현재 " + prefs.getInt("vidHue", 0) + ")",
+            "색상 +10",
+            "영상 보정 초기화"};
+    }
+    private void showVideoAdjust() {
+        keepPlaying();
+        String[] keys = {"vidBrightness","vidBrightness","vidContrast","vidContrast",
+            "vidSaturation","vidSaturation","vidGamma","vidGamma","vidHue","vidHue"};
+        showActionList("영상 보정 (명도·대비·채도·감마·색상)", videoAdjustLabels(), w -> {
+            if (w == 10) {
+                prefs.edit().remove("vidBrightness").remove("vidContrast")
+                    .remove("vidSaturation").remove("vidGamma").remove("vidHue").apply();
+            } else {
+                int cur = prefs.getInt(keys[w], 0) + (w % 2 == 0 ? -10 : 10);
+                cur = Math.max(-100, Math.min(100, cur));
+                prefs.edit().putInt(keys[w], cur).apply();
+            }
+            applyVideoAdjust();
+            return videoAdjustLabels();
+        });
+    }
+    private void applyVideoZoom() {
+        if (!mpvReady) return;
+        double[] vals = {0, 0.3219, 0.585, 1.0};
+        int idx = Math.max(0, Math.min(vals.length - 1, prefs.getInt("videoZoomIdx", 0)));
+        double fine = prefs.getInt("aspectFine", 100) / 100.0;
+        try { MPVLib.INSTANCE.setPropertyDouble("video-zoom",
+            vals[idx] + Math.log(fine) / Math.log(2)); } catch (Throwable ignored) {}
+    }
+    private String[] aspectFineLabels() {
+        int f = prefs.getInt("aspectFine", 100);
+        return new String[]{"크기 -2% (현재 " + f + "%)", "크기 +2%", "크기 초기화 (100%)",
+            "꽉 찬 비율로 전환", "화면 비율 선택 열기"};
+    }
+    private void showAspectFine() {
+        keepPlaying();
+        showActionList("화면 크기 미세 조정", aspectFineLabels(), w -> {
+            if (w == 0 || w == 1) {
+                int f = Math.max(80, Math.min(120,
+                    prefs.getInt("aspectFine", 100) + (w == 0 ? -2 : 2)));
+                prefs.edit().putInt("aspectFine", f).apply(); applyVideoZoom();
+                toast("화면 크기 " + f + "%");
+            } else if (w == 2) {
+                prefs.edit().putInt("aspectFine", 100).apply(); applyVideoZoom();
+            } else if (w == 3) {
+                aspect = "fill"; prefs.edit().putString("aspect", aspect).apply();
+                applyAspect(); toast("꽉 찬 비율");
+            } else if (w == 4) {
+                handler.post(this::showAspectPick);
+            }
+            return aspectFineLabels();
+        });
+    }
+    private void applyAssPlain() {
+        if (!mpvReady) return;
+        try { MPVLib.INSTANCE.setOptionString("sub-ass-override",
+            prefs.getBoolean("assPlain", true) ? "strip" : "yes"); }
+        catch (Throwable ignored) {}
+    }
+    private String cleanAssText(String raw) {
+        if (raw == null) return "";
+        String x = raw.replace("\\N", " ").replace("\\n", " ").replace("\\h", " ");
+        if (prefs != null && prefs.getBoolean("assPlain", true)) {
+            // 그리기 모드(\p1 ... \p0) 좌표 덩어리와 오버라이드 태그를 제거
+            x = x.replaceAll("(?s)\\\\p[1-9].*?\\\\p0", " ");
+            x = x.replaceAll("\\{[^}]*\\}", " ");
+        }
+        return x;
+    }
+    private String normLang(String lang, String title) {
+        String x = ((lang == null ? "" : lang) + " " + (title == null ? "" : title))
+            .toLowerCase(java.util.Locale.US);
+        if (x.contains("kor") || x.contains("korean") || x.contains("한국")
+                || x.contains("hangul") || x.contains("한글") || x.contains("ko-kr")
+                || x.matches(".*\\bko\\b.*")) return "ko";
+        if (x.contains("jpn") || x.contains("japanese") || x.contains("일본")
+                || x.matches(".*\\bja\\b.*")) return "ja";
+        if (x.contains("eng") || x.contains("english") || x.contains("영어")
+                || x.matches(".*\\ben\\b.*")) return "en";
+        if (x.contains("chi") || x.contains("zho") || x.contains("chinese") || x.contains("중국"))
+            return "zh";
+        String l = lang == null ? "" : lang.trim().toLowerCase(java.util.Locale.US);
+        return l.length() >= 2 ? l.substring(0, 2) : "";
+    }
+    private void applyPreferredTracks() {
+        if (!mpvReady || homeVisible) return;
+        String wantAudio = prefs.getString("prefAudioLang", "");
+        String wantSub = prefs.getString("prefSubLang", "ko");
+        boolean subOff = prefs.getBoolean("prefSubOff", false);
+        if (wantAudio.isEmpty() && wantSub.isEmpty() && !subOff) return;
+        int count = 0;
+        try { Integer n = MPVLib.INSTANCE.getPropertyInt("track-list/count");
+            count = n == null ? 0 : n; } catch (Throwable ignored) {}
+        Integer audioId = null, subId = null;
+        java.util.List<Integer> subIds = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            String type = "", lang = "", t2 = "";
+            Integer id = null;
+            try { type = MPVLib.INSTANCE.getPropertyString("track-list/" + i + "/type"); } catch (Throwable ignored) {}
+            try { lang = MPVLib.INSTANCE.getPropertyString("track-list/" + i + "/lang"); } catch (Throwable ignored) {}
+            try { t2 = MPVLib.INSTANCE.getPropertyString("track-list/" + i + "/title"); } catch (Throwable ignored) {}
+            try { id = MPVLib.INSTANCE.getPropertyInt("track-list/" + i + "/id"); } catch (Throwable ignored) {}
+            if (id == null) continue;
+            String nl = normLang(lang, t2);
+            if ("audio".equals(type) && !wantAudio.isEmpty() && wantAudio.equals(nl))
+                audioId = id;
+            if ("sub".equals(type)) { subIds.add(id);
+                if (!wantSub.isEmpty() && wantSub.equals(nl)) subId = id; }
+        }
+        try {
+            if (audioId != null) { MPVLib.INSTANCE.setPropertyInt("aid", audioId);
+                log("preferred audio lang=" + wantAudio + " aid=" + audioId); }
+            if (subOff) { MPVLib.INSTANCE.setPropertyString("sid", "no");
+                log("preferred sub off"); }
+            else {
+                // 언어 표기가 없는 내장 자막(und/빈 제목)은 고른 순서(몇 번째 자막인지)로,
+                // 자막이 하나뿐이면 그걸로 이어 잡는다. 2화에서 다시 지정할 필요 없게.
+                if (subId == null && !subIds.isEmpty()) {
+                    int ord = prefs.getInt("prefSubOrdinal", -1);
+                    if (ord >= 0 && ord < subIds.size()) subId = subIds.get(ord);
+                    else if (subIds.size() == 1) subId = subIds.get(0);
+                }
+                if (subId != null) { MPVLib.INSTANCE.setPropertyInt("sid", subId);
+                    log("preferred sub lang=" + wantSub + " sid=" + subId); }
+            }
+        } catch (Throwable t) { log("preferred tracks fail " + t); }
+    }
+    private void applyAudioChannels() {
+        if (!mpvReady) return;
+        String ch = prefs.getString("audioChannels", "auto");
+        try { MPVLib.INSTANCE.setOptionString("audio-channels", ch);
+            log("audio-channels=" + ch); } catch (Throwable ignored) {}
+    }
+    private void requestBatteryExemption() {
+        try {
+            android.os.PowerManager pm =
+                (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                toast("이미 배터리 최적화에서 제외돼 있어요. 백그라운드 제한이 없어요.");
+                return;
+            }
+            Intent i = new Intent(
+                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("배터리 설정 화면을 열지 못했어요. 설정 > 앱 > ToDa Player > 배터리에서 제한 없음을 고르세요.");
+        }
+    }
     private void showMore() { keepPlaying();
         String[] labels = {"오디오 트랙","자막 트랙","재생 속도","자막 싱크","셔플","반복","즐겨찾기","스크린샷",
             "PiP","영상 정보","EQ","화면 비율","자막 설정","화면 회전","화면 잠금","설정",
             "AI 번역","자막 검색","토렌트 서치","NAS 열기","유튜브 다운로드","다운로드 목록","자막 색상",
-            "북마크","A-B 반복","챕터","영상 확대","오디오 도구","영상 종료","앱 종료"};
+            "북마크","A-B 반복","챕터","영상 확대","오디오 도구","영상 종료","앱 종료","영상 보정"};
         // 묶음 구분: 자막 / 재생 / 화면 / 도구.
         // 더보기는 재생 중 즉시 쓰는 것만 남긴다. 설정(15)·NAS 열기(19)·유튜브 다운로드(20)·
         // 다운로드 목록(21)은 홈 칩·최상단 배지·설정에서 접근하므로 여기서 뺐다(기능은 그대로).
         // 자막 검색(17)·AI 번역(16)·토렌트 서치(18)는 지금 보는 영상에 바로 쓰는 것이라 유지.
         String[][] groups = {{"자막", "1,3,12,22,17"}, {"재생", "0,2,4,5,6,23,24,25"},
-            {"화면", "11,13,14,8,26,7"}, {"도구", "10,27,9,16,18,28,29"}};
+            {"화면", "11,13,14,8,26,30,7"}, {"도구", "10,27,9,16,18,28,29"}};
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(14), dp(4), dp(14), dp(8));
@@ -2151,6 +3515,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                             // 토글 항목은 창을 닫지 않고 배지만 즉시 바꾼다.
                             if (idx == 4 || idx == 5 || idx == 6 || idx == 14) {
                                 moreAction(idx);
+                                if (idx == 5) label.setText(labels[5] + (repeatMode == 2 ? " 1" : repeatMode == 1 ? " 전체" : ""));
                                 TextView b = badgeMap.get(idx);
                                 if (b != null) {
                                     boolean on2 = idx == 4 ? shuffle : idx == 5 ? repeatMode != 0
@@ -2215,9 +3580,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case 1: showTrackPick("sub"); break;
             case 2: showSpeedDialog(); break;
             case 3: showSubSyncDialog(); break;
-            case 4: shuffle = !shuffle; prefs.edit().putBoolean("shuffle", shuffle).apply(); shuffleBag.clear(); updateModeBtns(); gestureToast("셔플 " + (shuffle ? "켬" : "끔")); break;
-            case 5: repeatMode = (repeatMode + 1) % 3; prefs.edit().putInt("repeatMode", repeatMode).apply(); updateModeBtns();
-                gestureToast(repeatMode == 1 ? "반복 전체" : repeatMode == 2 ? "한곡 반복" : "반복 끔"); break;
+            case 4: toggleShuffle(); break;
+            case 5: toggleRepeat(); break;
             case 6: toggleFav(); break;
             case 7: screenshot(); break;
             case 8: enterPip(); break;
@@ -2242,6 +3606,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case 26: showZoom(); break;
             case 27: showAudioTools(); break;
             case 28: stopPlayback(); break;
+            case 30: showVideoAdjust(); break;
             case 29: saveResume(); finish(); break;
         }
     }
@@ -2322,10 +3687,18 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
 
     // ---------- 설정 (Windows 아코디언과 같은 그룹) ----------
     private void showSettings() {
-        String[] items = {"화면", "오디오 · HDR · 디코딩", "자막", "재생 도구 · 정보", "Mornye", "NAS 연결", "AI 자막 · 자막 받기 · 토렌트 받기", "초기화", "정보"};
+        String[] items = {"화면", "오디오 · HDR · 디코딩", "자막", "재생 도구 · 정보", "Mornye", "NAS 연결", "AI 자막 · 자막 받기 · 토렌트 받기",
+            (prefs.getBoolean("startLast", true) ? "☑ " : "☐ ") + "시작 시 이전 재생",
+            "백그라운드 제한 없애기 (배터리 최적화 제외)", "초기화", "업데이트 확인", "정보"};
         pretty().setTitle("설정").setItems(items, (d, w) -> {
             switch (w) { case 0: showScreenSettings(); break; case 1: showAudioHdrSettings(); break; case 2: showSubtitleSettings(); break;
-                case 3: showMore(); break; case 4: showMornye(); break; case 5: showNasMenu(); break; case 6: showAiMenu(); break; case 7: confirmReset(); break; case 8: showAbout(); break; }
+                case 3: showMore(); break; case 4: showMornye(); break; case 5: showNasMenu(); break; case 6: showAiMenu(); break;
+                case 7: { boolean on = !prefs.getBoolean("startLast", true);
+                    prefs.edit().putBoolean("startLast", on).apply();
+                    toast("시작 시 이전 재생 " + (on ? "켬" : "끔")); showSettings(); break; }
+                case 8: requestBatteryExemption(); break;
+                case 9: confirmReset(); break; case 10: checkForUpdate(true); break;
+                case 11: showAbout(); break; }
         }).setNegativeButton("닫기", null).show();
     }
     // 설정 체크박스: 지금 켜져 있는 항목은 ☑, 나머지는 ☐로 한눈에 구분한다.
@@ -2390,10 +3763,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         showCheckedPick(title, labels, curIdx, w -> { prefs.edit().putString(key, values[w]).apply(); if (after != null) after.run(); });
     }
     private void showScreenSettings() {
-        String[] items = {"테마", "화면 비율", "밝기"};
+        String[] items = {"테마", "화면 비율", "화면 크기 미세 조정 · 꽉 찬 비율",
+            "영상 보정 (명도·대비·채도·감마·색상)", "밝기"};
         pretty().setTitle("화면").setItems(items, (d, w) -> {
             if (w == 0) showThemePick();
             else if (w == 1) showAspect();
+            else if (w == 2) showAspectFine();
+            else if (w == 3) showVideoAdjust();
             else { String[] b = {"50%", "75%", "100%", "125%", "150%"}; int[] bv = {50, 75, 100, 125, 150};
                 int curB = 2; for (int i = 0; i < bv.length; i++) if (bv[i] == prefs.getInt("brightness", 100)) curB = i;
                 showCheckedPick("밝기", b, curB, w2 -> { prefs.edit().putInt("brightness", bv[w2]).apply();
@@ -2419,8 +3795,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         refreshSideList(); updateDownloadChip();
     }
     private void showAspect() {
+        String[] menu = {"화면 비율 선택", "꽉 찬 비율", "화면 크기 미세 조정 (현재 "
+            + prefs.getInt("aspectFine", 100) + "%)"};
+        pretty().setTitle("화면 비율").setItems(menu, (d, w) -> {
+            if (w == 0) showAspectPick();
+            else if (w == 1) { aspect = "fill";
+                prefs.edit().putString("aspect", aspect).apply(); applyAspect();
+                toast("꽉 찬 비율"); }
+            else showAspectFine();
+        }).setNegativeButton("닫기", null).show();
+    }
+    private void showAspectPick() {
         String[] aspects = {"original", "fit", "fill", "stretch", "16:9", "4:3", "21:9", "2.35:1", "2.39:1", "1.85:1", "1:1", "9:16"};
-        String[] labels = {"원본 비율", "화면 맞춤", "화면 채우기", "늘리기", "16:9", "4:3", "21:9", "2.35:1", "2.39:1", "1.85:1", "1:1", "9:16"};
+        String[] labels = {"원본 비율", "화면 맞춤", "꽉 찬 비율 (화면 채우기)", "늘리기", "16:9", "4:3", "21:9", "2.35:1", "2.39:1", "1.85:1", "1:1", "9:16"};
         int curAsp = 0; for (int i = 0; i < aspects.length; i++) if (aspects[i].equals(aspect)) curAsp = i;
         showCheckedPick("화면 비율", labels, curAsp, w -> { aspect = aspects[w]; prefs.edit().putString("aspect", aspect).apply(); applyAspect(); });
     }
@@ -2430,16 +3817,32 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if ("fill".equals(aspect)) { MPVLib.INSTANCE.setPropertyString("video-aspect-override", "-1"); MPVLib.INSTANCE.setPropertyDouble("panscan", 1); }
             else if ("stretch".equals(aspect)) { MPVLib.INSTANCE.setPropertyString("video-aspect-override", "no"); MPVLib.INSTANCE.setPropertyDouble("panscan", 0); }
             else { MPVLib.INSTANCE.setPropertyDouble("panscan", 0); MPVLib.INSTANCE.setPropertyString("video-aspect-override", aspect.contains(":") ? aspect : "-1"); }
+            applyVideoZoom();
         } catch (Exception ignored) {}
     }
     private void showAudioHdrSettings() {
-        String[] items = {"오디오 출력", "HDR", "업스케일링 (선명도 보정)", "디코딩"};
+        String[] items = {"오디오 출력", "오디오 증폭 · " + prefs.getInt("audioGainDb", 0) + "dB",
+            "오디오 채널 · " + prefs.getString("audioChannels", "auto"),
+            "HDR", "업스케일링 (선명도 보정)", "디코딩"};
         pretty().setTitle("오디오 · HDR · 디코딩").setItems(items, (d, w) -> {
             if (w == 0) pickPref("오디오 출력", new String[]{"공유 출력 (기본)", "독점 (기기 지원 시)", "패스스루 (출력 장치 지원 시 원본 전송)"},
                     new String[]{"shared", "exclusive", "passthrough"}, "audioMode", this::applyAudioMode);
-            else if (w == 1) pickPref("HDR", new String[]{"끄기 (기본)", "자동 판정", "패스스루 우선 (디스플레이 지원 시)", "SDR 톤매핑"},
+            else if (w == 1) { int[] gv = {0, 3, 6, 9, 12};
+                String[] gl = {"증폭 없음 (0dB)", "+3dB", "+6dB", "+9dB", "+12dB"};
+                int curG = 0; for (int i = 0; i < gv.length; i++)
+                    if (gv[i] == prefs.getInt("audioGainDb", 0)) curG = i;
+                showCheckedPick("오디오 증폭", gl, curG, w2 -> {
+                    prefs.edit().putInt("audioGainDb", gv[w2]).apply();
+                    applyAudioFilters(); toast("오디오 증폭 " + gl[w2]); }); }
+            else if (w == 2) pickPref("오디오 채널",
+                    new String[]{"자동 (원본 채널)", "모노", "스테레오", "5.1채널", "7.1채널"},
+                    new String[]{"auto", "mono", "stereo", "5.1", "7.1"},
+                    "audioChannels", () -> { applyAudioChannels();
+                        try { MPVLib.INSTANCE.command(new String[]{"ao-reload"}); }
+                        catch (Throwable ignored) {} });
+            else if (w == 3) pickPref("HDR", new String[]{"끄기 (기본)", "자동 판정", "패스스루 우선 (디스플레이 지원 시)", "SDR 톤매핑"},
                     new String[]{"off", "auto", "passthrough", "tonemap"}, "hdrMode", this::applyHdrUpscale);
-            else if (w == 2) pickPref("업스케일링 (선명도 보정)", new String[]{"끄기 (기본)", "자연스럽게", "선명하게", "강하게"},
+            else if (w == 4) pickPref("업스케일링 (선명도 보정)", new String[]{"끄기 (기본)", "자연스럽게", "선명하게", "강하게"},
                     new String[]{"off", "natural", "sharp", "strong"}, "upscaleModel", this::applyHdrUpscale);
             else pickPref("디코딩", new String[]{"하드웨어 우선 (실패 시 소프트웨어)", "하드웨어 강제", "소프트웨어 강제"},
                     new String[]{"auto", "hardware", "software"}, "hwdec", () -> { applyDecoding(); reloadCurrentForSetting(); });
@@ -2478,6 +3881,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             "자막 글자 색상", "자막 진행 색상",
             "자막 위치 · " + prefs.getInt("subtitlePos", 92) + "%",
             "자막 배경 투명도 · " + prefs.getInt("subtitleBgOpacity", 0) + "%",
+            (prefs.getBoolean("assPlain", true) ? "☑ " : "☐ ") + "ASS 효과 없애기",
             "자막 싱크 초기화 (현재 " + String.format("%.1fs", subDelay) + ")"};
         pretty().setTitle("자막").setItems(items, (d, w) -> {
             switch (w) {
@@ -2485,18 +3889,22 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         new String[]{"existing", "ask", "ai", "off"}, "subtitleMode", null); break;
                 case 1: pickPref("움직이는 자막 효과", new String[]{"카라오케 색상 진행", "단어 팝 강조", "그라데이션 진행", "일반 자막"},
                         new String[]{"karaoke", "pop", "gradient", "none"}, "subtitleEffect", () -> effect = prefs.getString("subtitleEffect", "karaoke")); break;
-                case 2: { String[] s = {"18", "22", "26", "30", "36", "44"}; int curS = -1; for (int i = 0; i < s.length; i++) if (Integer.parseInt(s[i]) == prefs.getInt("subSize", 0)) curS = i; showCheckedPick("자막 크기", s, curS, w2 -> { prefs.edit().putInt("subSize", Integer.parseInt(s[w2])).apply(); applySubtitleStyle(); }); break; }
+                case 2: { String[] s = {"14", "16", "18", "20", "22", "24", "26", "28", "30", "32", "36", "40", "44", "48"}; int curS = -1; for (int i = 0; i < s.length; i++) if (Integer.parseInt(s[i]) == prefs.getInt("subSize", 0)) curS = i; showCheckedPick("자막 크기", s, curS, w2 -> { prefs.edit().putInt("subSize", Integer.parseInt(s[w2])).apply(); applySubtitleStyle(); }); break; }
                 case 3: showColorPick("subtitleTextColor"); break;
                 case 4: showColorPick("subtitleColor"); break;
-                case 5: { String[] s = {"70%", "80%", "92%", "100%"}; int[] v = {70, 80, 92, 100}; int curP = 2; for (int i = 0; i < v.length; i++) if (v[i] == prefs.getInt("subtitlePos", 92)) curP = i; showCheckedPick("자막 위치", s, curP, w2 -> { prefs.edit().putInt("subtitlePos", v[w2]).apply(); applySubtitleStyle(); }); break; }
+                case 5: { String[] s = {"60%", "70%", "80%", "85%", "90%", "92%", "95%", "97%", "99%", "100%", "102%", "104%", "106%", "108%", "110%"}; int[] v = {60, 70, 80, 85, 90, 92, 95, 97, 99, 100, 102, 104, 106, 108, 110}; int curP = 5; for (int i = 0; i < v.length; i++) if (v[i] == prefs.getInt("subtitlePos", 92)) curP = i; showCheckedPick("자막 위치", s, curP, w2 -> { prefs.edit().putInt("subtitlePos", v[w2]).apply(); applySubtitleStyle(); }); break; }
                 case 6: { String[] s = {"0%", "30%", "60%", "100%"}; int[] v = {0, 30, 60, 100}; int curG = 0; for (int i = 0; i < v.length; i++) if (v[i] == prefs.getInt("subtitleBgOpacity", 0)) curG = i; showCheckedPick("자막 배경 투명도", s, curG, w2 -> { prefs.edit().putInt("subtitleBgOpacity", v[w2]).apply(); applySubtitleStyle(); }); break; }
-                case 7: setSubDelay(0); break;
+                case 7: { boolean on = !prefs.getBoolean("assPlain", true);
+                    prefs.edit().putBoolean("assPlain", on).apply(); applyAssPlain();
+                    toast("ASS 효과 없애기 " + (on ? "켬 (본문만 표시)" : "끔"));
+                    showSubtitleSettings(); break; }
+                case 8: setSubDelay(0); break;
             }
         }).setNegativeButton("닫기", null).show();
     }
     private void showColorPick(String key) {
-        String[] names = {"흰색", "노랑", "토다 녹색", "연두", "하늘", "파랑", "보라", "분홍", "빨강", "주황", "회색", "검정"};
-        int[] colors = {Color.WHITE, Color.YELLOW, Color.rgb(0x15, 0x9B, 0x06), Color.rgb(0xAD, 0xFF, 0x2F), Color.rgb(0x87, 0xCE, 0xEB), Color.BLUE,
+        String[] names = {"흰색", "아이보리", "노랑", "토다 녹색", "연두", "하늘", "파랑", "보라", "분홍", "빨강", "주황", "회색", "검정"};
+        int[] colors = {Color.WHITE, Color.rgb(0xFF, 0xF8, 0xE7), Color.YELLOW, Color.rgb(0x15, 0x9B, 0x06), Color.rgb(0xAD, 0xFF, 0x2F), Color.rgb(0x87, 0xCE, 0xEB), Color.BLUE,
                 Color.rgb(0x8A, 0x2B, 0xE2), Color.rgb(0xFF, 0x69, 0xB4), Color.RED, Color.rgb(0xFF, 0x8C, 0x00), Color.GRAY, Color.BLACK};
         boolean progress = "subtitleColor".equals(key);
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
@@ -2521,7 +3929,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 LinearLayout cell = new LinearLayout(this); cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER); cell.setPadding(dp(4), dp(8), dp(4), dp(8));
                 TextView sw = new TextView(this); sw.setText(colors[idx] == cur ? "☑" : "");
-                sw.setTextColor(colors[idx] == Color.WHITE || colors[idx] == Color.YELLOW ? Color.BLACK : Color.WHITE);
+                sw.setTextColor(colors[idx] == Color.WHITE || colors[idx] == Color.YELLOW || colors[idx] == Color.rgb(0xFF, 0xF8, 0xE7) ? Color.BLACK : Color.WHITE);
                 sw.setGravity(Gravity.CENTER); sw.setTypeface(Typeface.DEFAULT_BOLD);
                 GradientDrawable circ = new GradientDrawable(); circ.setShape(GradientDrawable.OVAL);
                 circ.setColor(colors[idx]); circ.setStroke(Math.max(1, dp(1)), Color.argb(120,255,255,255));
@@ -2547,7 +3955,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }
             box.addView(rowL);
         }
-        pretty().setTitle(progress ? "자막 진행 색상 (12색)" : "자막 글자 색상 (12색)")
+        pretty().setTitle(progress ? "자막 진행 색상 (13색)" : "자막 글자 색상 (13색)")
             .setMessage("고르면 미리보기와 재생 중 자막에 바로 적용되고 저장돼요. 가사 카라오케 기본 진행색은 토다 녹색이에요.")
             .setView(box).setNegativeButton("닫기", null).show();
     }
@@ -2556,6 +3964,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         keepPlaying();
         int count = 0; try { Integer n = MPVLib.INSTANCE.getPropertyInt("track-list/count"); count = n == null ? 0 : n; } catch (Throwable ignored) {}
         List<String> labels = new ArrayList<>(); List<Integer> ids = new ArrayList<>();
+        List<String> langs = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             String t = ""; try { t = MPVLib.INSTANCE.getPropertyString("track-list/" + i + "/type"); } catch (Throwable ignored) {}
             if (!type.equals(t)) continue;
@@ -2566,11 +3975,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             try { codec = MPVLib.INSTANCE.getPropertyString("track-list/" + i + "/codec"); } catch (Throwable ignored) {}
             Boolean sel = false; try { sel = MPVLib.INSTANCE.getPropertyBoolean("track-list/" + i + "/selected"); } catch (Throwable ignored) {}
             ids.add(id == null ? i + 1 : id);
+            langs.add(normLang(lang, title2));
             labels.add((Boolean.TRUE.equals(sel) ? "☑ " : "☐ ") + (title2 == null || title2.isEmpty() ? ("트랙 " + (ids.size())) : title2)
                 + (lang == null || lang.isEmpty() ? "" : " · " + lang)
                 + (codec == null || codec.isEmpty() ? "" : " · " + codec));
         }
-        if ("sub".equals(type)) { labels.add(0, "자막 끄기"); ids.add(0, 0); }
+        if ("sub".equals(type)) { labels.add(0, "자막 끄기"); ids.add(0, 0); langs.add(0, ""); }
         if (labels.isEmpty() || ("sub".equals(type) && labels.size() == 1)) {
             toast(("audio".equals(type) ? "오디오" : "자막") + " 트랙이 없어요."); return; }
         int curTrack = 0;
@@ -2581,9 +3991,25 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
         showCheckedPick(("audio".equals(type) ? "오디오 트랙 " : "자막 트랙 ")
             + "(" + (labels.size() - ("sub".equals(type) ? 1 : 0)) + "개)", plain, curTrack, w -> {
-            try { if ("sub".equals(type) && ids.get(w) == 0) MPVLib.INSTANCE.setPropertyString("sid", "no");
-                else MPVLib.INSTANCE.setPropertyInt("audio".equals(type) ? "aid" : "sid", ids.get(w));
-                toast(plain[w]); } catch (Throwable e) { toast("트랙 전환 실패: " + e.getMessage()); }
+            try { if ("sub".equals(type) && ids.get(w) == 0) {
+                    MPVLib.INSTANCE.setPropertyString("sid", "no");
+                    prefs.edit().putBoolean("prefSubOff", true).remove("prefSubLang").apply();
+                } else {
+                    MPVLib.INSTANCE.setPropertyInt("audio".equals(type) ? "aid" : "sid", ids.get(w));
+                    // 고른 언어를 기억해 다음 영상에도 같은 설정으로 연다
+                    String nl = w < langs.size() ? langs.get(w) : "";
+                    if ("sub".equals(type)) prefs.edit()
+                        .putInt("prefSubOrdinal", Math.max(0, w - 1))
+                        .putBoolean("prefSubOff", false).apply();
+                    if (!nl.isEmpty()) {
+                        if ("audio".equals(type)) prefs.edit().putString("prefAudioLang", nl).apply();
+                        else prefs.edit().putString("prefSubLang", nl)
+                            .putInt("prefSubOrdinal", Math.max(0, w - 1))
+                            .putBoolean("prefSubOff", false).apply();
+                    }
+                }
+                toast(plain[w] + " · 다음 영상에도 적용"); }
+            catch (Throwable e) { toast("트랙 전환 실패: " + e.getMessage()); }
         });
     }
     private void showChapters() {
@@ -2648,15 +4074,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         double[] vals = {0, 0.3219, 0.585, 1.0};
         int curZ = prefs.getInt("videoZoomIdx", 0);
         showCheckedPick("영상 확대", items, curZ, w -> {
-            try { MPVLib.INSTANCE.setPropertyDouble("video-zoom", vals[w]);
-                prefs.edit().putInt("videoZoomIdx", w).apply(); toast("영상 확대 " + items[w]); }
-            catch (Throwable e) { toast("확대 실패: " + e.getMessage()); }
+            prefs.edit().putInt("videoZoomIdx", w).apply(); applyVideoZoom();
+            toast("영상 확대 " + items[w]);
         });
     }
     private void applyAudioFilters() {
         List<String> parts = new ArrayList<>();
         if (eqFilter != null && !eqFilter.isEmpty()) parts.add(eqFilter);
         if (normFilter != null && !normFilter.isEmpty()) parts.add(normFilter);
+        int gainDb = prefs.getInt("audioGainDb", 0);
+        if (gainDb > 0) parts.add("volume=" + gainDb + "dB,alimiter=limit=0.95");
         try { MPVLib.INSTANCE.setPropertyString("af",
             parts.isEmpty() ? "" : "lavfi=[" + String.join(",", parts) + "]");
             log("af=" + (parts.isEmpty() ? "(none)" : String.join(",", parts))); }
@@ -2692,21 +4119,832 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             ("night".equals(norm) ? "☑ " : "☐ ") + "야간모드",
             ("off".equals(norm) ? "☑ " : "☐ ") + "노멀라이즈·야간모드 끄기"};
     }
+    // ---------- GitHub 업데이트 확인 ----------
+    // ldw0403-netizen/ToDa-Player 최신 릴리스 태그와 현재 버전을 숫자 단위로 비교한다.
+    // 자동 확인은 새 버전일 때만 알리고, 실패하면 조용히 넘어가 앱 사용을 막지 않는다.
+    // APK가 있으면 브라우저로 넘기지 않고 앱 안에서 진행률을 보여주며 받아
+    // 완료 후 설치 화면으로 이어준다. APK 자산이 없을 때만 릴리스 페이지를 연다.
+    private void checkForUpdate(boolean manual) {
+        // 받아 두고 설치를 미룬 파일이 있으면 다시 받기 전에 설치부터 제안한다.
+        if (manual && !updateDownloading && pendingInstallApk != null && pendingInstallApk.isFile()) {
+            if (updateCheckBypassPending) updateCheckBypassPending = false;
+            else {
+                final File apk = pendingInstallApk;
+                pretty().setTitle("받아 둔 업데이트")
+                    .setMessage(apk.getName() + " · " + fmtBytes(apk.length())
+                        + "\n이미 받아 둔 업데이트가 있어요. 설치할 때 서명·알 수 없는 앱 설치 경고가 뜰 수 있어요.")
+                    .setNeutralButton("다시 확인", (d, w) -> { updateCheckBypassPending = true; checkForUpdate(true); })
+                    .setNegativeButton("닫기", null)
+                    .setPositiveButton("지금 설치", (d, w) -> installUpdateApk(apk))
+                    .show();
+                return;
+            }
+        }
+        if (updateChecking) { if (manual) toast("업데이트 확인 중이에요…"); return; }
+        updateChecking = true;
+        if (manual) toast("업데이트 확인 중…");
+        bg.execute(() -> {
+            try {
+                Map<String, String> h = new HashMap<>();
+                h.put("User-Agent", "ToDaPlayer/" + VERSION);
+                h.put("Accept", "application/vnd.github+json");
+                Resp r = http("GET",
+                    "https://api.github.com/repos/ldw0403-netizen/ToDa-Player/releases/latest",
+                    h, null, 10000);
+                if (r.code != 200) throw new Exception("릴리스 조회 HTTP " + r.code);
+                JSONObject rel = new JSONObject(r.body);
+                String tag = rel.optString("tag_name", "").trim();
+                String latest = normalizeVersion(tag);
+                if (latest.isEmpty()) throw new Exception("릴리스 버전을 읽지 못했어요.");
+                String htmlUrl = rel.optString("html_url", "");
+                if (htmlUrl.isEmpty())
+                    htmlUrl = "https://github.com/ldw0403-netizen/ToDa-Player/releases";
+                // APK 자산 선택: .apk 중 이름에 Android가 든 것을 우선한다.
+                String apkName = "", apkUrl = ""; long apkSize = 0;
+                JSONArray assets = rel.optJSONArray("assets");
+                if (assets != null) for (int i = 0; i < assets.length(); i++) {
+                    JSONObject a = assets.optJSONObject(i);
+                    if (a == null) continue;
+                    String name = a.optString("name", "");
+                    String url = a.optString("browser_download_url", "");
+                    String lower = name.toLowerCase(java.util.Locale.US);
+                    if (!lower.endsWith(".apk") || url.isEmpty()) continue;
+                    boolean android = lower.contains("android");
+                    boolean curAndroid = apkName.toLowerCase(java.util.Locale.US).contains("android");
+                    if (apkUrl.isEmpty() || (android && !curAndroid)) {
+                        apkName = name; apkUrl = url; apkSize = a.optLong("size", 0);
+                    }
+                }
+                log("update check current=" + VERSION + " latest=" + latest + " apk=" + apkName);
+                if (compareVersions(latest, VERSION) <= 0) {
+                    if (manual) toast("최신 버전이에요 (v" + VERSION + ")");
+                    return;
+                }
+                // 자동 알림은 같은 버전을 하루에 한 번만: "나중에"/다운로드를 누르면 미룬다.
+                if (!manual && tag.equals(prefs.getString("updateSnoozeTag", ""))
+                        && System.currentTimeMillis() < prefs.getLong("updateSnoozeUntil", 0))
+                    return;
+                final String fTag = tag, fLatest = latest, fHtml = htmlUrl;
+                final String fApkName = apkName, fApkUrl = apkUrl; final long fApkSize = apkSize;
+                runOnUiThread(() -> showUpdateDialog(fTag, fLatest, fHtml, fApkName, fApkUrl, fApkSize));
+            } catch (Exception e) {
+                log("update check fail manual=" + manual + " " + e);
+                if (manual) toast("업데이트 확인 실패: "
+                    + ytShortError(e.getMessage(), "네트워크를 확인해 주세요."));
+            } finally {
+                updateChecking = false;
+            }
+        });
+    }
+    // "v1.8.7", "1.8.7-beta" 같은 태그에서 숫자 버전 부분만 뽑는다. 못 뽑으면 빈 문자열.
+    private String normalizeVersion(String tag) {
+        if (tag == null) return "";
+        Matcher m = Pattern.compile("(?i)^v?(\\d+(?:\\.\\d+)*)").matcher(tag.trim());
+        return m.find() ? m.group(1) : "";
+    }
+    // 숫자 구간별 비교: 1.8.10 > 1.8.9, 1.9 > 1.8.6, 1.8 == 1.8.0.
+    private int compareVersions(String a, String b) {
+        String[] pa = a.split("\\."), pb = b.split("\\.");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int va = 0, vb = 0;
+            try { if (i < pa.length) va = Integer.parseInt(pa[i]); } catch (NumberFormatException ignored) {}
+            try { if (i < pb.length) vb = Integer.parseInt(pb[i]); } catch (NumberFormatException ignored) {}
+            if (va != vb) return va < vb ? -1 : 1;
+        }
+        return 0;
+    }
+    private void snoozeUpdate(String tag) {
+        prefs.edit().putString("updateSnoozeTag", tag)
+            .putLong("updateSnoozeUntil", System.currentTimeMillis() + 24L * 60 * 60 * 1000)
+            .apply();
+    }
+    private void showUpdateDialog(String tag, String latest, String htmlUrl,
+                                  String apkName, String apkUrl, long apkSize) {
+        boolean hasApk = apkUrl != null && !apkUrl.isEmpty();
+        StringBuilder msg = new StringBuilder();
+        msg.append("새 버전 v").append(latest).append("이 나왔어요. (현재 v").append(VERSION).append(")\n");
+        if (hasApk) {
+            msg.append("\n").append(apkName);
+            if (apkSize > 0) msg.append(" · ").append(fmtBytes(apkSize));
+            msg.append("\n\n앱 안에서 바로 받아 설치 화면까지 이어져요. 설치할 때 서명·알 수 없는 앱 설치 경고가 뜰 수 있어요 — 그때는 허용해 주세요.");
+        } else {
+            msg.append("\n이 릴리스에는 APK 파일이 없어 릴리스 페이지를 열어요.");
+        }
+        pretty().setTitle("업데이트").setMessage(msg.toString())
+            .setPositiveButton(hasApk ? "앱에서 다운로드" : "릴리스 페이지 열기",
+                (d, w) -> { snoozeUpdate(tag);
+                    if (hasApk) startUpdateDownload(latest, apkName, apkUrl, apkSize);
+                    else openUpdateUrl(htmlUrl); })
+            .setNegativeButton("나중에", (d, w) -> snoozeUpdate(tag))
+            .show();
+    }
+    // ---------- 앱 내 업데이트 다운로드·설치 ----------
+    // 진행 창(X·뒤로가기)은 숨기기만 하고 다운로드는 계속된다. 취소는 창 안 버튼으로만.
+    // 완료 시 창이 떠 있으면 바로 설치 화면으로, 숨긴 상태면 완료 창에서 설치를 고르게 한다.
+    private void startUpdateDownload(String latest, String apkName, String apkUrl, long apkSize) {
+        if (updateDownloading) { toast("업데이트를 이미 받고 있어요."); showUpdateDlDialog(latest, apkName); return; }
+        updateDownloading = true; updateDlCancel = false;
+        showUpdateDlDialog(latest, apkName);
+        bg.execute(() -> {
+            File part = null;
+            try {
+                File dir = new File(getFilesDir(), "updates");
+                if (!dir.exists() && !dir.mkdirs()) throw new Exception("저장 폴더를 만들지 못했어요.");
+                // 옛 업데이트 파일·부분 파일 정리(설치 대기 중인 파일은 남긴다).
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old)
+                    if (pendingInstallApk == null || !f.equals(pendingInstallApk)) f.delete();
+                String safe = apkName.replaceAll("[^A-Za-z0-9._-]", "_");
+                if (!safe.toLowerCase(java.util.Locale.US).endsWith(".apk")) safe = "toda-update.apk";
+                File dest = new File(dir, safe);
+                part = new File(dir, safe + ".part");
+                long total = downloadUpdateApk(apkUrl, part, apkSize, latest, apkName);
+                if (updateDlCancel) throw new UpdateCancelled();
+                if (total <= 0) throw new Exception("받은 파일이 비어 있어요.");
+                if (apkSize > 0 && total != apkSize)
+                    throw new Exception("파일 크기가 달라요 (" + fmtBytes(total) + " / " + fmtBytes(apkSize) + "). 다시 받아 주세요.");
+                if (dest.exists()) dest.delete();
+                if (!part.renameTo(dest)) throw new Exception("받은 파일을 정리하지 못했어요.");
+                part = null;
+                log("update download done v" + latest + " " + dest.getName() + " " + total + "B");
+                final File apk = dest;
+                runOnUiThread(() -> onUpdateDownloaded(latest, apk));
+            } catch (UpdateCancelled c) {
+                log("update download cancelled v" + latest);
+                runOnUiThread(() -> { dismissUpdateDlDialog(); toast("업데이트 다운로드를 취소했어요."); });
+            } catch (Exception e) {
+                if (updateDlCancel) { // 연결 중 취소는 IOException으로 올 수 있다
+                    log("update download cancelled v" + latest + " (" + e + ")");
+                    runOnUiThread(() -> { dismissUpdateDlDialog(); toast("업데이트 다운로드를 취소했어요."); });
+                    return;
+                }
+                log("update download fail v" + latest + " " + e);
+                String reason = ytShortError(e.getMessage(), "네트워크를 확인해 주세요.");
+                runOnUiThread(() -> { dismissUpdateDlDialog();
+                    pretty().setTitle("업데이트 다운로드 실패")
+                        .setMessage("받지 못했어요: " + reason + "\n앱은 그대로 쓸 수 있어요. 정보 → 업데이트 확인에서 다시 받을 수 있어요.")
+                        .setPositiveButton("다시 받기", (d, w) -> startUpdateDownload(latest, apkName, apkUrl, apkSize))
+                        .setNegativeButton("닫기", null).show(); });
+            } finally {
+                if (part != null) part.delete();
+                updateDlConn = null; updateDownloading = false;
+            }
+        });
+    }
+    private static class UpdateCancelled extends Exception {}
+    // 스트리밍으로 .part에 쓰고 진행률(%)·용량을 창에 갱신한다. UI 스레드는 막지 않는다.
+    private long downloadUpdateApk(String url, File part, long expected,
+                                   String latest, String apkName) throws Exception {
+        String cur = url;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
+            updateDlConn = c;
+            c.setConnectTimeout(15000); c.setReadTimeout(30000);
+            c.setInstanceFollowRedirects(false); // 리다이렉트는 직접 따라가며 취소 지점을 유지
+            c.setRequestProperty("User-Agent", "ToDaPlayer/" + VERSION);
+            c.setRequestProperty("Accept", "application/octet-stream");
+            c.setRequestProperty("Accept-Encoding", "identity"); // 투명 gzip 해제 시 크기 대조가 어긋나지 않게
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || loc.isEmpty()) throw new Exception("다운로드 주소가 바뀌었는데 새 주소를 받지 못했어요.");
+                cur = new URL(new URL(cur), loc).toString();
+                if (updateDlCancel) throw new UpdateCancelled();
+                continue;
+            }
+            if (code != 200) { c.disconnect(); throw new Exception("다운로드 HTTP " + code); }
+            long total = c.getContentLengthLong();
+            if (total <= 0) total = expected;
+            long done = 0; long lastUi = 0;
+            try (InputStream in = c.getInputStream();
+                 FileOutputStream out = new FileOutputStream(part)) {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (updateDlCancel) throw new UpdateCancelled();
+                    out.write(buf, 0, n); done += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastUi >= 200 || done == total) {
+                        lastUi = now;
+                        final long fDone = done, fTotal = total;
+                        runOnUiThread(() -> updateUpdateDlUi(latest, apkName, fDone, fTotal));
+                    }
+                }
+                out.flush();
+            } finally { c.disconnect(); }
+            final long fDone = done, fTotal = total > 0 ? total : done;
+            runOnUiThread(() -> updateUpdateDlUi(latest, apkName, fDone, fTotal));
+            return done;
+        }
+        throw new Exception("다운로드 주소 이동이 너무 많아요.");
+    }
+    private void showUpdateDlDialog(String latest, String apkName) {
+        runOnUiThread(() -> {
+            if (updateDlDlg != null && updateDlDlg.isShowing()) return;
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            TextView info = new TextView(this);
+            info.setText(apkName + "\n창을 닫아도 다운로드는 계속돼요. 완료되면 설치 화면으로 이어져요.");
+            info.setTextColor(mutedColor()); info.setTextSize(13); info.setLineSpacing(dp(3), 1f);
+            info.setPadding(0, 0, 0, dp(12)); box.addView(info);
+            updateDlText = new TextView(this);
+            updateDlText.setText("v" + latest + " 받는 중… 0%");
+            updateDlText.setTextColor(textColor()); updateDlText.setTextSize(15);
+            updateDlText.setTypeface(Typeface.DEFAULT_BOLD);
+            updateDlText.setPadding(0, 0, 0, dp(10)); box.addView(updateDlText);
+            updateDlBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            updateDlBar.setMax(100); updateDlBar.setProgress(0); box.addView(updateDlBar);
+            Button cancel = btn("다운로드 취소");
+            cancel.setTextSize(14); cancel.setTextColor(textColor());
+            cancel.setBackground(rounded(darkTheme() ? Color.argb(26,255,255,255) : Color.WHITE, 14,
+                darkTheme() ? Color.argb(40,255,255,255) : borderColor()));
+            cancel.setOnClickListener(v -> { updateDlCancel = true;
+                cancel.setEnabled(false); cancel.setText("취소 중…");
+                HttpURLConnection c = updateDlConn; if (c != null) c.disconnect(); });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, dp(46));
+            clp.topMargin = dp(16); box.addView(cancel, clp);
+            // X·뒤로가기는 숨기기(다운로드 계속). pretty의 닫기 버튼은 제목 옆 X가 맡는다.
+            updateDlDlg = pretty().setTitle("업데이트 다운로드").setView(box)
+                .setNegativeButton("닫기 (계속 받아요)", null).create();
+            if (!isFinishing() && !isDestroyed()) updateDlDlg.show();
+        });
+    }
+    private void updateUpdateDlUi(String latest, String apkName, long done, long total) {
+        if (updateDlText == null || updateDlBar == null) return;
+        if (total > 0) {
+            int pct = (int) Math.min(100, done * 100 / total);
+            updateDlBar.setIndeterminate(false); updateDlBar.setProgress(pct);
+            updateDlText.setText("v" + latest + " 받는 중… " + pct + "%  ("
+                + fmtBytes(done) + " / " + fmtBytes(total) + ")");
+        } else {
+            updateDlBar.setIndeterminate(true);
+            updateDlText.setText("v" + latest + " 받는 중… " + fmtBytes(done));
+        }
+    }
+    private void dismissUpdateDlDialog() {
+        if (updateDlDlg != null && updateDlDlg.isShowing()) updateDlDlg.dismiss();
+        updateDlDlg = null; updateDlText = null; updateDlBar = null;
+    }
+    private void onUpdateDownloaded(String latest, File apk) {
+        boolean wasShowing = updateDlDlg != null && updateDlDlg.isShowing();
+        dismissUpdateDlDialog();
+        if (wasShowing) {
+            toast("v" + latest + " 다운로드 완료 — 설치 화면으로 넘어가요.");
+            installUpdateApk(apk);
+        } else {
+            pretty().setTitle("업데이트 준비 완료")
+                .setMessage("새 버전 v" + latest + "을 받았어요 (" + fmtBytes(apk.length()) + ").\n설치할 때 서명·알 수 없는 앱 설치 경고가 뜰 수 있어요 — 그때는 허용해 주세요.")
+                .setPositiveButton("지금 설치", (d, w) -> installUpdateApk(apk))
+                .setNegativeButton("나중에", (d, w) -> { pendingInstallApk = apk;
+                    toast("정보 → 업데이트 확인에서 다시 받을 수 있어요."); })
+                .show();
+        }
+    }
+    // 설치 허용(알 수 없는 앱)이 꺼져 있으면 설정으로 안내하고, 돌아오면 onResume에서 이어간다.
+    private void installUpdateApk(File apk) {
+        if (apk == null || !apk.isFile()) { toast("받은 APK 파일을 찾지 못했어요. 다시 받아 주세요."); return; }
+        pendingInstallApk = apk; // 설치 화면에서 취소해도 정보 → 업데이트 확인에서 다시 설치 가능
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallApk = apk;
+            pretty().setTitle("설치 허용이 필요해요")
+                .setMessage("앱 안에서 받은 업데이트를 설치하려면 이 앱의 '알 수 없는 앱 설치' 허용이 필요해요.\n설정에서 ToDa Player를 허용한 뒤 돌아오면 설치 화면으로 바로 이어져요. 서명 경고가 떠도 허용해 주세요.")
+                .setPositiveButton("설정 열기", (d, w) -> {
+                    installAfterSettings = true;
+                    try { startActivity(new Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()))); }
+                    catch (Throwable e) { installAfterSettings = false;
+                        log("unknown sources settings fail " + e);
+                        toast("설정을 열지 못했어요. 설정 → 앱 → ToDa Player에서 허용해 주세요."); } })
+                .setNegativeButton("나중에", null).show();
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(UpdateApkProvider.uriFor(apk), UpdateApkProvider.APK_MIME);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            log("update install intent " + apk.getName());
+        } catch (Throwable e) {
+            log("update install fail " + e);
+            pendingInstallApk = apk;
+            pretty().setTitle("설치 화면을 열지 못했어요")
+                .setMessage("사유: " + ytShortError(e.getMessage(), "설치 프로그램이 응답하지 않아요.")
+                    + "\n받은 파일은 앱 안에 보관돼 있어요. 정보 → 업데이트 확인에서 다시 시도할 수 있어요.")
+                .setNegativeButton("닫기", null).show();
+        }
+    }
+    private void openUpdateUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable e) {
+            // 브라우저가 없으면 주소라도 복사해 직접 받을 수 있게 한다.
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("ToDa Player update", url));
+                toast("브라우저를 열지 못해 다운로드 주소를 복사했어요.");
+            } catch (Throwable ignored) {
+                toast("다운로드 페이지를 열지 못했어요.");
+            }
+            log("update open fail " + e);
+        }
+    }
     private void showAbout() {
         String msg = "ToDa Player\n제작자 기쁜날의왈츠\n이메일: ldw0403@gmail.com\n텔레그램: @ldw0403\n버전 v" + VERSION + " (Windows와 동일 버전)\n엔진: libmpv + FFmpeg 풀코덱 내장 (arm64)\n유튜브 엔진: yt-dlp " + ytDlpVersion + " (첫 유튜브 사용 때만 준비)\n설정·로그는 앱 내부 저장소에 쌓여요.";
-        String[] items = {"Muse 초대코드 9URTOM 복사", "로그 내보내기", "유튜브 엔진(yt-dlp) 업데이트", "오픈소스 고지", "이메일 보내기", "텔레그램 열기"};
+        String[] items = {"업데이트 확인 (GitHub)", "Muse 초대코드 9URTOM 복사", "로그 내보내기", "유튜브 엔진(yt-dlp) 업데이트", "오픈소스 고지", "이메일 보내기", "텔레그램 열기"};
         pretty().setTitle("정보").setMessage(msg).setItems(items, (d, w) -> {
-            if (w == 0) { ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Muse invite code", "9URTOM"));
+            if (w == 0) checkForUpdate(true);
+            else if (w == 1) { ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Muse invite code", "9URTOM"));
                 toast("Muse 초대코드 9URTOM을 복사했어요. 가입 후 48시간 안에 설정에서 등록하세요."); }
-            else if (w == 1) { Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain"); i.putExtra(Intent.EXTRA_TITLE, "toda-log.txt"); startActivityForResult(i, REQ_LOG); }
-            else if (w == 2) updateYtDlp();
-            else if (w == 3) showThirdPartyNotices();
-            else if (w == 4) startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:ldw0403@gmail.com")));
+            else if (w == 2) { Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain"); i.putExtra(Intent.EXTRA_TITLE, "toda-log.txt"); startActivityForResult(i, REQ_LOG); }
+            else if (w == 3) updateYtDlp();
+            else if (w == 4) showThirdPartyNotices();
+            else if (w == 5) startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:ldw0403@gmail.com")));
             else startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/ldw0403")));
         }).setNegativeButton("닫기", null).show();
     }
+
+    // ---------- 이북·웹툰·만화 뷰어 ----------
+    // PDF(PdfRenderer)·EPUB(챕터 텍스트)·CBZ/ZIP(이미지)·TXT·이미지·이미지 폴더.
+    // NAS(WebDAV·QuickConnect·SFTP)와 로컬(content/file) 모두 같은 경로로 연다.
+    private String bookKind(String name) {
+        if (name != null && BOOK_RE.matcher(name).find()) return "book";
+        if (name != null && IMAGE_RE.matcher(name).find()) return "image";
+        return "nas";
+    }
+    private void showBookMenu() {
+        String[] items = {"책·만화 파일 열기 (PDF·EPUB·CBZ·ZIP·TXT·이미지)",
+            "폴더 지정해 열기 (이미지 폴더·책 폴더)", "NAS에서 열기"};
+        pretty().setTitle("책·만화 뷰어").setItems(items, (d, w) -> {
+            if (w == 0) pick(REQ_BOOK, "*/*");
+            else if (w == 1) pickTree(REQ_FOLDER);
+            else showNasMenu();
+        }).setNegativeButton("닫기", null).show();
+    }
+    private void openBook(Item it, List<Item> siblings) {
+        if ("image".equals(it.kind)) {
+            List<Item> imgs = new ArrayList<>();
+            int at = 0;
+            if (siblings != null) for (Item x : siblings) if ("image".equals(x.kind)) {
+                if (x == it) at = imgs.size(); imgs.add(x); }
+            if (imgs.isEmpty()) imgs.add(it);
+            openImagePages(imgs, at, it.title);
+            return;
+        }
+        String lower = it.title.toLowerCase(java.util.Locale.US);
+        showProgress(it.title + " 여는 중…", -1);
+        bg.execute(() -> {
+            try {
+                if (lower.endsWith(".txt")) {
+                    String text = decodeSubtitleBytes(readItemBytes(it, 32 * 1024 * 1024));
+                    hideProgress();
+                    runOnUiThread(() -> showBookViewer(it.title,
+                        Collections.singletonList(it.title), 0,
+                        (page, cb) -> cb.accept(null, text)));
+                } else if (lower.endsWith(".pdf")) {
+                    File f = cacheItemFile(it, ".pdf");
+                    android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(
+                        android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY));
+                    int count = renderer.getPageCount();
+                    List<String> names = new ArrayList<>();
+                    for (int i = 0; i < count; i++) names.add((i + 1) + "쪽");
+                    hideProgress();
+                    runOnUiThread(() -> showBookViewer(it.title, names, savedBookPage(it),
+                        (page, cb) -> bg.execute(() -> {
+                            try {
+                                android.graphics.pdf.PdfRenderer.Page pg;
+                                synchronized (renderer) { pg = renderer.openPage(page); }
+                                int w = Math.min(1440, Math.max(720, pg.getWidth() * 2));
+                                int h = Math.max(1, w * pg.getHeight() / Math.max(1, pg.getWidth()));
+                                Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                                bmp.eraseColor(Color.WHITE);
+                                synchronized (renderer) {
+                                    pg.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                    pg.close();
+                                }
+                                cb.accept(bmp, null);
+                            } catch (Exception e) { cb.accept(null, "쪽을 그리지 못했어요: " + e.getMessage()); }
+                        })));
+                } else if (lower.endsWith(".epub")) {
+                    File f = cacheItemFile(it, ".epub");
+                    List<String[]> chapters = epubChapters(f); // {제목, 본문}
+                    if (chapters.isEmpty()) throw new Exception("EPUB 챕터를 찾지 못했어요.");
+                    List<String> names = new ArrayList<>();
+                    for (String[] c : chapters) names.add(c[0]);
+                    hideProgress();
+                    runOnUiThread(() -> showBookViewer(it.title, names, savedBookPage(it),
+                        (page, cb) -> cb.accept(null, chapters.get(page)[1])));
+                } else if (lower.endsWith(".cbz") || lower.endsWith(".zip")) {
+                    File f = cacheItemFile(it, ".zip");
+                    java.util.zip.ZipFile zip = new java.util.zip.ZipFile(f);
+                    List<java.util.zip.ZipEntry> entries = new ArrayList<>();
+                    java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zip.entries();
+                    while (en.hasMoreElements()) {
+                        java.util.zip.ZipEntry e = en.nextElement();
+                        if (!e.isDirectory() && IMAGE_RE.matcher(e.getName()).find()
+                                && !e.getName().contains("__MACOSX")) entries.add(e);
+                    }
+                    Collections.sort(entries, (a, b) -> naturalCompare(a.getName(), b.getName()));
+                    if (entries.isEmpty()) { zip.close(); throw new Exception("압축 안에 이미지가 없어요."); }
+                    List<String> names = new ArrayList<>();
+                    for (java.util.zip.ZipEntry e : entries) names.add(e.getName());
+                    hideProgress();
+                    runOnUiThread(() -> showBookViewer(it.title, names, savedBookPage(it),
+                        (page, cb) -> bg.execute(() -> {
+                            try (InputStream in = zip.getInputStream(entries.get(page))) {
+                                cb.accept(decodeBitmapSampled(readAll(in)), null);
+                            } catch (Exception e) { cb.accept(null, "이미지를 읽지 못했어요: " + e.getMessage()); }
+                        })));
+                } else {
+                    hideProgress();
+                    toast("지원하지 않는 책 형식이에요: " + it.title);
+                }
+                log("book open " + it.title);
+            } catch (Exception e) {
+                hideProgress(); log("book open fail " + it.title + " " + e);
+                toast("책을 열지 못했어요: " + e.getMessage());
+            }
+        });
+    }
+    private void openImagePages(List<Item> imgs, int at, String title) {
+        List<String> names = new ArrayList<>();
+        for (Item x : imgs) names.add(x.title);
+        showBookViewer(title, names, at, (page, cb) -> bg.execute(() -> {
+            try { cb.accept(decodeBitmapSampled(readItemBytes(imgs.get(page), 64 * 1024 * 1024)), null); }
+            catch (Exception e) { cb.accept(null, "이미지를 읽지 못했어요: " + e.getMessage()); }
+        }));
+    }
+    private int savedBookPage(Item it) {
+        return prefs.getInt("bookPage:" + Integer.toHexString(it.title.hashCode()), 0);
+    }
+    private interface BookPageLoader { void load(int page, java.util.function.BiConsumer<Bitmap, String> cb); }
+    private void showBookViewer(String title, List<String> names, int startPage, BookPageLoader loader) {
+        int count = names.size();
+        int[] page = new int[]{Math.max(0, Math.min(count - 1, startPage))};
+        boolean[] scrollMode = new boolean[]{prefs.getBoolean("bookScrollMode", false)};
+        boolean[] rtl = new boolean[]{prefs.getBoolean("bookRtl", false)};
+        int[] fontSp = new int[]{prefs.getInt("bookFontSp", 17)};
+        Dialog dlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout rootL = new LinearLayout(this); rootL.setOrientation(LinearLayout.VERTICAL);
+        rootL.setBackgroundColor(Color.BLACK);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(12), dp(8), dp(12), dp(8));
+        TextView titleTv = new TextView(this); titleTv.setText(title); titleTv.setTextColor(Color.WHITE);
+        titleTv.setTextSize(15); titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setSingleLine(true); titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        top.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1));
+        Button modeBtn = btn(scrollMode[0] ? "페이지" : "세로 스크롤");
+        Button rtlBtn = btn(rtl[0] ? "오른쪽부터" : "왼쪽부터");
+        Button closeBtn = btn("닫기");
+        for (Button b : new Button[]{modeBtn, rtlBtn, closeBtn}) {
+            b.setTextColor(Color.WHITE); b.setTextSize(13); top.addView(b);
+        }
+        rootL.addView(top);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
+        content.setClickable(true);
+        scroll.addView(content);
+        rootL.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout bottom = new LinearLayout(this); bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(dp(12), dp(8), dp(12), dp(10));
+        Button prevBtn = btn("이전"); Button nextBtn = btn("다음");
+        Button fontMinus = btn("글자-"); Button fontPlus = btn("글자+");
+        TextView pageTv = new TextView(this); pageTv.setTextColor(Color.WHITE);
+        pageTv.setGravity(Gravity.CENTER); pageTv.setTextSize(14);
+        for (Button b : new Button[]{prevBtn, fontMinus, fontPlus, nextBtn}) {
+            b.setTextColor(Color.WHITE); b.setTextSize(14);
+        }
+        bottom.addView(prevBtn); bottom.addView(fontMinus);
+        bottom.addView(pageTv, new LinearLayout.LayoutParams(0, -2, 1));
+        bottom.addView(fontPlus); bottom.addView(nextBtn);
+        rootL.addView(bottom);
+        Runnable[] render = new Runnable[1];
+        java.util.function.IntConsumer go = delta -> {
+            int np = page[0] + delta;
+            if (np < 0 || np >= count) { toast(delta < 0 ? "첫 쪽이에요." : "마지막 쪽이에요."); return; }
+            page[0] = np;
+            prefs.edit().putInt("bookPage:" + Integer.toHexString(title.hashCode()), np).apply();
+            render[0].run();
+        };
+        render[0] = () -> {
+            content.removeAllViews(); scroll.scrollTo(0, 0);
+            // 페이지 모드는 만화를 화면 중앙에 배치, 세로 스크롤은 위부터 이어 붙인다.
+            content.setGravity(scrollMode[0] ? Gravity.NO_GRAVITY : Gravity.CENTER_VERTICAL);
+            pageTv.setText((page[0] + 1) + " / " + count
+                + (names.get(page[0]).isEmpty() ? "" : "\n" + names.get(page[0])));
+            if (scrollMode[0]) {
+                // 웹툰 세로 스크롤: 현재 쪽부터 이어서 최대 20쪽을 붙인다.
+                int upto = Math.min(count, page[0] + 20);
+                for (int i = page[0]; i < upto; i++) {
+                    final int idx = i;
+                    ImageView iv = new ImageView(this);
+                    iv.setAdjustViewBounds(true); iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    content.addView(iv, new LinearLayout.LayoutParams(-1, -2));
+                    loader.load(idx, (bmp, text) -> runOnUiThread(() -> {
+                        if (bmp != null) iv.setImageBitmap(bmp);
+                        else if (text != null) {
+                            TextView tv = new TextView(this); tv.setText(text);
+                            tv.setTextColor(Color.WHITE); tv.setTextSize(fontSp[0]);
+                            tv.setPadding(dp(18), dp(14), dp(18), dp(14)); tv.setLineSpacing(0, 1.45f);
+                            int at2 = content.indexOfChild(iv);
+                            content.removeView(iv);
+                            content.addView(tv, at2, new LinearLayout.LayoutParams(-1, -2));
+                        }
+                    }));
+                }
+            } else {
+                ImageView iv = new ImageView(this);
+                iv.setAdjustViewBounds(true); iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                content.addView(iv, new LinearLayout.LayoutParams(-1, -2));
+                loader.load(page[0], (bmp, text) -> runOnUiThread(() -> {
+                    if (bmp != null) iv.setImageBitmap(bmp);
+                    else if (text != null) {
+                        content.removeAllViews();
+                        TextView tv = new TextView(this); tv.setText(text);
+                        tv.setTextColor(Color.WHITE); tv.setTextSize(fontSp[0]);
+                        tv.setPadding(dp(18), dp(14), dp(18), dp(14)); tv.setLineSpacing(0, 1.45f);
+                        content.addView(tv, new LinearLayout.LayoutParams(-1, -2));
+                    }
+                }));
+            }
+        };
+        prevBtn.setOnClickListener(v -> go.accept(rtl[0] ? 1 : -1));
+        nextBtn.setOnClickListener(v -> go.accept(rtl[0] ? -1 : 1));
+        pageTv.setOnClickListener(v -> {
+            LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(16), dp(8), dp(16), 0);
+            EditText input = field(box, "쪽 번호 (1~" + count + ")", String.valueOf(page[0] + 1), false);
+            input.setInputType(InputType.TYPE_CLASS_NUMBER);
+            pretty().setTitle("쪽 이동").setView(box)
+                .setPositiveButton("이동", (d, w) -> {
+                    try { int n = Integer.parseInt(input.getText().toString().trim());
+                        if (n >= 1 && n <= count) { page[0] = n - 1; render[0].run(); }
+                        else toast("쪽 번호를 확인하세요.");
+                    } catch (Exception e) { toast("쪽 번호를 확인하세요."); }
+                }).setNegativeButton("닫기", null).show();
+        });
+        modeBtn.setOnClickListener(v -> { scrollMode[0] = !scrollMode[0];
+            prefs.edit().putBoolean("bookScrollMode", scrollMode[0]).apply();
+            modeBtn.setText(scrollMode[0] ? "페이지" : "세로 스크롤"); render[0].run(); });
+        rtlBtn.setOnClickListener(v -> { rtl[0] = !rtl[0];
+            prefs.edit().putBoolean("bookRtl", rtl[0]).apply();
+            rtlBtn.setText(rtl[0] ? "오른쪽부터" : "왼쪽부터"); });
+        fontMinus.setOnClickListener(v -> { fontSp[0] = Math.max(12, fontSp[0] - 1);
+            prefs.edit().putInt("bookFontSp", fontSp[0]).apply(); render[0].run(); });
+        fontPlus.setOnClickListener(v -> { fontSp[0] = Math.min(28, fontSp[0] + 1);
+            prefs.edit().putInt("bookFontSp", fontSp[0]).apply(); render[0].run(); });
+        closeBtn.setOnClickListener(v -> dlg.dismiss());
+        // 화면 좌우 탭·스와이프로 쪽 넘김 (스크롤 모드 제외).
+        // content가 clickable이라야 DOWN 이후 UP까지 받는다. 세로 드래그는 ScrollView가 가로채 스크롤한다.
+        float[] downAt = new float[2];
+        content.setOnTouchListener((v, ev) -> {
+            if (scrollMode[0]) return false;
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                downAt[0] = ev.getX(); downAt[1] = ev.getY(); return true;
+            }
+            if (ev.getAction() == MotionEvent.ACTION_UP) {
+                float dx = ev.getX() - downAt[0], dy = ev.getY() - downAt[1];
+                if (Math.abs(dx) > dp(56) && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                    // 왼쪽으로 밀면 다음(오른쪽부터는 이전), 오른쪽으로 밀면 이전(오른쪽부터는 다음)
+                    go.accept(dx < 0 ? (rtl[0] ? -1 : 1) : (rtl[0] ? 1 : -1));
+                    return true;
+                }
+                if (Math.abs(dx) < dp(24) && Math.abs(dy) < dp(24)) {
+                    float x = ev.getX(); int w = v.getWidth();
+                    if (x < w * 0.3f) { go.accept(rtl[0] ? 1 : -1); return true; }
+                    if (x > w * 0.7f) { go.accept(rtl[0] ? -1 : 1); return true; }
+                }
+                return true;
+            }
+            return true;
+        });
+        log("book page swipe tap center");
+        dlg.setContentView(rootL);
+        dlg.show();
+        render[0].run();
+        log("book viewer " + title + " pages=" + count);
+    }
+    private Bitmap decodeBitmapSampled(byte[] bytes) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        int sample = 1;
+        while (bounds.outWidth / sample > 1600) sample *= 2;
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o);
+        if (bmp == null) throw new IllegalArgumentException("이미지 형식을 읽지 못했어요.");
+        return bmp;
+    }
+    private byte[] readItemBytes(Item it, int maxBytes) throws Exception {
+        if (it.path.startsWith("sftp://")) return sftpReadBytes(it.path, maxBytes);
+        if (it.path.startsWith("http://") || it.path.startsWith("https://")) {
+            String[] holder = new String[]{it.path};
+            HttpURLConnection conn = relayOpenFollow(holder, null, null);
+            int code = conn.getResponseCode();
+            if (code != 200 && code != 206) { conn.disconnect(); throw new Exception("HTTP " + code); }
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream o = new ByteArrayOutputStream();
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) {
+                    o.write(buf, 0, n);
+                    if (o.size() > maxBytes) throw new Exception("파일이 너무 커요.");
+                }
+                return o.toByteArray();
+            } finally { conn.disconnect(); }
+        }
+        if (it.path.startsWith("content://")) {
+            try (InputStream in = getContentResolver().openInputStream(Uri.parse(it.path))) {
+                if (in == null) throw new Exception("파일을 열지 못했어요.");
+                ByteArrayOutputStream o = new ByteArrayOutputStream();
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) {
+                    o.write(buf, 0, n);
+                    if (o.size() > maxBytes) throw new Exception("파일이 너무 커요.");
+                }
+                return o.toByteArray();
+            }
+        }
+        File f = new File(it.path);
+        if (f.length() > maxBytes) throw new Exception("파일이 너무 커요.");
+        return java.nio.file.Files.readAllBytes(f.toPath());
+    }
+    private File cacheItemFile(Item it, String ext) throws Exception {
+        File dir = new File(getCacheDir(), "books"); dir.mkdirs();
+        File f = new File(dir, Integer.toHexString(it.path.hashCode()) + ext);
+        if (f.exists() && f.length() > 0 && (it.size <= 0 || f.length() == it.size)) return f;
+        File tmp = new File(dir, f.getName() + ".part");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            if (it.path.startsWith("sftp://")) sftpDownload(it.path, out, null, null);
+            else if (it.path.startsWith("http://") || it.path.startsWith("https://"))
+                downloadHttp(it.path, out, false, true, null, null);
+            else if (it.path.startsWith("content://")) {
+                try (InputStream in = getContentResolver().openInputStream(Uri.parse(it.path))) {
+                    if (in == null) throw new Exception("파일을 열지 못했어요.");
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+            } else {
+                java.nio.file.Files.copy(new File(it.path).toPath(), out);
+            }
+        }
+        if (f.exists()) f.delete();
+        if (!tmp.renameTo(f)) throw new Exception("캐시 파일을 만들지 못했어요.");
+        log("book cached " + it.title + " bytes=" + f.length());
+        return f;
+    }
+    private List<String[]> epubChapters(File f) throws Exception {
+        List<String[]> out = new ArrayList<>();
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(f)) {
+            String opfPath = null;
+            java.util.zip.ZipEntry container = zip.getEntry("META-INF/container.xml");
+            if (container != null) {
+                String xml = new String(readAll(zip.getInputStream(container)), StandardCharsets.UTF_8);
+                Matcher m = Pattern.compile("full-path=\"([^\"]+)\"").matcher(xml);
+                if (m.find()) opfPath = m.group(1);
+            }
+            List<String> spine = new ArrayList<>();
+            Map<String, String> manifest = new HashMap<>();
+            String opfDir = "";
+            if (opfPath != null) {
+                int slash = opfPath.lastIndexOf('/');
+                if (slash >= 0) opfDir = opfPath.substring(0, slash + 1);
+                java.util.zip.ZipEntry opf = zip.getEntry(opfPath);
+                if (opf != null) {
+                    String xml = new String(readAll(zip.getInputStream(opf)), StandardCharsets.UTF_8);
+                    Matcher im = Pattern.compile("<item[^>]+id=\"([^\"]+)\"[^>]+href=\"([^\"]+)\"").matcher(xml);
+                    while (im.find()) manifest.put(im.group(1), im.group(2));
+                    Matcher im2 = Pattern.compile("<item[^>]+href=\"([^\"]+)\"[^>]+id=\"([^\"]+)\"").matcher(xml);
+                    while (im2.find()) manifest.put(im2.group(2), im2.group(1));
+                    Matcher sm = Pattern.compile("<itemref[^>]+idref=\"([^\"]+)\"").matcher(xml);
+                    while (sm.find()) {
+                        String href = manifest.get(sm.group(1));
+                        if (href != null) spine.add(href);
+                    }
+                }
+            }
+            if (spine.isEmpty()) {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zip.entries();
+                while (en.hasMoreElements()) {
+                    String n = en.nextElement().getName();
+                    if (n.toLowerCase().endsWith(".xhtml") || n.toLowerCase().endsWith(".html")
+                            || n.toLowerCase().endsWith(".htm")) spine.add(n);
+                }
+                Collections.sort(spine, this::naturalCompare);
+                opfDir = "";
+            }
+            for (String href : spine) {
+                String clean = href.split("#")[0];
+                try { clean = java.net.URLDecoder.decode(clean, "UTF-8"); } catch (Exception ignored) {}
+                java.util.zip.ZipEntry e = zip.getEntry(opfDir + clean);
+                if (e == null) e = zip.getEntry(clean);
+                if (e == null) continue;
+                String html = new String(readAll(zip.getInputStream(e)), StandardCharsets.UTF_8);
+                String text = htmlToText(html);
+                if (!text.trim().isEmpty())
+                    out.add(new String[]{clean.substring(clean.lastIndexOf('/') + 1), text});
+            }
+        }
+        return out;
+    }
+    private String htmlToText(String html) {
+        String t = html.replaceAll("(?is)<script.*?</script>", " ")
+            .replaceAll("(?is)<style.*?</style>", " ")
+            .replaceAll("(?i)<br\\s*/?>", "\n")
+            .replaceAll("(?i)</(p|div|h[1-6]|li|tr|section|article)>", "\n\n")
+            .replaceAll("<[^>]+>", " ");
+        t = t.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+            .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+            .replace("&apos;", "'");
+        t = t.replaceAll("[ \\t\\x0B\\f]+", " ").replaceAll("\n{3,}", "\n\n");
+        return t.trim();
+    }
+
     // ---------- NAS ----------
-    private JSONArray nasServers() { try { return new JSONArray(prefs.getString("nasServers", "[]")); } catch (Exception e) { return new JSONArray(); } }
+    /* v1.8.3 NAS 비밀번호 안전 저장: AndroidKeyStore AES-GCM으로 pass만 암호화(passEnc).
+       nasServers() 단일 관문에서 읽을 때 복호화하고, 평문 발견 시 암호화→왕복 검증 후
+       commit()으로 평문을 제거한다. 쓰기는 saveNasServers()로 모아 암호화한다. */
+    private SecretKey nasVaultKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore"); ks.load(null);
+        if (ks.containsAlias("toda-nas-vault")) return ((KeyStore.SecretKeyEntry) ks.getEntry("toda-nas-vault", null)).getSecretKey();
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder("toda-nas-vault", KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).build());
+        return kg.generateKey();
+    }
+    private String nasEncrypt(String plain) {
+        try {
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, nasVaultKey());
+            byte[] iv = c.getIV(); byte[] ct = c.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+            byte[] all = new byte[iv.length + ct.length];
+            System.arraycopy(iv, 0, all, 0, iv.length); System.arraycopy(ct, 0, all, iv.length, ct.length);
+            return Base64.encodeToString(all, Base64.NO_WRAP);
+        } catch (Exception e) { log("nas vault encrypt fail " + e); return null; }
+    }
+    private String nasDecrypt(String enc) {
+        try {
+            byte[] all = Base64.decode(enc, Base64.NO_WRAP);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, nasVaultKey(), new GCMParameterSpec(128, all, 0, 12));
+            return new String(c.doFinal(all, 12, all.length - 12), StandardCharsets.UTF_8);
+        } catch (Exception e) { log("nas vault decrypt fail " + e); return null; }
+    }
+    private String stripUrlUserinfo(String u) {
+        return u == null ? "" : u.replaceFirst("(?i)^([a-z][a-z0-9+.-]*://)[^/@\\s]+@", "$1");
+    }
+    private JSONArray nasServers() {
+        JSONArray raw;
+        try { raw = new JSONArray(prefs.getString("nasServers", "[]")); } catch (Exception e) { return new JSONArray(); }
+        JSONArray out = new JSONArray(); boolean migrated = false;
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject o = raw.optJSONObject(i); if (o == null) continue;
+            try {
+                String plain = o.optString("pass", "");
+                if (!plain.isEmpty()) {
+                    String enc = nasEncrypt(plain);
+                    if (enc != null && plain.equals(nasDecrypt(enc))) { o.put("passEnc", enc); o.remove("pass"); migrated = true; }
+                }
+                if (o.has("passEnc") && !o.has("pass")) {
+                    String dec = nasDecrypt(o.optString("passEnc"));
+                    if (dec == null) { o.put("pass", ""); o.put("passDecryptFailed", true); }
+                    else o.put("pass", dec);
+                }
+            } catch (Exception ignored) {}
+            out.put(o);
+        }
+        if (migrated) { // 검증 끝난 것만 평문 제거해 저장
+            JSONArray stored = new JSONArray();
+            for (int i = 0; i < out.length(); i++) {
+                JSONObject o = out.optJSONObject(i);
+                try { JSONObject c = new JSONObject(o.toString()); c.remove("pass"); c.remove("passDecryptFailed"); stored.put(c); }
+                catch (Exception ignored) { stored.put(o); }
+            }
+            prefs.edit().putString("nasServers", stored.toString()).commit();
+        }
+        return out;
+    }
+    private void saveNasServers(JSONArray servers) {
+        JSONArray stored = new JSONArray();
+        for (int i = 0; i < servers.length(); i++) {
+            JSONObject o = servers.optJSONObject(i); if (o == null) continue;
+            try {
+                JSONObject c = new JSONObject(o.toString());
+                String plain = c.optString("pass", "");
+                c.remove("pass"); c.remove("passDecryptFailed");
+                if (!plain.isEmpty()) {
+                    String enc = nasEncrypt(plain);
+                    if (enc != null && plain.equals(nasDecrypt(enc))) c.put("passEnc", enc);
+                    else toast("비밀번호를 안전 저장하지 못했어요. 서버를 다시 추가해 주세요.");
+                }
+                stored.put(c);
+            } catch (Exception ignored) { stored.put(o); }
+        }
+        prefs.edit().putString("nasServers", stored.toString()).commit();
+    }
     private void showNasMenu() {
         JSONArray servers = nasServers();
         List<String> labels = new ArrayList<>();
@@ -2714,7 +4952,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (o != null) labels.add(nasLabel(o)); }
         labels.add("NAS 서버 연결·추가");
         if (servers.length() > 0) labels.add("서버 수정·삭제");
-        labels.add("주소 직접 열기 (SMB·FTP·HTTP)");
+        labels.add("주소 직접 열기 (SMB·FTP·SFTP·HTTP)");
         pretty().setTitle("NAS 열기").setItems(labels.toArray(new String[0]), (d, w) -> {
             if (w < servers.length()) { JSONObject o = servers.optJSONObject(w); if (o != null) nasConnect(o); }
             else if (w == servers.length()) showNasAdd(null, -1);
@@ -2742,7 +4980,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         .setPositiveButton("삭제", (d3, w3) -> {
                             JSONArray out = new JSONArray();
                             for (int i = 0; i < servers.length(); i++) if (i != w) out.put(servers.optJSONObject(i));
-                            prefs.edit().putString("nasServers", out.toString()).apply();
+                            saveNasServers(out);
                             toast("서버를 지웠어요."); showNasMenu();
                         }).setNegativeButton("닫기", null).show();
                 }).setNegativeButton("닫기", null).show();
@@ -2758,25 +4996,43 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(9); box.addView(e, lp); return e;
     }
+    private EditText fieldMulti(LinearLayout box, String hint, String val) {
+        EditText e = field(box, hint, val, false);
+        e.setSingleLine(false); e.setMinLines(2); e.setMaxLines(4);
+        e.setGravity(Gravity.TOP | Gravity.START);
+        return e;
+    }
     private void showNasAdd(JSONObject existing, int editIndex) {
-        String[] protos = {"quickconnect", "https", "http", "smb", "ftp", "ftps"};
-        String[] labels = {"QuickConnect 링크", "WebDAV (HTTPS)", "WebDAV (HTTP)", "SMB", "FTP", "FTPS"};
-        pretty().setTitle(existing == null ? "NAS 방식" : "NAS 수정").setItems(labels, (d, w) -> {
+        String[] protos = {"quickconnect", "https", "http", "sftp", "smb", "ftp", "ftps"};
+        String[] labels = {"QuickConnect (시놀로지 전용)", "WebDAV (HTTPS)", "WebDAV (HTTP)", "SFTP", "SMB", "FTP", "FTPS"};
+        pretty().setTitle(existing == null ? "NAS 방식" : "NAS 수정")
+            .setMessage("QuickConnect는 시놀로지 전용이에요. 그 외 나스는 WebDAV·FTP·FTPS·SFTP·SMB를 쓰세요.")
+            .setItems(labels, (d, w) -> {
+            boolean qc = "quickconnect".equals(protos[w]);
             LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
-            EditText host = field(box, "서버 주소 (QuickConnect는 공유 링크 전체)",
+            EditText host = field(box, qc ? "기본 주소·아이디·공유 링크 (예: https://아이디.quickconnect.to/)"
+                    : "서버 주소",
                 existing != null && protos[w].equals(existing.optString("proto")) ? existing.optString("host") : "", false);
             EditText port = field(box, "포트 (비우면 자동)", existing != null ? existing.optString("port") : "", false);
-            EditText user = field(box, "아이디", existing != null ? existing.optString("user") : "", false);
-            EditText pass = field(box, "비밀번호", existing != null ? existing.optString("pass") : "", true);
-            EditText path = field(box, "폴더/파일 경로 (예: /video)", existing != null ? existing.optString("path") : "", false);
-            pretty().setTitle(labels[w]).setView(box)
+            EditText user = field(box, qc ? "DSM 아이디 (기본 주소·아이디로 연결할 때)" : "아이디",
+                existing != null ? existing.optString("user") : "", false);
+            EditText pass = field(box, qc ? "DSM 비밀번호 (공유 링크는 공유 비밀번호)" : "비밀번호",
+                existing != null ? existing.optString("pass") : "", true);
+            EditText path = field(box, qc ? "폴더 경로 (예: /video, 비우면 공유 폴더 목록)"
+                    : "폴더/파일 경로 (예: /video)", existing != null ? existing.optString("path") : "", false);
+            pretty().setTitle(labels[w])
+                .setMessage(qc ? "시놀로지 전용이에요. 기본 주소(https://아이디.quickconnect.to/), 아이디만, "
+                        + "또는 File Station 공유 링크(/sharing/…)를 넣을 수 있어요. "
+                        + "기본 주소·아이디는 DSM 아이디·비밀번호도 함께 입력하세요."
+                        : "QuickConnect가 아닌 나스는 이 방식으로 연결해요.")
+                .setView(box)
                 .setPositiveButton(existing == null ? "연결" : "저장·연결", (d2, w2) -> { try {
                     JSONObject o = new JSONObject().put("proto", protos[w]).put("host", host.getText().toString().trim())
                         .put("port", port.getText().toString().trim()).put("user", user.getText().toString().trim())
                         .put("pass", pass.getText().toString()).put("path", path.getText().toString().trim());
                     JSONArray a = nasServers();
                     if (editIndex >= 0 && editIndex < a.length()) a.put(editIndex, o); else a.put(o);
-                    prefs.edit().putString("nasServers", a.toString()).apply(); nasConnect(o);
+                    saveNasServers(a); nasConnect(o);
                 } catch (Exception e) { toast(e.getMessage()); } })
                 .setNegativeButton("닫기", null).show();
         }).setNegativeButton("닫기", null).show();
@@ -2784,15 +5040,17 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void showNasDirect() {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(16), dp(8), dp(16), 0);
         EditText input = field(box, "smb://192.168.0.10/video/movie.mkv", prefs.getString("nasUrl", ""), false);
-        pretty().setTitle("NAS 파일 열기").setMessage("SMB·FTP·HTTP 주소를 바로 재생해요. 폴더 탐색은 WebDAV·QuickConnect에서 돼요.").setView(box)
-            .setPositiveButton("열기", (d, w) -> { String url = input.getText().toString().trim(); prefs.edit().putString("nasUrl", url).apply();
+        pretty().setTitle("NAS 파일 열기").setMessage("SMB·FTP·SFTP·HTTP 주소를 바로 재생해요. 폴더 탐색은 WebDAV·QuickConnect(시놀로지 전용)·SFTP에서 돼요. 그 외 나스는 WebDAV·FTP·FTPS·SFTP·SMB를 쓰세요. SFTP는 저장된 서버 계정을 써요.").setView(box)
+            .setPositiveButton("열기", (d, w) -> { String url = input.getText().toString().trim(); prefs.edit().putString("nasUrl", stripUrlUserinfo(url)).apply();
                 playlist = new ArrayList<>(Collections.singletonList(new Item(url, url, "nas"))); playIndex = 0; playItem(playlist.get(0)); })
             .setNegativeButton("닫기", null).show();
     }
     private void nasConnect(JSONObject cfg) {
+        if (cfg.optBoolean("passDecryptFailed")) { toast("저장된 비밀번호를 복호화하지 못했어요. 서버를 삭제하고 비밀번호를 다시 입력해 주세요."); return; }
         String proto = cfg.optString("proto");
         if ("quickconnect".equals(proto)) { qcConnect(cfg); return; }
         if ("https".equals(proto) || "http".equals(proto)) { webdavBrowse(cfg, cfg.optString("path", "/")); return; }
+        if ("sftp".equals(proto)) { String sp = cfg.optString("path"); sftpBrowse(cfg, sp.isEmpty() ? "." : sp); return; }
         // SMB/FTP/FTPS: 직접 주소 재생
         String host = cfg.optString("host").replaceAll("^\\w+://", "");
         String user = cfg.optString("user"), pass = cfg.optString("pass"), path = cfg.optString("path");
@@ -2903,7 +5161,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         });
     }
     private List<Item> parseWebdav(String xml, String base, String curPath) {
-        List<Item> items = new ArrayList<>();
+        List<Item> items = new ArrayList<>(); List<Item> subs = new ArrayList<>();
         Matcher m = Pattern.compile("(?is)<(?:[\\w.-]+:)?response[^>]*>(.*?)</(?:[\\w.-]+:)?response>").matcher(xml);
         String self = curPath.endsWith("/") && curPath.length() > 1 ? curPath.substring(0, curPath.length() - 1) : curPath;
         while (m.find()) { String block = m.group(1);
@@ -2916,48 +5174,249 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             boolean isDir = Pattern.compile("(?is)<(?:[\\w.-]+:)?collection\\s*/?>").matcher(block).find();
             String[] parts = norm.split("/"); String name = parts.length > 0 ? parts[parts.length - 1] : norm;
             if (name.isEmpty()) continue;
-            if (isDir) { Item it = new Item(name, norm, "nasdir"); it.isDir = true; items.add(it); }
-            else if (MEDIA_RE.matcher(name).find()) items.add(new Item(name, base + encPath(norm), "nas"));
+            Item it = null;
+            if (isDir) { it = new Item(name, norm, "nasdir"); it.isDir = true; items.add(it); }
+            else if (MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find()) { it = new Item(name, base + encPath(norm), bookKind(name)); items.add(it); }
+            else if (SUB_RE.matcher(name).find()) { it = new Item(name, base + encPath(norm), "subtitle"); subs.add(it); }
+            if (it != null) {
+                Matcher lm = Pattern.compile("(?is)<(?:[\\w.-]+:)?getcontentlength[^>]*>(\\d+)</").matcher(block);
+                if (lm.find()) try { it.size = Long.parseLong(lm.group(1)); } catch (Exception ignored) {}
+                Matcher dm = Pattern.compile("(?is)<(?:[\\w.-]+:)?getlastmodified[^>]*>([^<]+)</").matcher(block);
+                if (dm.find()) try { it.dateMs = new java.text.SimpleDateFormat(
+                        "EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+                        .parse(dm.group(1).trim()).getTime(); } catch (Exception ignored) {}
+            }
         }
-        Collections.sort(items, (a, b) -> a.isDir != b.isDir ? (a.isDir ? -1 : 1) : a.title.compareToIgnoreCase(b.title));
+        attachNasSubtitles(items, subs);
+        items.addAll(subs); // 자막 파일도 목록에 보이게 한다
+        sortNasItems(items);
         return items;
     }
     private void showNasBrowse(JSONObject cfg, String base, String path, List<Item> items, String kind) {
-        List<String> labels = new ArrayList<>();
-        labels.add("🔍 이 폴더에서 검색");
-        if (!"/".equals(path)) labels.add("← 이전 폴더");
-        for (Item it : items) labels.add((it.isDir ? "폴더 · " : "") + it.title);
-        if (items.isEmpty()) labels.add("(비어 있어요)");
-        pretty().setTitle("NAS 탐색").setMessage(path)
-            .setItems(labels.toArray(new String[0]), (d, w) -> {
-                if (w == 0) { LinearLayout box2 = new LinearLayout(this); box2.setOrientation(LinearLayout.VERTICAL);
-                    box2.setPadding(dp(16), dp(8), dp(16), 0);
-                    EditText q = field(box2, "파일 이름 검색", "", false);
-                    pretty().setTitle("NAS 검색").setView(box2)
-                        .setPositiveButton("검색", (d2, w2) -> {
-                            String needle = q.getText().toString().trim().toLowerCase();
-                            List<Item> found = new ArrayList<>();
-                            for (Item x : items) if (x.title.toLowerCase().contains(needle)) found.add(x);
-                            if (found.isEmpty()) toast("검색 결과가 없어요.");
-                            else showNasBrowse(cfg, base, path, found, kind);
-                        }).setNegativeButton("닫기", null).show();
-                    return; }
-                int off = "/".equals(path) ? 1 : 2;
-                if (off == 2 && w == 1) { String parent = path.replaceAll("/[^/]+$", ""); if (parent.isEmpty()) parent = "/";
-                    if ("webdav".equals(kind)) webdavBrowse(cfg, parent); else qcBrowse(cfg, parent); return; }
-                int idx = w - off; if (idx < 0 || idx >= items.size()) return;
-                Item it = items.get(idx);
-                if (it.isDir) { if ("webdav".equals(kind)) webdavBrowse(cfg, it.path); else qcBrowse(cfg, it.path); }
-                else showNasFileMenu(cfg, items, idx, kind);
-            }).setNegativeButton("닫기", null).show();
+        sortItems(items); // 서버 순서와 무관하게 폴더 먼저·선택한 정렬로 고정
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        Dialog[] ref = new Dialog[1];
+        box.addView(sortBar(() -> { if (ref[0] != null) ref[0].dismiss();
+            showNasBrowse(cfg, base, path, items, kind); }));
+        box.addView(folderRow("🔍", "이 폴더에서 검색", path, v -> {
+            if (ref[0] != null) ref[0].dismiss();
+            LinearLayout box2 = new LinearLayout(this); box2.setOrientation(LinearLayout.VERTICAL);
+            box2.setPadding(dp(16), dp(8), dp(16), 0);
+            EditText q = field(box2, "파일 이름 검색", "", false);
+            pretty().setTitle("NAS 검색").setView(box2)
+                .setPositiveButton("검색", (d2, w2) -> {
+                    String needle = q.getText().toString().trim().toLowerCase();
+                    List<Item> found = new ArrayList<>();
+                    for (Item x : items) if (x.title.toLowerCase().contains(needle)) found.add(x);
+                    if (found.isEmpty()) toast("검색 결과가 없어요.");
+                    else showNasBrowse(cfg, base, path, found, kind);
+                }).setNegativeButton("닫기", null).show();
+        }));
+        if (!"/".equals(path)) box.addView(folderRow("←", "이전 폴더", path, v -> {
+            if (ref[0] != null) ref[0].dismiss();
+            String parent = path.replaceAll("/[^/]+$", ""); if (parent.isEmpty()) parent = "/";
+            if ("webdav".equals(kind)) webdavBrowse(cfg, parent); else if ("sftp".equals(kind)) sftpBrowse(cfg, parent); else qcBrowse(cfg, parent);
+        }));
+        long nasImgCount = items.stream().filter(x -> "image".equals(x.kind)).count();
+        if (nasImgCount > 0) box.addView(folderRow("🖼", "이미지 폴더로 보기", nasImgCount + "장 · 웹툰·만화 세로 스크롤/페이지", v -> {
+            if (ref[0] != null) ref[0].dismiss();
+            List<Item> imgs = new ArrayList<>();
+            for (Item x : items) if ("image".equals(x.kind)) imgs.add(x);
+            sortItems(imgs); openImagePages(imgs, 0, path);
+        }));
+        if (items.isEmpty()) box.addView(folderRow("📂", "(비어 있어요)", path, v -> {}));
+        Map<Item, TextView> infoViews = new HashMap<>();
+        for (int i = 0; i < items.size(); i++) {
+            final int idx = i; Item it = items.get(i);
+            String icon = it.isDir ? "📁" : "subtitle".equals(it.kind) ? "💬" : "book".equals(it.kind) ? "📖" : "image".equals(it.kind) ? "🖼"
+                : (AUDIO_RE.matcher(it.title).find() ? "🎵" : "🎬");
+            View row = folderRow(icon, it.title, nasInfo(it, path), v -> {
+                    if (it.isDir) { if (ref[0] != null) ref[0].dismiss();
+                        if ("webdav".equals(kind)) webdavBrowse(cfg, it.path); else if ("sftp".equals(kind)) sftpBrowse(cfg, it.path); else qcBrowse(cfg, it.path); }
+                    else if ("subtitle".equals(it.kind)) {
+                        pretty().setTitle(it.title)
+                            .setMessage("자막 파일이에요.\n"
+                                + (it.pairedTitle != null
+                                    ? "같은 이름 영상(" + it.pairedTitle + ")을 재생하면 이 자막이 자동으로 붙어요."
+                                    : "같은 이름 영상이 이 폴더에 없어요. 내장자막이 아니라 별도 자막 파일이에요."))
+                            .setPositiveButton("다운로드", (d2, w2) -> downloadNas(it, kind))
+                            .setNegativeButton("닫기", null).show();
+                    }
+                    else { if (ref[0] != null) ref[0].dismiss(); showNasFileMenu(cfg, items, idx, kind); }
+                });
+            try {
+                LinearLayout texts = (LinearLayout) ((LinearLayout) row).getChildAt(1);
+                infoViews.put(it, (TextView) texts.getChildAt(1));
+            } catch (Exception ignored) {}
+            box.addView(row);
+        }
+        ref[0] = pretty().setTitle("NAS 탐색").setView(box)
+            .setNegativeButton("닫기", null).show();
+        probeEmbeddedSubs(items, infoViews, path);
+    }
+    // 영상 파일 앞부분(필요하면 뒷부분)을 읽어 내장자막 트랙을 판별한다.
+    // MKV/WebM(EBML Tracks)과 MP4/MOV(moov trak hdlr)만 확정하고, 그 외는 미확인으로 둔다.
+    private void probeEmbeddedSubs(List<Item> items, Map<Item, TextView> infoViews, String path) {
+        List<Item> targets = new ArrayList<>();
+        for (Item it : items) {
+            if (it.isDir || "subtitle".equals(it.kind) || "book".equals(it.kind) || "image".equals(it.kind) || it.subProbed) continue;
+            if (AUDIO_RE.matcher(it.title).find()) continue;
+            targets.add(it);
+            if (targets.size() >= 60) break;
+        }
+        if (targets.isEmpty()) return;
+        bg.execute(() -> {
+            for (Item it : targets) {
+                it.subProbed = true;
+                try { it.embeddedSub = probeEmbeddedSub(it); }
+                catch (Exception e) { it.embeddedSub = "?"; log("embedded sub probe fail " + it.title + " " + e); }
+                log("embedded sub " + it.title + " -> "
+                    + (it.embeddedSub == null || it.embeddedSub.isEmpty() ? "none" : it.embeddedSub)
+                    + " sidecar=" + it.subTitle);
+                TextView tv = infoViews.get(it);
+                if (tv != null) runOnUiThread(() -> tv.setText(nasInfo(it, path)));
+            }
+        });
+    }
+    private String probeEmbeddedSub(Item it) throws Exception {
+        String lower = it.title.toLowerCase(java.util.Locale.US);
+        boolean mkv = lower.endsWith(".mkv") || lower.endsWith(".webm") || lower.endsWith(".mka");
+        boolean mp4 = lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov");
+        if (!mkv && !mp4) return "?";
+        byte[] head = fetchRangeBytes(it, 0, 3 * 1024 * 1024);
+        String r = mkv ? mkvEmbeddedSub(head) : mp4EmbeddedSub(head);
+        if ("?".equals(r) && mp4 && it.size > head.length) {
+            long tailLen = Math.min(4L * 1024 * 1024, it.size);
+            byte[] tail = fetchRangeBytes(it, it.size - tailLen, (int) tailLen);
+            r = mp4EmbeddedSub(tail);
+        }
+        return r;
+    }
+    private byte[] fetchRangeBytes(Item it, long start, int len) throws Exception {
+        if (it.path.startsWith("sftp://")) return sftpReadRange(it.path, start, len);
+        String[] holder = new String[]{it.path};
+        HttpURLConnection conn = relayOpenFollow(holder,
+            "bytes=" + start + "-" + (start + len - 1), null);
+        int code = conn.getResponseCode();
+        if (code != 206 && code != 200) { conn.disconnect(); throw new Exception("HTTP " + code); }
+        try (InputStream in = conn.getInputStream()) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536]; int n;
+            while (o.size() < len && (n = in.read(buf, 0, Math.min(buf.length, len - o.size()))) > 0)
+                o.write(buf, 0, n);
+            return o.toByteArray();
+        } finally { conn.disconnect(); }
+    }
+    // --- Matroska EBML ---
+    private long ebmlId(byte[] b, int[] pos, int end) {
+        if (pos[0] >= end) return -1;
+        int first = b[pos[0]] & 0xFF; int len = 1;
+        while (len <= 4 && (first & (0x80 >> (len - 1))) == 0) len++;
+        if (len > 4 || pos[0] + len > end) return -1;
+        long id = 0;
+        for (int i = 0; i < len; i++) id = (id << 8) | (b[pos[0] + i] & 0xFF);
+        pos[0] += len; return id;
+    }
+    private long ebmlSize(byte[] b, int[] pos, int end) {
+        if (pos[0] >= end) return -1;
+        int first = b[pos[0]] & 0xFF; int len = 1;
+        while (len <= 8 && (first & (0x80 >> (len - 1))) == 0) len++;
+        if (len > 8 || pos[0] + len > end) return -1;
+        long v = first & (0xFF >> len); boolean unknown = v == (0xFF >> len);
+        for (int i = 1; i < len; i++) { int x = b[pos[0] + i] & 0xFF; v = (v << 8) | x; if (x != 0xFF) unknown = false; }
+        pos[0] += len; return unknown ? -1 : v;
+    }
+    private String mkvEmbeddedSub(byte[] b) {
+        int[] pos = new int[]{0}; int end = b.length;
+        // EBML 헤더와 Segment를 지나 Tracks를 찾는다.
+        while (pos[0] < end) {
+            long id = ebmlId(b, pos, end); if (id < 0) return "?";
+            long size = ebmlSize(b, pos, end);
+            long elemEnd = size < 0 ? end : Math.min(end, pos[0] + size);
+            if (id == 0x18538067L) { // Segment: 안으로 들어간다
+                while (pos[0] < elemEnd) {
+                    long id2 = ebmlId(b, pos, (int) elemEnd); if (id2 < 0) return "?";
+                    long size2 = ebmlSize(b, pos, (int) elemEnd);
+                    long end2 = size2 < 0 ? elemEnd : Math.min(elemEnd, pos[0] + size2);
+                    if (id2 == 0x1654AE6BL) return mkvTracksSub(b, pos[0], (int) end2);
+                    if (id2 == 0x1F43B675L) return "?"; // Cluster 시작: Tracks가 앞부분에 없음
+                    pos[0] = (int) end2;
+                }
+                return "?";
+            }
+            pos[0] = (int) elemEnd;
+        }
+        return "?";
+    }
+    private String mkvTracksSub(byte[] b, int start, int end) {
+        int[] pos = new int[]{start};
+        List<String> subs = new ArrayList<>();
+        while (pos[0] < end) {
+            long id = ebmlId(b, pos, end); if (id < 0) break;
+            long size = ebmlSize(b, pos, end);
+            long elemEnd = size < 0 ? end : Math.min(end, pos[0] + size);
+            if (id == 0xAEL) { // TrackEntry
+                int type = -1; String lang = "", name = "";
+                int[] p2 = new int[]{pos[0]};
+                while (p2[0] < elemEnd) {
+                    long cid = ebmlId(b, p2, (int) elemEnd); if (cid < 0) break;
+                    long csize = ebmlSize(b, p2, (int) elemEnd);
+                    long cend = csize < 0 ? elemEnd : Math.min(elemEnd, p2[0] + csize);
+                    if (cid == 0x83L) { long v = 0; for (int i = p2[0]; i < cend; i++) v = (v << 8) | (b[i] & 0xFF); type = (int) v; }
+                    else if (cid == 0x22B59CL) lang = new String(b, p2[0], (int) (cend - p2[0]), StandardCharsets.UTF_8);
+                    else if (cid == 0x536EL) name = new String(b, p2[0], (int) (cend - p2[0]), StandardCharsets.UTF_8);
+                    p2[0] = (int) cend;
+                }
+                if (type == 17) subs.add(!name.isEmpty() ? name : (!lang.isEmpty() ? lang : "있음"));
+            }
+            pos[0] = (int) elemEnd;
+        }
+        return subs.isEmpty() ? "" : String.join(", ", subs);
+    }
+    // --- MP4/MOV boxes ---
+    private String mp4EmbeddedSub(byte[] b) {
+        List<String> subs = new ArrayList<>();
+        boolean[] foundMoov = new boolean[]{false};
+        mp4Scan(b, 0, b.length, 0, subs, foundMoov);
+        if (!foundMoov[0]) return "?";
+        return subs.isEmpty() ? "" : String.join(", ", subs);
+    }
+    private void mp4Scan(byte[] b, int start, int end, int depth, List<String> subs, boolean[] foundMoov) {
+        int pos = start;
+        while (pos + 8 <= end) {
+            long size = ((long) (b[pos] & 0xFF) << 24) | ((b[pos + 1] & 0xFF) << 16)
+                | ((b[pos + 2] & 0xFF) << 8) | (b[pos + 3] & 0xFF);
+            String type = new String(b, pos + 4, 4, StandardCharsets.US_ASCII);
+            int header = 8;
+            if (size == 1 && pos + 16 <= end) {
+                size = 0; for (int i = 0; i < 8; i++) size = (size << 8) | (b[pos + 8 + i] & 0xFF);
+                header = 16;
+            } else if (size == 0) size = end - pos;
+            if (size < header) return;
+            long boxEndL = Math.min(end, pos + size);
+            int boxEnd = (int) boxEndL;
+            if ("moov".equals(type)) { foundMoov[0] = true; mp4Scan(b, pos + header, boxEnd, depth + 1, subs, foundMoov); }
+            else if (depth > 0 && ("trak".equals(type) || "mdia".equals(type)))
+                mp4Scan(b, pos + header, boxEnd, depth + 1, subs, foundMoov);
+            else if ("hdlr".equals(type) && pos + header + 12 <= boxEnd) {
+                String handler = new String(b, pos + header + 8, 4, StandardCharsets.US_ASCII);
+                if (handler.equals("sbtl") || handler.equals("text") || handler.equals("subt"))
+                    subs.add(handler);
+            }
+            if (boxEnd <= pos) return;
+            pos = boxEnd;
+        }
     }
     private void showNasFileMenu(JSONObject cfg, List<Item> items, int idx, String kind) {
         Item it = items.get(idx);
-        String[] menu = {"재생", "다운로드"};
+        boolean book = "book".equals(it.kind) || "image".equals(it.kind);
+        String[] menu = {book ? "보기" : "재생", "다운로드"};
         pretty().setTitle(it.title).setItems(menu, (d, w) -> {
-            if (w == 0) { List<Item> files = new ArrayList<>(); int at = 0;
-                for (Item x : items) if (!x.isDir) { if (x == it) at = files.size(); files.add(x); }
-                playlist = files; playIndex = at; shuffleBag.clear(); history.clear(); playItem(it); }
+            if (w == 0 && book) openBook(it, items);
+            else if (w == 0) { List<Item> files = new ArrayList<>(); int at = 0;
+                for (Item x : items) if (!x.isDir && !"subtitle".equals(x.kind)
+                        && !"book".equals(x.kind) && !"image".equals(x.kind)) { if (x == it) at = files.size(); files.add(x); }
+                playlist = files; playIndex = at; shuffleBag.clear(); shuffleRoundDone = false; history.clear(); playItem(it); }
             else downloadNas(it, kind);
         }).setNegativeButton("닫기", null).show();
     }
@@ -3063,7 +5522,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 // 자체서명 인증서·리다이렉트·인증 헤더를 재생 릴레이와 같은 방식으로 처리한다.
                 // 예전 코드는 인증서 검증에서 바로 실패해 다운로드만 안 됐다.
                 String saved = saveToDownloads(filename, mime,
-                    out -> downloadHttp(it.path, out, false, true, cb, task));
+                    out -> { if (it.path.startsWith("sftp://")) sftpDownload(it.path, out, cb, task);
+                        else downloadHttp(it.path, out, false, true, cb, task); });
                 hideProgress(); finishDownload(task, saved, null);
                 toast("NAS 다운로드 완료: " + saved);
                 log("nas download ok " + it.title);
@@ -3074,20 +5534,335 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }
         });
     }
-    // QuickConnect 공유 링크 (Windows nas.js와 같은 흐름)
-    private String qcBase = "", qcLinkId = "";
+
+    // ---------- SFTP (JSch) ----------
+    // 외부에서 SFTP로 접속하는 경우를 위해 NAS 탐색·재생·다운로드·자막을 지원한다.
+    // 재생은 내부 릴레이가 Range를 받아 SFTP offset 읽기로 흘려보낸다.
+    private static class SftpConn implements AutoCloseable {
+        com.jcraft.jsch.Session session; com.jcraft.jsch.ChannelSftp sftp;
+        public void close() { try { if (sftp != null) sftp.disconnect(); } catch (Exception ignored) {}
+            try { if (session != null) session.disconnect(); } catch (Exception ignored) {} }
+    }
+    private String sftpHostOnly(String hostIn) {
+        String h = hostIn == null ? "" : hostIn.trim().replaceAll("^\\w+://", "");
+        int slash = h.indexOf('/'); if (slash >= 0) h = h.substring(0, slash);
+        int at = h.lastIndexOf('@'); if (at >= 0) h = h.substring(at + 1);
+        Matcher pm = Pattern.compile("^(.+):(\\d+)$").matcher(h);
+        if (pm.find() && !h.startsWith("[")) h = pm.group(1);
+        return h;
+    }
+    private int sftpPortOf(JSONObject cfg, String hostIn) {
+        String port = cfg == null ? "" : cfg.optString("port").trim();
+        if (!port.isEmpty()) try { return Integer.parseInt(port); } catch (Exception ignored) {}
+        String h = hostIn == null ? "" : hostIn.trim().replaceAll("^\\w+://", "");
+        int slash = h.indexOf('/'); if (slash >= 0) h = h.substring(0, slash);
+        Matcher pm = Pattern.compile("^.+:(\\d+)$").matcher(h);
+        if (pm.find()) try { return Integer.parseInt(pm.group(1)); } catch (Exception ignored) {}
+        return 22;
+    }
+    private SftpConn sftpOpen(JSONObject cfg) throws Exception {
+        String host = sftpHostOnly(cfg.optString("host"));
+        int port = sftpPortOf(cfg, cfg.optString("host"));
+        String user = cfg.optString("user"), pass = cfg.optString("pass");
+        if (host.isEmpty()) throw new Exception("SFTP 서버 주소가 비어 있어요.");
+        if (user.isEmpty()) throw new Exception("SFTP 아이디가 필요해요.");
+        com.jcraft.jsch.JSch jsch = new com.jcraft.jsch.JSch();
+        com.jcraft.jsch.Session session = jsch.getSession(user, host, port);
+        session.setPassword(pass);
+        session.setConfig("StrictHostKeyChecking", "no");
+        // Android 암호 모듈에서 되는 알고리즘을 앞에 둔다(ECDH·RSA/ECDSA 호스트키).
+        session.setConfig("kex", "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,"
+            + "diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,"
+            + "curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group14-sha1");
+        session.setConfig("server_host_key", "rsa-sha2-512,rsa-sha2-256,"
+            + "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,ssh-rsa");
+        session.setConfig("cipher.s2c", "aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,aes256-cbc,3des-ctr");
+        session.setConfig("cipher.c2s", "aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,aes256-cbc,3des-ctr");
+        session.setConfig("mac.s2c", "hmac-sha2-256,hmac-sha2-512,hmac-sha1");
+        session.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha2-512,hmac-sha1");
+        session.setConfig("PreferredAuthentications", "password,keyboard-interactive");
+        session.setTimeout(30000);
+        final String pw = pass;
+        session.setUserInfo(new com.jcraft.jsch.UserInfo() {
+            public String getPassphrase() { return null; }
+            public String getPassword() { return pw; }
+            public boolean promptPassword(String m) { return true; }
+            public boolean promptPassphrase(String m) { return false; }
+            public boolean promptYesNo(String m) { return true; }
+            public void showMessage(String m) { log("sftp ui " + m); }
+        });
+        session.connect(20000);
+        com.jcraft.jsch.Channel ch = session.openChannel("sftp");
+        ch.connect(20000);
+        SftpConn c = new SftpConn(); c.session = session; c.sftp = (com.jcraft.jsch.ChannelSftp) ch;
+        log("sftp connected " + host + ":" + port + " user=" + user);
+        return c;
+    }
+    private String sftpUrl(JSONObject cfg, String remotePath) {
+        String host = sftpHostOnly(cfg.optString("host"));
+        int port = sftpPortOf(cfg, cfg.optString("host"));
+        String user = cfg.optString("user");
+        String rp = remotePath == null || remotePath.isEmpty() ? "/" : remotePath;
+        if (!rp.startsWith("/")) rp = "/" + rp;
+        return "sftp://" + (user.isEmpty() ? "" : enc(user) + "@") + host + ":" + port + encPath(rp);
+    }
+    // sftp:// 주소에서 저장된 서버 설정을 찾는다(최근재생·직접 주소용).
+    private JSONObject sftpCfgForUrl(String url) throws Exception {
+        java.net.URI u = new java.net.URI(url);
+        String host = u.getHost() == null ? "" : u.getHost();
+        int port = u.getPort() > 0 ? u.getPort() : 22;
+        String userInfo = u.getUserInfo() == null ? "" : u.getUserInfo();
+        String urlUser = userInfo, urlPass = null;
+        int colon = userInfo.indexOf(':');
+        if (colon >= 0) { urlUser = userInfo.substring(0, colon); urlPass = userInfo.substring(colon + 1); }
+        JSONArray servers = nasServers();
+        JSONObject fallback = null;
+        for (int i = 0; i < servers.length(); i++) {
+            JSONObject o = servers.optJSONObject(i);
+            if (o == null || !"sftp".equals(o.optString("proto"))) continue;
+            if (!sftpHostOnly(o.optString("host")).equalsIgnoreCase(host)) continue;
+            if (sftpPortOf(o, o.optString("host")) != port) continue;
+            if (fallback == null) fallback = o;
+            if (urlUser.isEmpty() || urlUser.equals(o.optString("user"))) {
+                if (urlPass != null) { JSONObject c = new JSONObject(o.toString()); c.put("pass", urlPass); return c; }
+                return o;
+            }
+        }
+        if (fallback != null) return fallback;
+        if (!urlUser.isEmpty()) return new JSONObject().put("proto", "sftp").put("host", host)
+            .put("port", String.valueOf(port)).put("user", urlUser)
+            .put("pass", urlPass == null ? "" : urlPass).put("path", "");
+        throw new Exception("저장된 SFTP 서버가 없어요. NAS 서버 연결·추가에서 SFTP를 먼저 등록하세요.");
+    }
+    private String sftpRemotePath(String url) throws Exception {
+        java.net.URI u = new java.net.URI(url);
+        String p = u.getPath();
+        return p == null || p.isEmpty() ? "/" : p;
+    }
+    private void sftpBrowse(JSONObject cfg, String path) {
+        showProgress("SFTP 연결 중…", -1);
+        bg.execute(() -> {
+            try (SftpConn c = sftpOpen(cfg)) {
+                String dir = (path == null || path.isEmpty()) ? "." : path;
+                try { dir = c.sftp.realpath(dir); } catch (Exception ignored) {}
+                java.util.Vector<?> entries = c.sftp.ls(dir);
+                List<Item> items = new ArrayList<>(); List<Item> subs = new ArrayList<>();
+                for (Object e : entries) {
+                    com.jcraft.jsch.ChannelSftp.LsEntry le = (com.jcraft.jsch.ChannelSftp.LsEntry) e;
+                    String name = le.getFilename();
+                    if (name == null || name.equals(".") || name.equals("..")) continue;
+                    com.jcraft.jsch.SftpATTRS at = le.getAttrs();
+                    String remote = dir.endsWith("/") ? dir + name : dir + "/" + name;
+                    if (at != null && at.isDir()) {
+                        Item it = new Item(name, remote, "nasdir"); it.isDir = true;
+                        it.dateMs = at.getMTime() * 1000L; items.add(it);
+                    } else if (MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find()) {
+                        Item it = new Item(name, sftpUrl(cfg, remote), bookKind(name));
+                        if (at != null) { it.size = at.getSize(); it.dateMs = at.getMTime() * 1000L; }
+                        items.add(it);
+                    } else if (SUB_RE.matcher(name).find()) {
+                        Item it = new Item(name, sftpUrl(cfg, remote), "subtitle");
+                        if (at != null) { it.size = at.getSize(); it.dateMs = at.getMTime() * 1000L; }
+                        subs.add(it);
+                    }
+                }
+                attachNasSubtitles(items, subs);
+                items.addAll(subs); // 자막 파일도 목록에 보이게 한다
+                sortNasItems(items);
+                hideProgress();
+                final String fp = dir;
+                log("sftp browse " + fp + " items=" + items.size() + " subs=" + subs.size());
+                runOnUiThread(() -> showNasBrowse(cfg, "sftp", fp, items, "sftp"));
+            } catch (Exception e) {
+                hideProgress(); log("sftp browse fail " + e);
+                toast("SFTP 연결 실패: " + e.getMessage()
+                    + "\n주소·포트(기본 22)·아이디·비밀번호를 서버 수정·삭제에서 확인하세요.");
+            }
+        });
+    }
+    private byte[] sftpReadBytes(String url, int maxBytes) throws Exception {
+        JSONObject cfg = sftpCfgForUrl(url);
+        String remote = sftpRemotePath(url);
+        try (SftpConn c = sftpOpen(cfg);
+             InputStream in = c.sftp.get(remote)) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) {
+                o.write(buf, 0, n);
+                if (o.size() > maxBytes) break;
+            }
+            return o.toByteArray();
+        }
+    }
+    private byte[] sftpReadRange(String url, long start, int len) throws Exception {
+        JSONObject cfg = sftpCfgForUrl(url);
+        String remote = sftpRemotePath(url);
+        try (SftpConn c = sftpOpen(cfg);
+             InputStream in = c.sftp.get(remote, null, start)) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536]; int n;
+            while (o.size() < len && (n = in.read(buf, 0, Math.min(buf.length, len - o.size()))) > 0)
+                o.write(buf, 0, n);
+            return o.toByteArray();
+        }
+    }
+    private long sftpDownload(String url, OutputStream out, ProgressCb cb, DlTask task) throws Exception {
+        JSONObject cfg = sftpCfgForUrl(url);
+        String remote = sftpRemotePath(url);
+        try (SftpConn c = sftpOpen(cfg)) {
+            long total = -1;
+            try { total = c.sftp.stat(remote).getSize(); } catch (Exception ignored) {}
+            long done = 0; long last = 0;
+            try (InputStream in = c.sftp.get(remote)) {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (task != null && task.cancelled) throw new Exception("사용자가 취소했어요.");
+                    out.write(buf, 0, n); done += n;
+                    if (cb != null && done - last > 1048576) { last = done; cb.on(done, total); }
+                }
+            }
+            if (cb != null) cb.on(done, total);
+            log("sftp download ok bytes=" + done + " total=" + total);
+            return done;
+        }
+    }
+    // mpv Range 요청을 SFTP offset 읽기로 바꾼다.
+    private void relaySftp(java.net.Socket sock, OutputStream out, String method, String target, String range) {
+        try {
+            JSONObject cfg = sftpCfgForUrl(target);
+            String remote = sftpRemotePath(target);
+            try (SftpConn c = sftpOpen(cfg)) {
+                long total = c.sftp.stat(remote).getSize();
+                long start = 0, end = total - 1;
+                boolean partial = false;
+                if (range != null) {
+                    Matcher rm = Pattern.compile("bytes=(\\d*)-(\\d*)").matcher(range);
+                    if (rm.find()) {
+                        partial = true;
+                        if (!rm.group(1).isEmpty()) start = Long.parseLong(rm.group(1));
+                        if (!rm.group(2).isEmpty()) end = Math.min(end, Long.parseLong(rm.group(2)));
+                        if (rm.group(1).isEmpty() && !rm.group(2).isEmpty())
+                            start = Math.max(0, total - Long.parseLong(rm.group(2)));
+                    }
+                }
+                if (start > end || start >= total) {
+                    out.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */"
+                        + total + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                    out.flush(); sock.close(); return;
+                }
+                long len = end - start + 1;
+                StringBuilder head = new StringBuilder();
+                head.append(partial ? "HTTP/1.1 206 OK\r\n" : "HTTP/1.1 200 OK\r\n");
+                head.append("Content-Type: application/octet-stream\r\n");
+                head.append("Content-Length: ").append(len).append("\r\n");
+                if (partial) head.append("Content-Range: bytes ").append(start).append("-")
+                        .append(end).append("/").append(total).append("\r\n");
+                head.append("Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+                log("relay sftp " + method + " range=" + range + " -> " + start + "-" + end + "/" + total);
+                out.write(head.toString().getBytes(StandardCharsets.UTF_8));
+                if (!"HEAD".equals(method)) {
+                    try (InputStream in = c.sftp.get(remote, null, start)) {
+                        byte[] buf = new byte[65536]; long remain = len; int n;
+                        while (remain > 0 && (n = in.read(buf, 0, (int) Math.min(buf.length, remain))) > 0) {
+                            out.write(buf, 0, n); remain -= n;
+                        }
+                    }
+                }
+                out.flush();
+            }
+            sock.close();
+        } catch (Exception e) {
+            log("relay sftp fail " + e);
+            try { out.write(("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8)); out.flush(); } catch (Exception ignored) {}
+            try { sock.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    // QuickConnect (시놀로지 전용)
+    // - 기본 주소(https://아이디.quickconnect.to/)·아이디만·quickconnect.to/아이디:
+    //   DSM 아이디·비밀번호로 로그인해 File Station 탐색·재생·다운로드.
+    // - File Station 공유 링크(/sharing/코드): 기존 공유 로그인 흐름 그대로.
+    // 경로 첫 세그먼트를 무조건 공유 코드로 보던 옛 판별은 기본 주소를
+    // 막다른 오류로 만들었으므로, /sharing/ 뒤 코드만 linkId로 인정한다.
+    private String qcBase = "", qcLinkId = "", qcSid = "";
+    private void showQcGuide(JSONObject cfg, String title, String msg) {
+        runOnUiThread(() -> {
+            PrettyBuilder b = pretty().setTitle(title).setMessage(msg)
+                .setNegativeButton("닫기", null);
+            JSONArray servers = nasServers();
+            for (int i = 0; i < servers.length(); i++) {
+                JSONObject o = servers.optJSONObject(i);
+                if (o != null && "quickconnect".equals(o.optString("proto"))
+                        && o.optString("host").equals(cfg.optString("host"))) {
+                    final JSONObject found = o; final int idx = i;
+                    b.setPositiveButton("서버 수정", (d, w) -> showNasAdd(found, idx));
+                    break;
+                }
+            }
+            b.show();
+        });
+    }
     private void qcConnect(JSONObject cfg) {
         showProgress("QuickConnect 연결 중…", -1);
         bg.execute(() -> { try {
-            String input = cfg.optString("host").trim();
-            if (!input.startsWith("http")) input = "https://" + input;
-            URL u = new URL(input); String host = u.getHost(); String[] segs = u.getPath().split("/");
-            List<String> parts = new ArrayList<>(); for (String s : segs) if (!s.isEmpty()) parts.add(s);
-            String qcId, linkId;
-            if (host.equals("quickconnect.to") || host.equals("global.quickconnect.to")) { qcId = parts.get(0); linkId = parts.get(1); }
-            else { qcId = host.split("\\.")[0]; int sh = parts.indexOf("sharing"); linkId = sh >= 0 ? parts.get(sh + 1) : parts.get(0); }
-            qcLinkId = linkId;
-            String body = "[{\"version\":1,\"command\":\"get_server_info\",\"stop_when_error\":false,\"stop_when_success\":false,\"id\":\"dsm_https\",\"serverID\":\"" + qcId + "\",\"is_gofile\":false,\"path\":\"" + linkId + "\"}]";
+            String raw = cfg.optString("host").trim();
+            String qcId = "", linkId = "", inputHost = "";
+            if (raw.matches("[A-Za-z0-9_-]+")) {
+                qcId = raw; // 아이디만 입력
+            } else {
+                String input = raw;
+                if (!input.startsWith("http://") && !input.startsWith("https://")) input = "https://" + input;
+                URL u = new URL(input);
+                String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+                inputHost = u.getProtocol() + "://" + host + (u.getPort() > 0 ? ":" + u.getPort() : "");
+                List<String> parts = new ArrayList<>();
+                for (String s : u.getPath().split("/")) if (!s.isEmpty()) parts.add(Uri.decode(s));
+                boolean qcDomain = host.equals("quickconnect.to") || host.equals("global.quickconnect.to")
+                        || host.equals("quickconnect.cn") || host.equals("global.quickconnect.cn");
+                boolean qcSub = (host.endsWith(".quickconnect.to") || host.endsWith(".quickconnect.cn")) && !qcDomain;
+                int sh = parts.indexOf("sharing");
+                if (sh >= 0 && sh + 1 < parts.size()) {
+                    linkId = parts.get(sh + 1);
+                    if (qcSub) qcId = host.split("\\.")[0];
+                    else if (sh > 0) qcId = parts.get(sh - 1);
+                    else if (!qcDomain && !host.isEmpty()) qcId = host.split("\\.")[0];
+                } else if (qcSub) {
+                    qcId = host.split("\\.")[0]; // 기본 주소: 아이디.quickconnect.to
+                } else if (qcDomain) {
+                    if (!parts.isEmpty()) qcId = parts.get(0); // quickconnect.to/아이디
+                } else if (host.endsWith("gofile.me") && parts.size() >= 2) {
+                    qcId = parts.get(0); linkId = parts.get(1);
+                } else if (!host.isEmpty()) {
+                    qcId = host.split("\\.")[0];
+                }
+            }
+            if (qcId.isEmpty()) {
+                hideProgress();
+                showQcGuide(cfg, "QuickConnect (시놀로지 전용)",
+                    "QuickConnect 아이디를 찾지 못했어요. 기본 주소(https://아이디.quickconnect.to/), "
+                    + "아이디만, 또는 File Station 공유 링크(/sharing/…)를 넣어 주세요. "
+                    + "시놀로지가 아니면 WebDAV·SFTP 등을 쓰세요.");
+                return;
+            }
+            String user = cfg.optString("user").trim(), pass = cfg.optString("pass");
+            if (linkId.isEmpty() && (user.isEmpty() || pass.isEmpty())) {
+                hideProgress();
+                log("quickconnect basic address needs dsm credentials id=" + qcId);
+                showQcGuide(cfg, "QuickConnect (시놀로지 전용)",
+                    "QuickConnect 아이디(" + qcId + ")를 확인했어요. "
+                    + "DSM 아이디·비밀번호를 입력하면 이 주소로 바로 연결돼요. "
+                    + "또는 File Station 공유 링크(/sharing/)를 넣으세요. "
+                    + "시놀로지가 아니면 WebDAV·SFTP 등을 쓰세요.");
+                return;
+            }
+            // 코디네이터에서 실제 서버 주소 확보 (공유·DSM 공통)
+            String body = new JSONArray().put(new JSONObject()
+                    .put("version", 1).put("command", "get_server_info")
+                    .put("stop_when_error", false).put("stop_when_success", false)
+                    .put("id", "dsm_https").put("serverID", qcId)
+                    .put("is_gofile", false).put("path", linkId)).toString();
             JSONObject info = null;
             for (String coord : new String[]{"https://global.quickconnect.to/Serv.php", "https://global.quickconnect.cn/Serv.php"}) {
                 try { Map<String, String> h = new HashMap<>(); h.put("Content-Type", "application/json");
@@ -3096,20 +5871,72 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     if (o.optInt("errno", -1) == 0 && o.has("server")) { info = o; break; }
                 } catch (Exception ignored) {}
             }
-            if (info == null) { hideProgress(); toast("QuickConnect 서버를 찾지 못했어요. 링크를 확인하세요."); return; }
+            if (info == null) {
+                hideProgress();
+                showQcGuide(cfg, "QuickConnect (시놀로지 전용)",
+                    "QuickConnect 서버(" + qcId + ")를 찾지 못했어요. 아이디와 NAS 전원·네트워크를 확인하세요. "
+                    + "시놀로지가 아니면 WebDAV·SFTP 등을 쓰세요.");
+                return;
+            }
             JSONObject srv = info.getJSONObject("server");
             List<String> cands = new ArrayList<>();
             JSONObject ext = srv.optJSONObject("external");
             if (ext != null && !ext.optString("hostname").isEmpty()) cands.add("https://" + ext.optString("hostname") + ":" + ext.optInt("port", 5001));
             if (ext != null && !ext.optString("ip").isEmpty()) cands.add("https://" + ext.optString("ip") + ":" + ext.optInt("port", 5001));
-            cands.add(u.getProtocol() + "://" + host);
+            // 아이디만·quickconnect.to/아이디 입력도 기본 주소로 닿게 한다.
+            String basic = "https://" + qcId + ".quickconnect.to";
+            if (!cands.contains(basic)) cands.add(basic);
+            if (!inputHost.isEmpty() && !cands.contains(inputHost)) cands.add(inputHost);
             String base = null;
             for (String cand : cands) { try { Resp r = http("GET", cand + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Info", new HashMap<>(), null, 5000);
                 if (r.code == 200 && r.body.contains("\"success\":true")) { base = cand; break; } } catch (Exception ignored) {} }
-            if (base == null) { hideProgress(); toast("NAS에 도달하지 못했어요."); return; }
-            qcBase = base;
-            // 공유 로그인
-            String login = "api=SYNO.Core.Sharing.Login&version=1&method=login&sharing_id=" + enc("\"" + linkId + "\"") + "&password=" + enc("\"" + cfg.optString("pass") + "\"");
+            if (base == null) {
+                hideProgress();
+                showQcGuide(cfg, "QuickConnect (시놀로지 전용)",
+                    "NAS(" + qcId + ")에 도달하지 못했어요. NAS 전원·네트워크와 QuickConnect 설정을 확인하세요. "
+                    + "시놀로지가 아니면 WebDAV·SFTP 등을 쓰세요.");
+                return;
+            }
+            if (linkId.isEmpty()) {
+                // DSM 로그인 → File Station 세션(sid)으로 탐색·재생·다운로드
+                String login = "api=SYNO.API.Auth&version=3&method=login&account=" + enc(user)
+                        + "&passwd=" + enc(pass) + "&session=FileStation&format=sid";
+                Map<String, String> h = new HashMap<>();
+                h.put("Content-Type", "application/x-www-form-urlencoded");
+                h.put("User-Agent", "ToDaPlayer/" + VERSION);
+                Resp lr = http("POST", base + "/webapi/auth.cgi", h, login, 15000);
+                JSONObject lj = new JSONObject(lr.body);
+                String sid = lj.optJSONObject("data") != null ? lj.optJSONObject("data").optString("sid") : "";
+                if (!lj.optBoolean("success") || sid.isEmpty()) {
+                    int code = lj.optJSONObject("error") != null ? lj.optJSONObject("error").optInt("code", 0) : 0;
+                    hideProgress();
+                    log("quickconnect dsm login fail id=" + qcId + " code=" + code);
+                    String guide = (code == 403 || code == 404 || code == 406)
+                        ? "DSM 2단계 인증이 걸려 있어 아이디·비밀번호만으로는 로그인할 수 없어요. "
+                          + "File Station에서 폴더 우클릭→공유 링크 만들기로 /sharing/ 링크를 넣어 연결하세요(2단계 인증은 그대로 두세요)."
+                        : code == 400 ? "DSM 아이디·비밀번호가 맞지 않아요. 서버 수정에서 비밀번호를 다시 입력해 보세요."
+                        : "DSM 아이디·비밀번호를 확인하세요." + (code > 0 ? " (오류 " + code + ")" : "")
+                          + "\n또는 File Station 공유 링크(/sharing/)를 넣으세요.";
+                    showQcGuide(cfg, "DSM 로그인 실패", guide + " 시놀로지가 아니면 WebDAV·SFTP 등을 쓰세요.");
+                    return;
+                }
+                nasAuthHeader = ""; nasCookie = "";
+                qcBase = base; qcLinkId = ""; qcSid = sid;
+                String rootPath = cfg.optString("path").trim();
+                if (rootPath.isEmpty()) rootPath = "/";
+                else {
+                    if (!rootPath.startsWith("/")) rootPath = "/" + rootPath;
+                    while (rootPath.length() > 1 && rootPath.endsWith("/"))
+                        rootPath = rootPath.substring(0, rootPath.length() - 1);
+                }
+                log("quickconnect dsm login ok id=" + qcId + " root=" + rootPath);
+                hideProgress();
+                final String rp = rootPath;
+                runOnUiThread(() -> qcBrowse(cfg, rp));
+                return;
+            }
+            // 공유 로그인 (기존 흐름)
+            String login = "api=SYNO.Core.Sharing.Login&version=1&method=login&sharing_id=" + enc(JSONObject.quote(linkId)) + "&password=" + enc(JSONObject.quote(cfg.optString("pass")));
             Map<String, String> h = new HashMap<>(); h.put("Content-Type", "application/x-www-form-urlencoded"); h.put("User-Agent", "ToDaPlayer/" + VERSION);
             Resp lr = http("POST", base + "/webapi/entry.cgi", h, login, 15000);
             JSONObject lj = new JSONObject(lr.body);
@@ -3120,42 +5947,86 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             List<String> setc = lr.headers.get("Set-Cookie");
             if (setc != null) for (String c : setc) if (c.toLowerCase().contains("sharing")) nasCookie = c.split(";")[0];
             // 루트 확인
-            Resp ir = http("GET", base + "/webapi/entry.cgi?api=SYNO.Core.Sharing.Initdata&version=1&method=get&_sharing_id=" + enc("\"" + linkId + "\""), qcHeaders(), null, 15000);
+            Resp ir = http("GET", base + "/webapi/entry.cgi?api=SYNO.Core.Sharing.Initdata&version=1&method=get&_sharing_id=" + enc(JSONObject.quote(linkId)), qcHeaders(), null, 15000);
             JSONObject ij = new JSONObject(ir.body);
             String rootPath = null;
             if (ij.optBoolean("success")) { JSONObject priv = ij.optJSONObject("data") != null ? ij.optJSONObject("data").optJSONObject("Private") : null;
                 if (priv != null) rootPath = "/" + priv.optString("filename"); }
             if (rootPath == null || rootPath.equals("/")) {
-                Resp sr = http("GET", base + "/webapi/entry.cgi?api=SYNO.Core.Sharing.Session&version=1&method=get&sharing_id=" + enc("\"" + linkId + "\"") + "&sharing_status=" + enc("\"none\""), qcHeaders(), null, 15000);
+                Resp sr = http("GET", base + "/webapi/entry.cgi?api=SYNO.Core.Sharing.Session&version=1&method=get&sharing_id=" + enc(JSONObject.quote(linkId)) + "&sharing_status=" + enc(JSONObject.quote("none")), qcHeaders(), null, 15000);
                 Matcher fm = Pattern.compile("\"filename\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(sr.body);
                 if (fm.find()) rootPath = "/" + new JSONObject("{\"x\":\"" + fm.group(1) + "\"}").optString("x");
             }
             if (rootPath == null) { hideProgress(); toast("공유 정보를 읽지 못했어요."); return; }
+            qcBase = base; qcLinkId = linkId; qcSid = "";
             hideProgress();
             final String rp = rootPath;
             runOnUiThread(() -> qcBrowse(cfg, rp));
         } catch (Exception e) { hideProgress(); toast("QuickConnect 실패: " + e.getMessage()); } });
     }
     private Map<String, String> qcHeaders() { Map<String, String> h = new HashMap<>(); h.put("User-Agent", "ToDaPlayer/" + VERSION); if (!nasCookie.isEmpty()) h.put("Cookie", nasCookie); return h; }
+    // 재생·다운로드·자막 짝이 공통으로 쓰는 파일 주소.
+    // DSM 세션이면 FileStation.Download(_sid), 공유면 기존 FolderSharing.Download.
+    // path 파라미터를 _sid 앞에 둬 같은 이름 자막 파생(path 안 파일명 교체)도 그대로 동작한다.
+    private String qcDownloadUrl(String path) {
+        if (!qcSid.isEmpty())
+            return qcBase + "/webapi/entry.cgi?api=SYNO.FileStation.Download&version=2&method=download&mode=" + enc(JSONObject.quote("open"))
+                    + "&path=" + enc("[" + JSONObject.quote(path) + "]") + "&_sid=" + enc(qcSid);
+        return qcBase + "/webapi/entry.cgi?api=SYNO.FolderSharing.Download&version=2&method=download&mode=" + enc(JSONObject.quote("download"))
+                + "&_sharing_id=" + enc(JSONObject.quote(qcLinkId)) + "&path=" + enc("[" + JSONObject.quote(path) + "]");
+    }
     private void qcBrowse(JSONObject cfg, String folderPath) {
         showProgress("NAS 탐색 중…", -1);
         bg.execute(() -> { try {
-            String q = qcBase + "/webapi/entry.cgi?api=SYNO.FolderSharing.List&version=2&method=list&offset=0&limit=1000"
-                    + "&sort_by=" + enc("\"name\"") + "&sort_direction=" + enc("\"ASC\"") + "&action=" + enc("\"enum\"") + "&filetype=" + enc("\"all\"")
-                    + "&additional=" + enc("[\"size\",\"time\",\"type\"]") + "&folder_path=" + enc("\"" + folderPath + "\"") + "&_sharing_id=" + enc("\"" + qcLinkId + "\"");
+            boolean dsm = !qcSid.isEmpty();
+            boolean listShare = dsm && (folderPath == null || folderPath.isEmpty() || "/".equals(folderPath));
+            String q;
+            if (dsm) {
+                q = qcBase + "/webapi/entry.cgi?api=SYNO.FileStation.List&version=2&method=" + (listShare ? "list_share" : "list")
+                        + "&offset=0&limit=1000&sort_by=" + enc(JSONObject.quote("name"))
+                        + "&sort_direction=" + enc(JSONObject.quote("ASC"))
+                        + "&additional=" + enc("[\"size\",\"time\",\"type\"]")
+                        + (listShare ? "" : "&folder_path=" + enc(JSONObject.quote(folderPath)))
+                        + "&_sid=" + enc(qcSid);
+            } else {
+                q = qcBase + "/webapi/entry.cgi?api=SYNO.FolderSharing.List&version=2&method=list&offset=0&limit=1000"
+                        + "&sort_by=" + enc(JSONObject.quote("name")) + "&sort_direction=" + enc(JSONObject.quote("ASC")) + "&action=" + enc(JSONObject.quote("enum")) + "&filetype=" + enc(JSONObject.quote("all"))
+                        + "&additional=" + enc("[\"size\",\"time\",\"type\"]") + "&folder_path=" + enc(JSONObject.quote(folderPath)) + "&_sharing_id=" + enc(JSONObject.quote(qcLinkId));
+            }
             Resp r = http("GET", q, qcHeaders(), null, 20000);
             JSONObject j = new JSONObject(r.body);
-            if (!j.optBoolean("success")) { hideProgress(); toast("공유 목록을 가져오지 못했어요."); return; }
-            List<Item> items = new ArrayList<>();
-            JSONArray files = j.getJSONObject("data").optJSONArray("files");
+            if (!j.optBoolean("success")) {
+                int code = j.optJSONObject("error") != null ? j.optJSONObject("error").optInt("code", 0) : 0;
+                hideProgress();
+                toast(dsm ? "DSM 폴더 목록을 가져오지 못했어요." + (code > 0 ? " (오류 " + code + ")" : "") + " 다시 연결해 보세요."
+                        : "공유 목록을 가져오지 못했어요.");
+                log("quickconnect browse fail dsm=" + dsm + " code=" + code + " path=" + folderPath);
+                return;
+            }
+            List<Item> items = new ArrayList<>(); List<Item> subs = new ArrayList<>();
+            JSONArray files = j.getJSONObject("data").optJSONArray(listShare ? "shares" : "files");
             if (files != null) for (int i = 0; i < files.length(); i++) { JSONObject f = files.getJSONObject(i);
                 String name = f.optString("name"), path = f.optString("path");
-                if (f.optBoolean("isdir")) { Item it = new Item(name, path, "nasdir"); it.isDir = true; items.add(it); }
-                else if (MEDIA_RE.matcher(name).find()) {
-                    String dl = qcBase + "/webapi/entry.cgi?api=SYNO.FolderSharing.Download&version=2&method=download&mode=" + enc("\"download\"")
-                            + "&_sharing_id=" + enc("\"" + qcLinkId + "\"") + "&path=" + enc("[\"" + path + "\"]");
-                    items.add(new Item(name, dl, "nas"));
+                if (listShare || f.optBoolean("isdir")) { Item it = new Item(name, path, "nasdir"); it.isDir = true;
+                    JSONObject add0 = f.optJSONObject("additional");
+                    if (add0 != null) { JSONObject tm0 = add0.optJSONObject("time");
+                        if (tm0 != null) it.dateMs = tm0.optLong("mtime", 0) * 1000L; }
+                    items.add(it); }
+                else if (MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find() || SUB_RE.matcher(name).find()) {
+                    String dl = qcDownloadUrl(path);
+                    Item it = new Item(name, dl, SUB_RE.matcher(name).find() ? "subtitle" : bookKind(name));
+                    JSONObject add = f.optJSONObject("additional");
+                    if (add != null) {
+                        it.size = add.optLong("size", 0);
+                        JSONObject tm = add.optJSONObject("time");
+                        if (tm != null) it.dateMs = tm.optLong("mtime", 0) * 1000L;
+                        else it.dateMs = add.optLong("time", 0) * 1000L;
+                    }
+                    if ("subtitle".equals(it.kind)) subs.add(it); else items.add(it);
                 } }
+            attachNasSubtitles(items, subs);
+            items.addAll(subs); // 자막 파일도 목록에 보이게 한다
+            sortNasItems(items);
             hideProgress();
             runOnUiThread(() -> showNasBrowse(cfg, qcBase, folderPath, items, "quickconnect"));
         } catch (Exception e) { hideProgress(); toast("탐색 실패: " + e.getMessage()); } });
@@ -3214,6 +6085,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         Matcher lm = Pattern.compile("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{6,})").matcher(q);
         if (lm.find()) { ytPlay(lm.group(1), q); return; }
         ytQuery = q; ytToken = null; ytApiKey = ""; ytSeen.clear(); ytResults.clear();
+        // 조회 화면 진입 시점에 Python/yt-dlp 런타임을 미리 준비한다.
+        if (!ytWarmStarted) { ytWarmStarted = true;
+            ytPrefetchBg.execute(() -> { try { long wt = System.currentTimeMillis();
+                ensureYtDlp(); log("yt runtime warm ms=" + (System.currentTimeMillis() - wt));
+            } catch (Throwable e) { ytWarmStarted = false; log("yt runtime warm fail " + e); } }); }
         showProgress("유튜브 조회 중…", -1);
         bg.execute(() -> { try {
             // 첫 페이지를 먼저 보여준다. 50개를 다 채울 때까지 기다리면
@@ -3227,11 +6103,15 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             runOnUiThread(this::showYouTubeResults);
             // 상위 결과 1개는 yt-dlp 추출을 미리 해 둔다. 클릭 시 캐시 히트로
             // "스트림 찾는 중" 지연이 사라진다. 런타임 준비도 이때 끝난다.
-            // 상위 3개를 병렬 프리페치한다. 추출이 10초 이상 걸리는 실기기
+            // 상위 8개를 전용 풀(2스레드)로 프리페치한다. 추출이 10초 이상 걸리는 실기기
             // 측정이라 1개만으로는 두 번째 클릭부터 그대로 기다렸다.
-            for (int pi = 0; pi < Math.min(3, ytResults.size()); pi++) {
+            for (int pi = 0; pi < Math.min(12, ytResults.size()); pi++) {
                 String topId = ytResults.get(pi)[0];
-                bg.execute(() -> { try {
+                ytFastBg.execute(() -> ytPrefetchFast(topId));
+            }
+            for (int pi = 0; pi < Math.min(8, ytResults.size()); pi++) {
+                String topId = ytResults.get(pi)[0];
+                ytPrefetchBg.execute(() -> { try {
                     long pt = System.currentTimeMillis();
                     ytDlpInfo(topId, null);
                     log("yt prefetch done " + topId + " ms=" + (System.currentTimeMillis() - pt));
@@ -3705,12 +6585,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             long now = System.currentTimeMillis();
             YtInfoCache cached = ytInfoCache.get(videoId);
             if (!forceRefresh && cached != null && cached.info != null
-                    && now - cached.at < 10 * 60 * 1000L) {
+                    && now - cached.at < 60 * 60 * 1000L) {
                 log("yt-dlp info cache hit " + videoId);
                 return cached.info;
             }
-            // 디스크 캐시: 앱을 다시 켜도 30분 안에는 추출을 반복하지 않는다.
-            // 스트림 주소는 수 시간 유효하므로 30분 재사용은 안전하다.
+            // 디스크 캐시: 앱을 다시 켜도 3시간 안에는 추출을 반복하지 않는다.
+            // 스트림 주소는 수 시간 유효하고, 만료됐으면 검증 실패 시 재추출한다.
             if (!forceRefresh) {
                 JSONObject disk = ytInfoDiskLoad(videoId);
                 if (disk != null) {
@@ -3730,6 +6610,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             args.add("--extractor-retries"); args.add("1");
             args.add("--no-write-comments"); args.add("--no-write-thumbnail");
             args.add("--no-write-description"); args.add("--no-write-info-json");
+            args.add("--no-write-playlist-metafiles"); args.add("--no-write-subs");
+            args.add("--no-write-auto-subs"); args.add("--no-write-annotations");
             args.add("https://www.youtube.com/watch?v=" + videoId);
             YtRunResult r = runYtDlp(args, task, null, 30000);
             String json = r.out.trim();
@@ -3755,7 +6637,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private JSONObject ytInfoDiskLoad(String videoId) {
         try {
             File f = ytInfoDiskFile(videoId);
-            if (!f.isFile() || System.currentTimeMillis() - f.lastModified() > 30 * 60 * 1000L)
+            if (!f.isFile() || System.currentTimeMillis() - f.lastModified() > 180 * 60 * 1000L)
                 return null;
             String text = new String(java.nio.file.Files.readAllBytes(f.toPath()),
                 StandardCharsets.UTF_8);
@@ -3845,10 +6727,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private boolean ytVerifyHttpsRange(String url, long size, String label) {
         if (url == null || url.isEmpty()) return false;
-        long[] starts;
-        if (size > 3 * 1048576L) starts = new long[]{0, size / 2, Math.max(0, size - 1048576L)};
-        else if (size > 1048576L) starts = new long[]{0, Math.max(0, size - 1048576L)};
-        else starts = new long[]{0};
+        // 시작 구간만 확인한다. 중간·끝 구간 검증은 재생 시작을 늦추기만 했고,
+        // 중간 끊김은 워치독·폴백이 잡는다.
+        long[] starts = new long[]{0};
         String[] holder = new String[]{url};
         for (long start : starts) {
             try {
@@ -3897,7 +6778,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 : ytVerifyHttpsRange(g[0], fvSize, "video " + videoId);
         });
         Thread ta = null;
-        if (g[1] != null && !g[1].isEmpty()) {
+        boolean bothHls = g[0].toLowerCase(java.util.Locale.US).contains(".m3u8")
+            && g[1] != null && g[1].toLowerCase(java.util.Locale.US).contains(".m3u8");
+        // 영상·음원이 둘 다 HLS면 같은 CDN이라 영상 매니페스트 확인으로 충분하다.
+        if (g[1] != null && !g[1].isEmpty() && !bothHls) {
             ta = new Thread(() -> {
                 boolean hls = g[1].toLowerCase(java.util.Locale.US).contains(".m3u8");
                 oks[1] = hls ? ytVerifyHls(g[1], "audio " + videoId)
@@ -3990,10 +6874,15 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 ytInfoInvalidate(videoId);
                 return null;
             }
-            if (!ytVerifyPlayPick(g, videoId)) {
-                ytLastError = "yt-dlp: 고른 스트림이 열리지 않아요";
+            // 캐시 히트 경로는 검증을 생략해 클릭 지연을 줄인다. 주소가 만료됐으면
+            // 워치독이 재추출로 전환한다.
+            boolean fromCache = ytInfoCache.containsKey(videoId);
+            if (!fromCache && !ytVerifyPlayPick(g, videoId)) {
+                // 캐시 주소가 만료된 경우일 수 있어 한 번만 새로 추출해 다시 고른다.
+                log("yt-dlp pick verify fail, refresh once " + videoId);
                 ytInfoInvalidate(videoId);
-                log("yt-dlp pick verify fail " + videoId);
+                if (!forceRefresh) return ytDlpFetchStream(videoId, true);
+                ytLastError = "yt-dlp: 고른 스트림이 열리지 않아요";
                 return null;
             }
             ytDlpPlayError = "";
@@ -4098,7 +6987,35 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 .setNegativeButton("닫기", null).show());
         });
     }
-    private void ytPlay(String videoId, String label) { int sess = ++ytSession; ytPlayAttempt(videoId, label, -1, sess); }
+    private void ytPrefetchFast(String videoId) {
+        try {
+            YtFastCache c = ytFastCache.get(videoId);
+            if (c != null && System.currentTimeMillis() - c.at < 30 * 60 * 1000L) return;
+            long pt = System.currentTimeMillis();
+            String[] g = ytFetchStream(videoId, "IOS", "20.10.4");
+            if (g == null || g[0] == null || !g[0].contains(".m3u8")) {
+                String[] ga = ytFetchStream(videoId, "ANDROID", "20.10.38");
+                if (ga != null && ga[0] != null && (g == null || g[0] == null)) g = ga;
+            }
+            if (g != null && g[0] != null) {
+                YtFastCache e = new YtFastCache(); e.g = g; e.at = System.currentTimeMillis();
+                ytFastCache.put(videoId, e);
+                log("yt fast prefetch done " + videoId + " ms=" + (System.currentTimeMillis() - pt));
+            }
+        } catch (Throwable ignored) {}
+    }
+    private String[] ytFastCached(String videoId) {
+        YtFastCache c = ytFastCache.get(videoId);
+        if (c != null && c.g != null && System.currentTimeMillis() - c.at < 30 * 60 * 1000L)
+            return c.g;
+        return null;
+    }
+    private void ytPlay(String videoId, String label) {
+        ytClickAtMs = System.currentTimeMillis(); ytStartLogged = false;
+        int sess = ++ytSession; ytStallSwitches = 0; ytLastSwitchAt = 0;
+        ytStallPos = -1; ytStallSince = System.currentTimeMillis();
+        ytPlayAttempt(videoId, label, -1, sess);
+    }
     private void ytPlayAttempt(String videoId, String label, int fromAttempt, int sess) {
         // 웹뷰 없이 스트림 화면만 받아 mpv로 재생한다.
         // 워치독이 여러 클라이언트를 끝없이 돌지 않게 시도 횟수를 제한한다.
@@ -4107,18 +7024,103 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             List<String> errors = new ArrayList<>();
             if (fromAttempt < 0 || fromAttempt == 100) {
                 boolean refresh = fromAttempt == 100;
-                String[] g = ytDlpFetchStream(videoId, refresh);
+                // 빠른 경로 경합: Innertube는 1~2초면 응답하지만 adaptive 음원이
+                // 1MB 뒤 403으로 끊길 수 있어, 영상+음원이 한 파일인 progressive
+                // 포맷이 있을 때만 먼저 재생한다. 없으면 yt-dlp HLS를 기다린다.
+                final String[][] raceBox = new String[1][];
+                final java.util.concurrent.CountDownLatch raceLatch =
+                    new java.util.concurrent.CountDownLatch(1);
+                if (!refresh) {
+                    String[] cachedFast = ytFastCached(videoId);
+                    if (cachedFast != null) {
+                        raceBox[0] = cachedFast;
+                        log("yt fast-path cache hit " + videoId
+                            + " clickMs=" + (System.currentTimeMillis() - ytClickAtMs));
+                        raceLatch.countDown();
+                    } else {
+                        // ANDROID·IOS를 병렬로 경합한다. adaptive 영상+음원도
+                        // 릴레이(1MB 청크)로 먼저 재생을 시작하고, 막히면
+                        // 워치독이 yt-dlp HLS로 전환한다.
+                        for (String[] cl : new String[][]{{"ANDROID", "20.10.38"}, {"IOS", "20.10.4"}}) {
+                            Thread fast = new Thread(() -> {
+                                try {
+                                    String[] fg = ytFetchStream(videoId, cl[0], cl[1]);
+                                    if (fg != null && fg[0] != null
+                                            && (fg[1] != null || (fg[4] != null && fg[0].equals(fg[4])))) {
+                                        synchronized (raceBox) {
+                                            if (raceBox[0] == null
+                                                    || (fg[0].contains(".m3u8")
+                                                        && !raceBox[0][0].contains(".m3u8")))
+                                                raceBox[0] = fg;
+                                        }
+                                        YtFastCache e = new YtFastCache();
+                                        e.g = fg; e.at = System.currentTimeMillis();
+                                        ytFastCache.put(videoId, e);
+                                        log("yt fast-path ready " + cl[0] + " " + videoId
+                                            + " clickMs=" + (System.currentTimeMillis() - ytClickAtMs));
+                                    }
+                                } catch (Throwable ignored) {}
+                                raceLatch.countDown();
+                            });
+                            fast.setDaemon(true); fast.start();
+                        }
+                    }
+                } else raceLatch.countDown();
+                // yt-dlp 추출은 별도 스레드에서 돌리고, 빠른 경로가 먼저
+                // 준비되면 그쪽으로 재생한다. 추출 결과는 캐시에 남아
+                // 다운로드·다음 재생이 재사용한다.
+                final String[][] dlpBox = new String[1][];
+                final java.util.concurrent.CountDownLatch dlpLatch =
+                    new java.util.concurrent.CountDownLatch(1);
+                Thread dlp = new Thread(() -> {
+                    try { dlpBox[0] = ytDlpFetchStream(videoId, refresh); }
+                    catch (Throwable ignored) {}
+                    dlpLatch.countDown();
+                });
+                dlp.setDaemon(true); dlp.start();
+                String[] g = null; String raceClient = "YTDLP";
+                long raceStart = System.currentTimeMillis();
+                long raceDeadline = raceStart + 40000;
+                boolean fastWasCached = raceBox[0] != null;
+                while (System.currentTimeMillis() < raceDeadline) {
+                    if (sess != ytSession) { hideProgress(); return; }
+                    long elapsed = System.currentTimeMillis() - raceStart;
+                    if (dlpLatch.getCount() == 0 && dlpBox[0] != null) { g = dlpBox[0]; break; }
+                    if (raceBox[0] != null) {
+                        boolean raceHls = raceBox[0][0] != null && raceBox[0][0].contains(".m3u8");
+                        // 빠른 경로 adaptive/progressive는 속도 제한으로 끊기기 쉽다.
+                        // yt-dlp 정보가 캐시에 있으면 HLS가 곧 준비되니 잠깐 기다리고,
+                        // 캐시가 없어도 조회 직후면 iOS HLS 도착까지 짧게만 기다린다.
+                        boolean waitDlp = !raceHls && dlpLatch.getCount() > 0
+                            && ((ytInfoCache.containsKey(videoId) && elapsed < 4000)
+                                || (!fastWasCached && elapsed < 2500));
+                        if (!waitDlp) {
+                            g = raceBox[0];
+                            raceClient = g.length > 7 && g[7] != null ? g[7] : "ANDROID";
+                            break;
+                        }
+                    }
+                    if (dlpLatch.getCount() == 0 && raceBox[0] == null
+                            && elapsed > 2500) { g = dlpBox[0]; break; }
+                    try { Thread.sleep(60); } catch (InterruptedException ignored) {}
+                }
+                if (g != null && raceBox[0] != null && g == dlpBox[0])
+                    log("yt race prefer yt-dlp HLS over fast " + videoId
+                        + " ms=" + (System.currentTimeMillis() - raceStart));
+                if (g == null && dlpLatch.getCount() == 0) g = dlpBox[0];
                 if (sess != ytSession) { hideProgress(); return; }
                 if (g != null && g[0] != null) {
                     hideProgress();
                     final String[] gg = g;
-                    final int nextAttempt = refresh ? -2 : -1;
+                    final int nextAttempt = refresh ? -2
+                        : ("YTDLP".equals(raceClient) ? -1 : -3);
+                    final String raceClientF = raceClient;
                     runOnUiThread(() -> {
                         if (sess != ytSession) return;
                         ytRetryVideo = gg[2] == null ? "" : gg[2];
                         ytRetryAudio = gg[1] == null ? "" : gg[1];
                         ytRetryId = videoId; ytRetryTitle = gg[3];
-                        ytPlayStream(videoId, gg[3], gg[0], gg[1], nextAttempt, sess, "YTDLP");
+                        ytPlayStream(videoId, gg[3], gg[0], gg[1], nextAttempt, sess, raceClientF);
                     });
                     return;
                 }
@@ -4277,21 +7279,31 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     if (br > bestBr) { bestBr = br; audio = url; audioSize = contentLength; }
                 }
             }
-            String main = prog != null ? prog : (v720 != null ? v720 : v1080);
+            // iOS 클라이언트는 HLS 매니페스트를 준다. adaptive/progressive는
+            // 속도 제한에 걸려 재생 중 끊기기 쉬워, HLS가 있으면 그쪽을 쓴다.
+            String hlsManifest = sd.optString("hlsManifestUrl");
+            boolean useHls = hlsManifest != null && hlsManifest.contains(".m3u8");
+            String main = useHls ? hlsManifest
+                : prog != null ? prog : (v720 != null ? v720 : v1080);
             if (main == null) { ytLastError = "직접 URL 없음 (서명 필요)"; return null; }
-            log("yt stream ok prog=" + (prog != null) + " 720=" + best720 + " 1080=" + best1080 + " audio=" + (audio != null));
-            long mainSize = prog != null ? progSize : (v720 != null ? v720Size : v1080Size);
-            return new String[]{main, prog != null ? null : audio,
-                (v1080 != null && !v1080.equals(main)) ? v1080 : null, title, prog, v720, audio,
-                clientName, mainSize + "," + (prog != null ? 0 : audioSize)};
+            log("yt stream ok hls=" + useHls + " prog=" + (prog != null) + " 720=" + best720 + " 1080=" + best1080 + " audio=" + (audio != null));
+            long mainSize = useHls ? 0 : prog != null ? progSize : (v720 != null ? v720Size : v1080Size);
+            return new String[]{main, (useHls || prog != null) ? null : audio,
+                (v1080 != null && !v1080.equals(main)) ? v1080 : null, title,
+                useHls ? hlsManifest : prog, v720, audio,
+                clientName, mainSize + "," + ((useHls || prog != null) ? 0 : audioSize)};
         } catch (Exception e) { ytLastError = String.valueOf(e.getMessage()); log("yt stream fail " + clientName + " " + e); return null; }
     }
     private void ytPlayStream(String videoId, String title, String vUrl, String aUrl, int attempt, int sess, String uaKind) {
         if (sess != ytSession) return;
         final int generation = ++ytPlayGeneration;
+        ytAttemptCur = attempt; ytStallPos = -1;
+        ytStallSince = System.currentTimeMillis();
         currentYtId = videoId; currentUaKind = uaKind;
         log("yt play attempt=" + attempt + " gen=" + generation
-            + " client=" + uaKind + " id=" + videoId);
+            + " client=" + uaKind + " id=" + videoId
+            + " clickToDispatchMs=" + (ytClickAtMs > 0
+                ? System.currentTimeMillis() - ytClickAtMs : -1));
         try {
             MPVLib.INSTANCE.setOptionString("user-agent", ytUa(uaKind, "20.10.38"));
             MPVLib.INSTANCE.setOptionString("audio-file", "");
@@ -4307,7 +7319,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         playItem(streamItem);
         currentPath = it.path; currentKey = "yt:" + videoId;
         pendingRecent = it;
-        resumeSeekMs = resumeFor(it.path);
+        resumeSeekMs = ytSwitchResumeMs > 0 ? ytSwitchResumeMs : resumeFor(it.path);
+        ytSwitchResumeMs = 0;
         showControls();
         handler.postDelayed(this::showControls, 600);
         // 최신 세대 워치독 하나만 동작한다. 예전 워치독이 쌓여 클라이언트를
@@ -4317,17 +7330,40 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     || currentPath == null || !currentPath.contains(videoId)
                     || durationMs > 0) return;
             log("yt watchdog attempt=" + attempt + " gen=" + generation);
+            if (attempt == -3) {
+                // 빠른 경로가 시작되지 않으면 yt-dlp HLS로 전환한다.
+                ytFastCache.remove(videoId);
+                ytPlayAttempt(videoId, title, 100, sess);
+                return;
+            }
             ytInfoInvalidate(videoId);
-            if (attempt == -1) {
-                // yt-dlp 스트림이 안 잡히면 전체 재추출(수 초)을 반복하지 않고
-                // ANDROID 클라이언트 1회로 바로 넘어간다. 재추출 반복이
-                // "아예 안 될 정도" 지연의 원인이었다.
+            if (attempt == -1 || attempt == -2) {
+                // yt-dlp/재추출 HLS가 안 잡히면 실패 창 전에 ANDROID로 넘어간다.
+                log("yt fallback to ANDROID attempt=" + attempt + " " + videoId);
                 ytPlayAttempt(videoId, title, 0, sess);
+            } else if (attempt >= 0 && attempt < YT_CLIENTS.length - 1) {
+                log("yt fallback to next client attempt=" + attempt + " " + videoId);
+                ytPlayAttempt(videoId, title, attempt + 1, sess);
             } else {
                 ytPlayFinalFail(videoId, title, sess,
                     "재생 스트림이 시간 안에 열리지 않았어요.");
             }
         }, 8000);
+        if (attempt == -3) {
+            // 빠른 경로가 시작 뒤 1MB 경계 등에서 멈추면 위치를 이어받아
+            // yt-dlp HLS로 전환한다.
+            handler.postDelayed(() -> {
+                if (sess != ytSession || generation != ytPlayGeneration
+                        || currentPath == null || !currentPath.contains(videoId)
+                        || !wantPlay || paused) return;
+                if (durationMs > 0 && positionMs < 3000) {
+                    log("yt fast-path stall switch " + videoId + " pos=" + positionMs);
+                    ytFastCache.remove(videoId);
+                    ytSwitchResumeMs = positionMs;
+                    ytPlayAttempt(videoId, title, 100, sess);
+                }
+            }, 25000);
+        }
     }
 
     // ---------- 다운로드 (유튜브·NAS 공통) ----------
@@ -4872,7 +7908,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         {"claude", "Claude (유료 · 개인 API 키)", "claude", "https://api.anthropic.com/v1/messages", "claude-sonnet-4-20250514"},
         {"gemini", "Gemini (유료 · 개인 API 키)", "gemini", "", "gemini-2.5-flash"},
         {"grok", "Grok (유료 · 개인 API 키)", "openai", "https://api.x.ai/v1/chat/completions", "grok-3-mini"},
-        {"perplexity", "Perplexity (유료 · 개인 API 키)", "openai", "https://api.perplexity.ai/chat/completions", "sonar"}};
+        {"zhipu", "Zhipu GLM-4-Flash (개인 API 키)", "openai", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash"}};
     private void showAiMenu() {
         String[] items = {"AI 한국어 번역 (모델 10종)", "자막 · 토렌트 검색", "저장 위치 설정"};
         pretty().setTitle("AI 자막 · 자막 받기 · 토렌트 받기").setItems(items, (d, w) -> {
@@ -4899,68 +7935,284 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         try (FileOutputStream o = new FileOutputStream(f)) { o.write(text.getBytes(StandardCharsets.UTF_8)); }
         return f.getAbsolutePath();
     }
+    /* v1.8.3 맥락 번역 헬퍼: 분류(효과음/한국어/가사)·파일명 파싱·프롬프트 조립.
+       작품 정보는 파일 경로 키잉으로 저장해 다음 영화에 따라붙지 않는다. */
+    private boolean isLlmKind(String kind) { return "openai".equals(kind) || "claude".equals(kind) || "gemini".equals(kind); }
+    private String classifyCue(String text, boolean translateLyrics) {
+        String[] lines = text.split("\n");
+        boolean allFx = true; boolean any = false;
+        for (String l : lines) { String t = l.trim(); if (t.isEmpty()) continue; any = true;
+            if (!t.matches("^[\\[\\(【<][^\\]\\)】>]*[\\]\\)】>]$")) allFx = false; }
+        if (!any || allFx) return "keep";
+        if (!translateLyrics && (text.contains("♪") || text.contains("♫") || text.contains("♬"))) return "keep";
+        String letters = text.replaceAll("<[^>]+>", "").replaceAll("[^A-Za-z\\uAC00-\\uD7A3]", "");
+        if (!letters.isEmpty()) {
+            int hangul = 0;
+            for (char ch : letters.toCharArray()) if (ch >= '\uAC00' && ch <= '\uD7A3') hangul++;
+            if ((double) hangul / letters.length() >= 0.6) return "keep";
+        }
+        return "translate";
+    }
+    private String buildAiSystem(JSONObject ctx) {
+        StringBuilder sys = new StringBuilder("Translate subtitle cues to natural spoken Korean. Preserve cue numbers, timestamps, line breaks and SRT format exactly. Output only the translated SRT. Keep every cue number and timestamp exactly as given; do not add, drop, merge or reorder cues. Use consistent names and terms throughout.");
+        if (ctx != null) {
+            StringBuilder parts = new StringBuilder();
+            String[][] map = {{"title", "Work title"}, {"genre", "Genre"}, {"synopsis", "Synopsis / background"},
+                {"characters", "Characters (keep name spellings consistent; reflect speech style and relationships)"},
+                {"glossary", "Glossary / terms to use exactly"}, {"rules", "Dialogue rules (honorifics, tone, catchphrases)"}};
+            for (String[] m : map) { String v = ctx.optString(m[0]).trim(); if (!v.isEmpty()) parts.append(m[1]).append(": ").append(v).append("\n"); }
+            if (parts.length() > 0) sys.append("\n\nWork context for this translation:\n").append(parts);
+        }
+        return sys.toString();
+    }
+    private String[] parseMediaFilename(String name) { // {title, year}
+        String base = name == null ? "" : name;
+        base = base.replaceFirst("(?i)\\.[a-z0-9]{2,5}$", "").replaceFirst("(?i)\\.(ko|kor|korean|en|eng)$", "");
+        String year = "";
+        Matcher ym = Pattern.compile("\\b(19\\d{2}|20\\d{2})\\b").matcher(base);
+        if (ym.find()) year = ym.group(1);
+        String t = base.replaceAll("[._]+", " ").replaceAll("[\\[\\](){}]", " ");
+        Matcher se = Pattern.compile("(?i)\\bS\\d{1,2}[ ]?E\\d{1,3}\\b").matcher(t);
+        if (se.find()) t = t.substring(0, se.start());
+        if (!year.isEmpty() && t.indexOf(year) > 0) t = t.substring(0, t.indexOf(year));
+        java.util.Set<String> stop = new HashSet<>(java.util.Arrays.asList(
+            "2160p","1080p","720p","480p","4k","uhd","hdr","bluray","bdrip","webrip","web-dl","webdl","hdtv","dvdrip",
+            "x264","x265","h264","h265","hevc","av1","aac","ac3","dts","atmos","multi","dual","subbed","proper","repack","amzn","nf"));
+        StringBuilder title = new StringBuilder();
+        for (String tok : t.split("[\\s-]+")) {
+            if (tok.isEmpty()) continue;
+            if (stop.contains(tok.toLowerCase(java.util.Locale.ROOT))) break;
+            if (tok.matches("(?i)S\\d{1,2}E\\d{1,3}")) break;
+            if (title.length() > 0) title.append(' ');
+            title.append(tok);
+        }
+        return new String[]{title.toString().trim(), year};
+    }
     private void showAiTranslate() {
         String[] labels = new String[AI_MODELS.length];
         for (int i = 0; i < AI_MODELS.length; i++) labels[i] = AI_MODELS[i][1];
         pretty().setTitle("번역 모델").setItems(labels, (d, w) -> {
             String[] model = AI_MODELS[w];
+            boolean llm = isLlmKind(model[2]);
             LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(16), dp(8), dp(16), 0);
             EditText key = field(box, "개인 API 키 (앱에 포함하지 않고 이 기기에만 저장)", prefs.getString("apiKey_" + model[0], ""), true);
             EditText key2 = "papago".equals(model[2]) ? field(box, "Papago Client Secret", prefs.getString("apiKey2_papago", ""), true) : null;
+            // Zhipu 주소 선택(중국 본토/국제 z.ai) — 키는 공유, 주소만 선택
+            final String[] zhipuEp = {prefs.getString("zhipuEndpoint", "cn")};
+            if ("zhipu".equals(model[0])) {
+                Button epBtn = new Button(this); epBtn.setAllCaps(false);
+                Runnable syncEp = () -> epBtn.setText("Zhipu 주소: " + ("intl".equals(zhipuEp[0]) ? "국제 (api.z.ai)" : "중국 본토 (open.bigmodel.cn)") + " — 눌러서 전환");
+                syncEp.run();
+                epBtn.setOnClickListener(v -> { zhipuEp[0] = "intl".equals(zhipuEp[0]) ? "cn" : "intl";
+                    prefs.edit().putString("zhipuEndpoint", zhipuEp[0]).apply(); syncEp.run(); });
+                box.addView(epBtn);
+            }
+            // 작품 정보(맥락) 접이식 섹션 — 평소 접힘
+            JSONObject savedCtx;
+            try { savedCtx = new JSONObject(prefs.getString("aiContext:" + currentPath, "{}")); } catch (Exception e) { savedCtx = new JSONObject(); }
+            final JSONObject ctx0 = savedCtx;
+            Button ctxHead = new Button(this); ctxHead.setAllCaps(false);
+            ctxHead.setText(llm ? "▸ 작품 정보 (맥락 번역)" : "작품 정보는 LLM 모델에서만 적용돼요 (제외 규칙은 적용)");
+            box.addView(ctxHead);
+            LinearLayout ctxBox = new LinearLayout(this); ctxBox.setOrientation(LinearLayout.VERTICAL);
+            ctxBox.setVisibility(View.GONE);
+            EditText ctxTitle = field(ctxBox, "작품명", ctx0.optString("title"), false);
+            EditText ctxGenre = field(ctxBox, "장르 (예: SF, 로맨스)", ctx0.optString("genre"), false);
+            EditText ctxSynopsis = fieldMulti(ctxBox, "줄거리·배경", ctx0.optString("synopsis"));
+            EditText ctxChars = fieldMulti(ctxBox, "등장인물 (이름(역할), 말투·관계)", ctx0.optString("characters"));
+            EditText ctxGloss = fieldMulti(ctxBox, "용어 메모", ctx0.optString("glossary"));
+            EditText ctxRules = fieldMulti(ctxBox, "대화 규칙 (존댓말/반말, 호칭)", ctx0.optString("rules"));
+            EditText tmdbKey = field(ctxBox, "TMDB 개인 키 (이 기기에만 저장)", prefs.getString("tmdbKey", ""), true);
+            Button tmdbBtn = new Button(this); tmdbBtn.setAllCaps(false); tmdbBtn.setText("TMDB에서 자동 채움");
+            TextView tmdbStatus = new TextView(this); tmdbStatus.setTextSize(12); tmdbStatus.setTextColor(mutedColor());
+            ctxBox.addView(tmdbBtn); ctxBox.addView(tmdbStatus);
+            box.addView(ctxBox);
+            if (llm) ctxHead.setOnClickListener(v -> {
+                boolean open = ctxBox.getVisibility() != View.VISIBLE;
+                ctxBox.setVisibility(open ? View.VISIBLE : View.GONE);
+                ctxHead.setText((open ? "▾" : "▸") + " 작품 정보 (맥락 번역)");
+            }); else ctxHead.setEnabled(false);
+            tmdbBtn.setOnClickListener(v -> {
+                String tk = tmdbKey.getText().toString().trim();
+                if (tk.isEmpty()) { tmdbStatus.setText("TMDB 개인 키를 입력하면 자동으로 채울 수 있어요. 키 없이 직접 입력해도 돼요."); return; }
+                prefs.edit().putString("tmdbKey", tk).apply();
+                String[] parsed = parseMediaFilename(currentTitle);
+                if (parsed[0].isEmpty()) { tmdbStatus.setText("파일명에서 작품명을 찾지 못했어요. 직접 입력해 주세요."); return; }
+                tmdbStatus.setText("TMDB에서 찾는 중…");
+                bg.execute(() -> { try {
+                    boolean bearer = tk.startsWith("eyJ") || tk.length() > 60;
+                    Map<String, String> h = new HashMap<>(); h.put("Accept", "application/json");
+                    if (bearer) h.put("Authorization", "Bearer " + tk);
+                    java.util.function.Function<String, String> withKey = u -> bearer ? u
+                        : u + (u.contains("?") ? "&" : "?") + "api_key=" + enc(tk);
+                    String q = "query=" + enc(parsed[0]) + "&language=ko-KR&include_adult=false"
+                        + (parsed[1].isEmpty() ? "" : "&year=" + parsed[1]);
+                    Resp r = http("GET", withKey.apply("https://api.themoviedb.org/3/search/multi?" + q), h, null, 20000);
+                    JSONObject data = new JSONObject(r.body);
+                    if (r.code != 200) { runOnUiThread(() -> tmdbStatus.setText("TMDB 조회 실패(" + r.code + "). 키를 확인해 주세요.")); return; }
+                    JSONArray results = data.optJSONArray("results");
+                    JSONObject hit = null;
+                    if (results != null) for (int i = 0; i < results.length(); i++) {
+                        JSONObject o = results.optJSONObject(i);
+                        if (o != null && ("movie".equals(o.optString("media_type")) || "tv".equals(o.optString("media_type")))) { hit = o; break; }
+                    }
+                    if (hit == null) { runOnUiThread(() -> tmdbStatus.setText("\"" + parsed[0] + "\" 작품을 찾지 못했어요. 직접 입력해 주세요.")); return; }
+                    String kind = hit.optString("media_type");
+                    Resp dr = http("GET", withKey.apply("https://api.themoviedb.org/3/" + kind + "/" + hit.optLong("id")
+                        + "?language=ko-KR&append_to_response=credits"), h, null, 20000);
+                    JSONObject det = new JSONObject(dr.body);
+                    String title = !det.optString("title").isEmpty() ? det.optString("title")
+                        : !det.optString("name").isEmpty() ? det.optString("name") : parsed[0];
+                    String date = !det.optString("release_date").isEmpty() ? det.optString("release_date") : det.optString("first_air_date");
+                    String year = date.length() >= 4 ? date.substring(0, 4) : parsed[1];
+                    StringBuilder genre = new StringBuilder();
+                    JSONArray genres = det.optJSONArray("genres");
+                    if (genres != null) for (int i = 0; i < genres.length(); i++) {
+                        if (genre.length() > 0) genre.append(", ");
+                        genre.append(genres.optJSONObject(i).optString("name"));
+                    }
+                    StringBuilder cast = new StringBuilder();
+                    JSONObject credits = det.optJSONObject("credits");
+                    JSONArray castArr = credits == null ? null : credits.optJSONArray("cast");
+                    if (castArr != null) for (int i = 0; i < Math.min(10, castArr.length()); i++) {
+                        JSONObject c = castArr.optJSONObject(i); if (c == null) continue;
+                        if (cast.length() > 0) cast.append(", ");
+                        cast.append(c.optString("name"));
+                        if (!c.optString("character").isEmpty()) cast.append("(").append(c.optString("character")).append(")");
+                    }
+                    String synopsis = det.optString("overview");
+                    runOnUiThread(() -> {
+                        ctxTitle.setText(title);
+                        if (genre.length() > 0) ctxGenre.setText(genre.toString());
+                        if (!synopsis.isEmpty()) ctxSynopsis.setText(synopsis);
+                        if (cast.length() > 0) ctxChars.setText(cast.toString());
+                        tmdbStatus.setText("채웠어요: " + title + (year.isEmpty() ? "" : " (" + year + ")") + " — 맞는지 확인하고 필요하면 고치세요.");
+                    });
+                } catch (Exception e) { runOnUiThread(() -> tmdbStatus.setText("TMDB 연결 실패: " + e.getMessage())); } });
+            });
+            CheckBox lyricsChk = new CheckBox(this);
+            lyricsChk.setText("노래 가사(♪)도 번역 (효과음·한국어 줄은 원본 유지)");
+            lyricsChk.setChecked(prefs.getBoolean("aiTranslateLyrics", true));
+            lyricsChk.setTextColor(textColor());
+            box.addView(lyricsChk);
+            ScrollView scroll = new ScrollView(this); scroll.addView(box);
             pretty().setTitle(model[1]).setMessage(cues.isEmpty() ? "먼저 자막을 불러오세요. (자막 버튼 또는 OpenSubtitles)" : "현재 자막 " + cues.size() + "줄을 한국어로 번역해요.")
-                .setView(box)
-                .setPositiveButton("AI 한국어 번역", (d2, w2) -> { prefs.edit().putString("apiKey_" + model[0], key.getText().toString().trim())
-                        .putString("apiKey2_papago", key2 == null ? "" : key2.getText().toString().trim()).apply();
-                    aiTranslate(model, key.getText().toString().trim(), key2 == null ? "" : key2.getText().toString().trim()); })
+                .setView(scroll)
+                .setPositiveButton("AI 한국어 번역", (d2, w2) -> {
+                    prefs.edit().putString("apiKey_" + model[0], key.getText().toString().trim())
+                        .putString("apiKey2_papago", key2 == null ? "" : key2.getText().toString().trim())
+                        .putBoolean("aiTranslateLyrics", lyricsChk.isChecked()).apply();
+                    JSONObject ctx = new JSONObject();
+                    try {
+                        if (!ctxTitle.getText().toString().trim().isEmpty()) ctx.put("title", ctxTitle.getText().toString().trim());
+                        if (!ctxGenre.getText().toString().trim().isEmpty()) ctx.put("genre", ctxGenre.getText().toString().trim());
+                        if (!ctxSynopsis.getText().toString().trim().isEmpty()) ctx.put("synopsis", ctxSynopsis.getText().toString().trim());
+                        if (!ctxChars.getText().toString().trim().isEmpty()) ctx.put("characters", ctxChars.getText().toString().trim());
+                        if (!ctxGloss.getText().toString().trim().isEmpty()) ctx.put("glossary", ctxGloss.getText().toString().trim());
+                        if (!ctxRules.getText().toString().trim().isEmpty()) ctx.put("rules", ctxRules.getText().toString().trim());
+                    } catch (Exception ignored) {}
+                    if (!currentPath.isEmpty())
+                        prefs.edit().putString("aiContext:" + currentPath, ctx.toString()).apply();
+                    aiTranslate(model, key.getText().toString().trim(),
+                        key2 == null ? "" : key2.getText().toString().trim(),
+                        llm ? ctx : null, lyricsChk.isChecked(), zhipuEp[0]); })
                 .setNegativeButton("닫기", null).show();
         }).setNegativeButton("닫기", null).show();
     }
-    private void aiTranslate(String[] model, String apiKey, String apiKey2) {
+    private void aiTranslate(String[] model, String apiKey, String apiKey2, JSONObject context, boolean translateLyrics, String zhipuEndpoint) {
+        if (aiRunning) { toast("이미 번역이 진행 중이에요. 중단하거나 끝난 뒤 다시 눌러주세요."); return; }
         if (cues.isEmpty()) { toast("번역할 자막을 먼저 불러오세요."); showSearchMenu(); return; }
-        if (apiKey.isEmpty() && !"libre".equals(model[2])) { toast(model[1] + " 개인 API 키를 입력해 주세요. 키는 이 기기에만 저장돼요."); return; }
+        if (apiKey.isEmpty() && !"libre".equals(model[2])) { toast(model[1] + " 개인 API 키를 입력해 주세요. 키는 이 기기에만 저장돼요. 키를 넣은 뒤 다시 눌러주세요."); return; }
         if ("papago".equals(model[2]) && apiKey2.isEmpty()) { toast("Papago는 Client ID와 Client Secret이 둘 다 필요해요."); return; }
-        showProgress(model[1] + " 번역 준비 중… 0%", 0);
+        aiRunning = true; aiCancel = false;
+        showProgress(model[1] + " 번역 준비 중… 0%", 0); showAiCancelBtn();
+        final List<Cue> src = new ArrayList<>(cues);
         bg.execute(() -> { try {
-            String out;
-            if ("papago".equals(model[2]) || "deepl".equals(model[2]) || "libre".equals(model[2])) {
-                List<String> texts = new ArrayList<>(); for (Cue c : cues) texts.add(c.text.replace("\n", " "));
-                List<String> tr = aiTranslateTexts(model, apiKey, apiKey2, texts);
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < cues.size(); i++) sb.append(i + 1).append("\n").append(srtTime(cues.get(i).start)).append(" --> ").append(srtTime(cues.get(i).end)).append("\n").append(i < tr.size() ? tr.get(i) : cues.get(i).text).append("\n\n");
-                out = sb.toString();
-            } else {
-                String srt = cuesToSrt();
-                List<String> chunks = new ArrayList<>(); StringBuilder cur = new StringBuilder();
-                for (String block : srt.split("\n\n")) { if (cur.length() > 0 && cur.length() + block.length() > 6000) { chunks.add(cur.toString()); cur.setLength(0); }
-                    if (cur.length() > 0) cur.append("\n\n"); cur.append(block); }
-                if (cur.length() > 0) chunks.add(cur.toString());
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < chunks.size(); i++) {
-                    final int pct = (int) (i * 95.0 / chunks.size());
-                    runOnUiThread(() -> updateProgress(model[1] + " 번역 중… " + pct + "%", pct));
-                    if (sb.length() > 0) sb.append("\n\n");
-                    sb.append(aiTranslateChunk(model, apiKey, chunks.get(i)).trim());
-                }
-                out = sb.toString();
+            // 제외 규칙: 효과음·이미 한국어·(토글 끔)가사는 원본 유지 재병합
+            List<Integer> todo = new ArrayList<>();
+            List<String> result = new ArrayList<>();
+            for (int i = 0; i < src.size(); i++) {
+                result.add(src.get(i).text);
+                if ("translate".equals(classifyCue(src.get(i).text, translateLyrics))) todo.add(i);
             }
+            int missing = 0;
+            if (!todo.isEmpty() && ("papago".equals(model[2]) || "deepl".equals(model[2]) || "libre".equals(model[2]))) {
+                List<String> texts = new ArrayList<>();
+                for (int i : todo) texts.add(src.get(i).text.replace("\n", " "));
+                List<String> tr = aiTranslateTexts(model, apiKey, apiKey2, texts);
+                for (int k = 0; k < todo.size(); k++) {
+                    if (k < tr.size() && !tr.get(k).trim().isEmpty()) result.set(todo.get(k), tr.get(k));
+                    else missing++;
+                }
+            } else if (!todo.isEmpty()) {
+                String system = buildAiSystem(context);
+                List<List<Integer>> chunks = new ArrayList<>(); List<Integer> cur = new ArrayList<>(); int curLen = 0;
+                for (int i : todo) {
+                    int len = src.get(i).text.length() + 40;
+                    if (!cur.isEmpty() && curLen + len > 6000) { chunks.add(cur); cur = new ArrayList<>(); curLen = 0; }
+                    cur.add(i); curLen += len;
+                }
+                if (!cur.isEmpty()) chunks.add(cur);
+                for (int ci = 0; ci < chunks.size(); ci++) {
+                    if (aiCancel) throw new Exception("__AI_CANCELLED__");
+                    final int pct = (int) (ci * 95.0 / chunks.size());
+                    final int chunkNo = ci + 1;
+                    runOnUiThread(() -> updateProgress(model[1] + " 번역 중… " + chunkNo + "/" + chunks.size() + "구간 · " + pct + "%", pct));
+                    StringBuilder sb = new StringBuilder();
+                    for (int i : chunks.get(ci)) sb.append(i + 1).append("\n")
+                        .append(srtTime(src.get(i).start)).append(" --> ").append(srtTime(src.get(i).end))
+                        .append("\n").append(src.get(i).text).append("\n\n");
+                    String resp = aiTranslateChunk(model, apiKey, sb.toString(), system, zhipuEndpoint);
+                    // 응답 큐를 타임스탬프로 매칭, 부족하면 원본 유지+표시
+                    Map<String, String> byStart = new HashMap<>();
+                    List<String> ordered = new ArrayList<>();
+                    Matcher m = Pattern.compile("(\\d+:\\d+:\\d+[,.]\\d+)\\s*-->\\s*\\d+:\\d+:\\d+[,.]\\d+[^\\n]*\\n([\\s\\S]*?)(?=\\n\\n|$)").matcher(resp.replace("\r\n", "\n"));
+                    while (m.find()) { byStart.put(m.group(1).replace('.', ','), m.group(2).trim()); ordered.add(m.group(2).trim()); }
+                    int ord = 0;
+                    for (int i : chunks.get(ci)) {
+                        String got = byStart.get(srtTime(src.get(i).start));
+                        if (got == null && ord < ordered.size()) got = ordered.get(ord);
+                        ord++;
+                        if (got != null && !got.isEmpty()) result.set(i, got); else missing++;
+                    }
+                }
+            }
+            if (aiCancel) throw new Exception("__AI_CANCELLED__");
+            StringBuilder outSb = new StringBuilder();
+            for (int i = 0; i < src.size(); i++) outSb.append(i + 1).append("\n")
+                .append(srtTime(src.get(i).start)).append(" --> ").append(srtTime(src.get(i).end))
+                .append("\n").append(result.get(i)).append("\n\n");
+            String out = outSb.toString();
             if (out.trim().isEmpty()) throw new Exception("응답이 비어 있어요.");
             runOnUiThread(() -> updateProgress("번역 자막 저장 중… 98%", 98));
-            String file = writeSubtitle("ai", "ai-subtitle-ko.srt", out);
-            runOnUiThread(() -> { parseSubtitleText(out, "ai-subtitle-ko.srt"); updateProgress("AI 한국어 번역 완료 · 100%", 100); });
+            String base = currentTitle == null ? "" : currentTitle.replaceFirst("(?i)\\.[^.]+$", "");
+            String fileName = base.isEmpty() ? "ai-subtitle-ko.srt" : base + ".ko.srt";
+            String file = writeSubtitle("ai", fileName, out);
+            final int miss = missing;
+            runOnUiThread(() -> { parseSubtitleText(out, fileName);
+                updateProgress("AI 한국어 번역 완료 · 100%" + (miss > 0 ? " 응답이 부족해 " + miss + "줄은 원본을 유지했어요." : ""), 100); });
             handler.postDelayed(this::hideProgress, 800);
-            toast("AI 한국어 자막으로 바꿨어요. 저장: " + file);
-            log("ai translate " + model[0]);
-        } catch (Exception e) { hideProgress(); toast("AI 번역 실패: " + e.getMessage()); } });
+            toast("AI 한국어 자막으로 바꿨어요." + (miss > 0 ? " " + miss + "줄은 원본 유지." : "") + " 저장: " + file);
+            log("ai translate " + model[0] + " cues=" + src.size() + " todo=" + todo.size() + " missing=" + miss);
+        } catch (Exception e) {
+            hideProgress();
+            if ("__AI_CANCELLED__".equals(e.getMessage())) toast("번역을 중단했어요. 부분 결과는 저장하지 않았어요.");
+            else toast("AI 번역 실패: " + e.getMessage());
+        } finally { aiRunning = false; } });
     }
-    private String aiTranslateChunk(String[] model, String apiKey, String chunk) throws Exception {
-        String system = "Translate subtitle cues to natural spoken Korean. Preserve cue numbers, timestamps, line breaks and SRT format exactly. Output only the translated SRT.";
+    private String aiTranslateChunk(String[] model, String apiKey, String chunk, String system, String zhipuEndpoint) throws Exception {
+        // Zhipu 주소 선택: 정적 배열은 건드리지 않고 지역 변수만 교체
+        String url = model[3];
+        if ("zhipu".equals(model[0]))
+            url = "intl".equals(zhipuEndpoint) ? "https://api.z.ai/api/paas/v4/chat/completions"
+                                               : "https://open.bigmodel.cn/api/paas/v4/chat/completions";
         Map<String, String> h = new HashMap<>(); h.put("Content-Type", "application/json");
         if ("openai".equals(model[2])) {
             h.put("Authorization", "Bearer " + apiKey);
             JSONObject body = new JSONObject().put("model", model[4]).put("messages", new JSONArray()
                     .put(new JSONObject().put("role", "system").put("content", system))
                     .put(new JSONObject().put("role", "user").put("content", chunk)));
-            Resp r = http("POST", model[3], h, body.toString(), 120000);
+            Resp r = http("POST", url, h, body.toString(), 120000);
             JSONObject j = new JSONObject(r.body);
             if (r.code != 200) throw new Exception(aiError(model[1], r.code, j));
             return j.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
@@ -4998,7 +8250,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         List<String> out = new ArrayList<>();
         if ("deepl".equals(model[2])) {
             String host = apiKey.toLowerCase().endsWith(":fx") ? "https://api-free.deepl.com" : "https://api.deepl.com";
-            for (int i = 0; i < texts.size(); i += 40) {
+            for (int i = 0; i < texts.size(); i += 40) { if (aiCancel) throw new Exception("__AI_CANCELLED__");
                 StringBuilder body = new StringBuilder();
                 for (int k = i; k < Math.min(texts.size(), i + 40); k++) body.append("text=").append(enc(texts.get(k).isEmpty() ? " " : texts.get(k))).append("&");
                 body.append("target_lang=KO");
@@ -5014,7 +8266,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             return out;
         }
         if ("libre".equals(model[2])) {
-            for (int i = 0; i < texts.size(); i += 20) {
+            for (int i = 0; i < texts.size(); i += 20) { if (aiCancel) throw new Exception("__AI_CANCELLED__");
                 JSONArray arr = new JSONArray();
                 for (int k = i; k < Math.min(texts.size(), i + 20); k++) arr.put(texts.get(k).isEmpty() ? " " : texts.get(k));
                 JSONObject body = new JSONObject().put("q", arr).put("source", "auto").put("target", "ko").put("format", "text");
@@ -5032,7 +8284,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             return out;
         }
         // papago
-        for (int i = 0; i < texts.size(); i++) {
+        for (int i = 0; i < texts.size(); i++) { if (aiCancel) throw new Exception("__AI_CANCELLED__");
             String t = texts.get(i);
             if (t.trim().isEmpty()) { out.add(t); continue; }
             Map<String, String> h = new HashMap<>(); h.put("Content-Type", "application/x-www-form-urlencoded");
@@ -5282,7 +8534,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (in != null) { String enc2 = c.getContentEncoding();
             InputStream i2 = (enc2 != null && enc2.toLowerCase().contains("gzip"))
                 ? new java.util.zip.GZIPInputStream(in) : in;
-            try (InputStream i3 = i2) { r.body = new String(readAll(i3), StandardCharsets.UTF_8); } }
+            try (InputStream i3 = i2) { r.bytes = readAll(i3);
+                r.body = new String(r.bytes, StandardCharsets.UTF_8); } }
         return r;
     }
     private void showProgress(String msg, int pct) { runOnUiThread(() -> {
@@ -5290,6 +8543,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(16), dp(20), dp(16));
             progressText = new TextView(this); progressText.setTextColor(textColor()); progressText.setTextSize(15); progressText.setPadding(0,0,0,dp(12)); box.addView(progressText);
             progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); progressBar.setMax(100); box.addView(progressBar);
+            progressCancelBtn = new Button(this); progressCancelBtn.setText("번역 중단"); progressCancelBtn.setAllCaps(false);
+            progressCancelBtn.setVisibility(View.GONE);
+            progressCancelBtn.setOnClickListener(v -> { aiCancel = true; progressCancelBtn.setText("중단 중…"); progressCancelBtn.setEnabled(false); });
+            box.addView(progressCancelBtn);
             progressDlg = pretty().setView(box).setCancelable(true)
                 .setNegativeButton("닫기 (작업은 계속돼요)", null).create();
             progressDlg.show();
@@ -5298,7 +8555,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }); }
     private void updateProgress(String msg, int pct) { if (progressText != null) progressText.setText(msg);
         if (progressBar != null) { progressBar.setIndeterminate(pct < 0); if (pct >= 0) progressBar.setProgress(pct); } }
-    private void hideProgress() { runOnUiThread(() -> { if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss(); progressDlg = null; }); }
+    private void hideProgress() { runOnUiThread(() -> { if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss(); progressDlg = null; progressCancelBtn = null; }); }
+    private void showAiCancelBtn() { runOnUiThread(() -> { if (progressCancelBtn != null) { progressCancelBtn.setVisibility(View.VISIBLE); progressCancelBtn.setEnabled(true); progressCancelBtn.setText("번역 중단"); } }); }
     // ---------- 적응형·풀페이지·제스처 ----------
     private void applyAdaptiveLayout() {
         int w = getResources().getConfiguration().screenWidthDp;
@@ -5353,12 +8611,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         handler.postDelayed(() -> refreshSurfaceLayout(), 1200);
     }
     private final Runnable hideControls = () -> { if (homeVisible) return;
-        controlsVisible = false; topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE); };
+        controlsVisible = false; topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE);
+        if (subtitle != null) applySubtitleStyle(); };
     private void showControls() {
         hideSystemBars();
         if (homeVisible) { topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE); return; }
         controlsVisible = true; topBar.setVisibility(View.VISIBLE); bottomBar.setVisibility(View.VISIBLE);
         topBar.bringToFront(); bottomBar.bringToFront();
+        if (subtitle != null) { applySubtitleStyle(); bottomBar.post(() -> applySubtitleStyle()); }
         if (sidebarOpen) { scrim.bringToFront(); sidebar.bringToFront(); }
         handler.removeCallbacks(hideControls); handler.postDelayed(hideControls, 3500); }
     private void toggleControls() { if (homeVisible) return;
@@ -5447,14 +8707,66 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         video.setOnTouchListener(gestureTouch);
         stage.setOnTouchListener(gestureTouch);
         albumArt.setOnTouchListener(gestureTouch);
-        subtitle.setClickable(false); subtitle.setFocusable(false);
+        subtitle.setFocusable(false);
+        // 자막을 손가락으로 위아래로 끌어 위치를 바꾼다. 놓으면 %로 저장된다.
+        final float[] dragY = {0}; final int[] dragMargin = {0}; final int[] dragUserMargin = {0}; final int[] dragStartUserMargin = {0}; final boolean[] dragged = {false};
+        subtitle.setOnTouchListener((v, e) -> {
+            if (isAudioCurrent) return false;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
+            int stageH = stage != null && stage.getHeight() > 0 ? stage.getHeight()
+                : getResources().getDisplayMetrics().heightPixels;
+            switch (e.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    dragY[0] = e.getRawY(); dragMargin[0] = lp.bottomMargin; dragged[0] = false;
+                    // 컨트롤 때문에 들어 올려진 만큼은 사용자 위치에 섞지 않는다.
+                    int posPct0 = prefs.getInt("subtitlePos", 92);
+                    dragUserMargin[0] = subtitleUserMargin(posPct0, stageH);
+                    dragStartUserMargin[0] = dragUserMargin[0];
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dy = dragY[0] - e.getRawY(); // 위로 끌면 여백이 커진다
+                    if (Math.abs(dy) > dp(6)) dragged[0] = true;
+                    if (dragged[0]) {
+                        // v1.8.5: 맨 아래(100%)보다 더 끌면 마이너스 여백(-8dp)까지 허용
+                        dragUserMargin[0] = Math.max(-dp(8), Math.min(stageH - dp(60),
+                            dragStartUserMargin[0] + Math.round(dy)));
+                        int lift = controlsVisible && bottomBar != null
+                            ? (bottomBar.getHeight() > 0 ? bottomBar.getHeight() : dp(128)) + dp(6) : 0;
+                        lp.bottomMargin = Math.max(dragUserMargin[0], lift);
+                        subtitle.setLayoutParams(lp);
+                    }
+                    return true; }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragged[0]) {
+                        int pct = subtitleMarginToPos(dragUserMargin[0], stageH);
+                        prefs.edit().putInt("subtitlePos", pct).apply();
+                        applySubtitleStyle();
+                        toast("자막 위치 " + pct + "% (끌어서 조정·저장)");
+                        log("subtitle drag pos=" + pct);
+                    }
+                    return true;
+            }
+            return false;
+        });
         gestureLabel.setClickable(false);
     }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); if (intent != null && intent.getData() != null) playUri(intent.getData()); }
-    @Override protected void onResume() { super.onResume(); hideSystemBars(); if (topBar != null) showControls(); }
+    @Override protected void onResume() { super.onResume(); hideSystemBars(); if (topBar != null) showControls();
+        // 설치 허용 설정에서 돌아온 경우에만 이어서 설치 화면을 연다(미룬 설치는 건드리지 않음).
+        if (installAfterSettings) {
+            installAfterSettings = false;
+            final File apk = pendingInstallApk;
+            if (apk != null && apk.isFile()) handler.postDelayed(() -> {
+                if (android.os.Build.VERSION.SDK_INT < 26
+                        || getPackageManager().canRequestPackageInstalls()) installUpdateApk(apk);
+                else toast("설치 허용이 꺼져 있어 설치를 미뤘어요. 정보 → 업데이트 확인에서 다시 시도할 수 있어요.");
+            }, 400);
+        }
+    }
     @Override public void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (!homeVisible && !isAudioCurrent && !paused && durationMs > 0) enterPip();
     }
-    @Override protected void onDestroy() { handler.removeCallbacks(tick); MPVLib.removeObserver(this); try { MPVLib.INSTANCE.destroy(); } catch (Exception ignored) {} super.onDestroy(); }
+    @Override protected void onDestroy() { stopPlaybackService(); PlaybackService.setControl(null); handler.removeCallbacks(tick); MPVLib.removeObserver(this); try { MPVLib.INSTANCE.destroy(); } catch (Exception ignored) {} super.onDestroy(); }
 }

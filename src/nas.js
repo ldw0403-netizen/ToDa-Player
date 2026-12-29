@@ -21,6 +21,12 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
+const NAS_SUB_RE = /\.(smi|srt|ass|ssa|vtt|lrc)$/i;   // v1.7.1 NAS 같은 이름 자막 연결용
+function sortNasItems(items) {
+  const cmp = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko', { numeric: true, sensitivity: 'base' });
+  return [...(items || [])].sort((a, b) => (Number(Boolean(b.isDir)) - Number(Boolean(a.isDir))) || cmp(a, b));
+}
+const NAS_BOOK_RE = /\.(pdf|epub|cbz|zip|txt|md|html?|fb2|docx|jpg|jpeg|png|gif|webp|bmp|avif|svg)$/i;
 const NAS_MEDIA_RE = /\.(mkv|mp4|avi|mov|webm|ts|m2ts|wmv|flv|mpg|mpeg|m4v|3gp|ogv|vob|iso|rmvb|rm|asf|divx|f4v|mxf|mts|tp|trp|ogm|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka|m3u8|mpd)$/i;
 
 /* ---------- 공통 유틸 ---------- */
@@ -106,10 +112,10 @@ function smbList(cfg) {
     const items = [];
     for (const e of entries) {
       if (e.isDirectory()) items.push({ name: e.name, isDir: true, path: uncPath + '\\' + e.name });
-      else if (NAS_MEDIA_RE.test(e.name)) {
-        let size = null;
-        try { size = fs.statSync(uncPath + '\\' + e.name).size; } catch {}
-        items.push({ name: e.name, isDir: false, size, path: uncPath + '\\' + e.name, url: uncPath + '\\' + e.name });
+      else if (NAS_MEDIA_RE.test(e.name) || NAS_SUB_RE.test(e.name) || NAS_BOOK_RE.test(e.name)) {
+        let size = null, mtime = null;
+        try { const st = fs.statSync(uncPath + '\\' + e.name); size = st.size; mtime = st.mtimeMs; } catch {}
+        items.push({ name: e.name, isDir: false, isSubtitle: NAS_SUB_RE.test(e.name), isBook: NAS_BOOK_RE.test(e.name), size, mtime, path: uncPath + '\\' + e.name, url: uncPath + '\\' + e.name });
       }
     }
     return { ok: true, items, label: 'SMB \\\\' + host + '\\' + segs[0], handle: null, kind: 'smb' };
@@ -155,9 +161,11 @@ function webdavAttempt(cfg, proto, port) {
         if (!name) { const parts = hrefPath.split('/').filter(Boolean); name = parts[parts.length - 1] || ''; }
         if (!name) continue;
         if (isDir) items.push({ name, isDir: true, path: hrefPath });
-        else if (NAS_MEDIA_RE.test(name)) {
+        else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) {
           const sizeRaw = (block.match(/<(?:[\w.-]+:)?getcontentlength[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getcontentlength>/) || [])[1];
-          items.push({ name, isDir: false, size: /^\d+$/.test(String(sizeRaw).trim()) ? Number(String(sizeRaw).trim()) : null, path: hrefPath, url: base + hrefPath.split('/').map((x) => encodeURIComponent(x)).join('/') });
+          const modRaw = (block.match(/<(?:[\w.-]+:)?getlastmodified[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getlastmodified>/) || [])[1];
+          const modMs = modRaw ? Date.parse(String(modRaw).trim()) : NaN;
+          items.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: /^\d+$/.test(String(sizeRaw).trim()) ? Number(String(sizeRaw).trim()) : null, mtime: Number.isFinite(modMs) ? modMs : null, path: hrefPath, url: base + hrefPath.split('/').map((x) => encodeURIComponent(x)).join('/') });
         }
       }
       const h = newHandle();
@@ -301,7 +309,7 @@ class FtpClient {
         name = name.trim();
         if (!name || name === '.' || name === '..') continue;
         if (fmap.type === 'dir') out.push({ name, isDir: true });
-        else if (NAS_MEDIA_RE.test(name)) out.push({ name, isDir: false, size: /^\d+$/.test(fmap.size || '') ? Number(fmap.size) : null });
+        else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) { const mm = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(fmap.modify || ''); out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: /^\d+$/.test(fmap.size || '') ? Number(fmap.size) : null, mtime: mm ? Date.UTC(+mm[1], +mm[2] - 1, +mm[3], +mm[4], +mm[5], +mm[6]) : null }); }
       } else {
         // UNIX 형식: drwxr-xr-x 1 owner group 4096 Jan 01 12:00 name
         const unixM = rawLine.match(/^([\-dlbcps][rwxsStT\-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\w{3}\s+\d{1,2}\s+[\d:]{4,5}\s+(.+)$/);
@@ -312,13 +320,13 @@ class FtpClient {
           const perm = unixM[1]; const size = Number(unixM[2]); const name = unixM[3].trim();
           if (!name || name === '.' || name === '..') continue;
           if (perm[0] === 'd') out.push({ name, isDir: true });
-          else if (NAS_MEDIA_RE.test(name)) out.push({ name, isDir: false, size });
+          else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size });
         } else if (dosDirM) {
           const name = dosDirM[2].trim();
           if (name && name !== '.' && name !== '..') out.push({ name, isDir: true });
         } else if (dosFileM) {
           const name = dosFileM[3].trim();
-          if (name && NAS_MEDIA_RE.test(name)) out.push({ name, isDir: false, size: Number(dosFileM[2]) });
+          if (name && (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name))) out.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name), size: Number(dosFileM[2]) });
         }
       }
     }
@@ -360,46 +368,123 @@ async function ftpList(cfg) {
   }
 }
 
+
 /* ============================================================
-   4) QuickConnect — Synology 공유 링크
+   5) SFTP — ssh2 (비밀번호 인증, Range 이어받기 스트림)
    ============================================================ */
+function sftpConnect(cfg) {
+  const { Client } = require('ssh2');
+  return new Promise((resolve, reject) => {
+    const conn = new Client();
+    let settled = false;
+    const fail = (e) => { if (!settled) { settled = true; try { conn.end(); } catch {} reject(e); } };
+    conn.on('ready', () => {
+      conn.sftp((err, sftp) => {
+        if (err) return fail(err);
+        if (!settled) { settled = true; resolve({ conn, sftp }); }
+      });
+    });
+    conn.on('error', fail);
+    conn.connect({
+      host: cfg.host, port: cfg.port ? Number(cfg.port) : 22,
+      username: cfg.user || '', password: cfg.pass || '',
+      readyTimeout: 12000, keepaliveInterval: 10000
+    });
+  });
+}
+async function sftpList(cfg) {
+  const host = String(cfg.host || '').replace(/^sftp:\/\//, '').replace(/\/+$/, '');
+  if (!host) return nasError('SFTP 서버 주소를 입력하세요.');
+  if (!cfg.user) return nasError('SFTP 아이디를 입력하세요.');
+  const base = (cfg.path && cfg.path !== '/') ? String(cfg.path).replace(/\/$/, '') : '.';
+  let conn;
+  try {
+    const opened = await withTimeout(sftpConnect({ ...cfg, host }), 15000, 'SFTP 접속 시간 초과');
+    conn = opened.conn;
+    const entries = await withTimeout(new Promise((resolve, reject) => {
+      opened.sftp.readdir(base, (err, list) => err ? reject(err) : resolve(list || []));
+    }), 18000, 'SFTP 목록 조회 시간 초과');
+    const items = [];
+    for (const e of entries) {
+      const name = e.filename;
+      if (!name || name === '.' || name === '..') continue;
+      const isDir = e.attrs && typeof e.attrs.isDirectory === 'function' ? e.attrs.isDirectory() : /^d/.test(e.longname || '');
+      const path = (base === '.' ? '' : base) + '/' + name;
+      if (isDir) items.push({ name, isDir: true, path });
+      else if (NAS_MEDIA_RE.test(name) || NAS_SUB_RE.test(name) || NAS_BOOK_RE.test(name)) {
+        items.push({ name, isDir: false, isSubtitle: NAS_SUB_RE.test(name), isBook: NAS_BOOK_RE.test(name),
+          size: e.attrs && e.attrs.size != null ? Number(e.attrs.size) : null,
+          mtime: e.attrs && e.attrs.mtime ? Number(e.attrs.mtime) * 1000 : null, path });
+      }
+    }
+    if (!items.length) return nasError('SFTP 목록이 비어 있어요. 경로를 확인하세요.');
+    const h = newHandle();
+    return { ok: true, items, label: 'SFTP ' + host, handle: h, kind: 'sftp',
+      session: { kind: 'sftp', cfg: { host, port: cfg.port ? Number(cfg.port) : 22, user: cfg.user, pass: cfg.pass } } };
+  } catch (e) {
+    return nasError('SFTP 연결 실패: ' + (e && e.message || e));
+  } finally { try { conn && conn.end(); } catch {} }
+}
+async function sftpOpenStream(cfg, path, start, end) {
+  const { conn, sftp } = await sftpConnect(cfg);
+  const opts = {};
+  if (start > 0) opts.start = start;
+  if (end != null && end >= (start || 0)) opts.end = end;
+  const stream = sftp.createReadStream(path, opts);
+  const close = () => { try { conn.end(); } catch {} };
+  stream.on('close', close); stream.on('error', close);
+  return stream;
+}
+
+/* ============================================================
+   4) QuickConnect — 시놀로지 전용(공유 링크 + 기본 주소 DSM 로그인)
+   ============================================================
+   v1.8.2: 기본 주소(https://아이디.quickconnect.to/)나 아이디만 넣어도
+   막다른 오류로 끝나지 않게 한다. 공유 코드가 없으면 basic으로 판별해
+   DSM 아이디·비밀번호 로그인 길로 연결한다(quickconnectList 참조).
+   linkId로 인정하는 것은 sharing 뒤 코드와
+   quickconnect.to/<아이디>/<코드>뿐이다 — /video 같은 경로 첫 조각을
+   공유 코드로 오판하던 기존 동작은 바로잡았다. */
 function quickconnectParse(input) {
   let s = String(input || '').trim();
+  if (!s) return null;
+  /* 아이디만 입력(예: mynas) — 점·슬래시·공백 없는 단일 토큰 */
+  if (/^[0-9a-z][0-9a-z\-_]*$/i.test(s)) {
+    const qcId = s.toLowerCase();
+    return { qcId, linkId: null, basic: true, origin: 'https://' + qcId + '.quickconnect.to', host: qcId + '.quickconnect.to' };
+  }
   const qcScheme = /^quickconnect:\/\/(.+)$/i.exec(s);
   if (qcScheme) s = 'https://' + qcScheme[1];
   if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
   let u;
   try { u = new URL(s); } catch { return null; }
   const host = u.hostname.toLowerCase();
-  if (!/(^|\.)quickconnect\.(to|cn)$/.test(host) && !/(^|\.)synology\.(me|cn)$/.test(host)) {
-    // https://<qcId>.quickconnect.to 외의 호스트면 공유 링크로 보지 않는다
-    if (!host) return null;
-  }
+  const isQcHost = /(^|\.)quickconnect\.(to|cn)$/.test(host);
+  const isSynologyHost = /(^|\.)synology\.(me|cn)$/.test(host);
+  if (!isQcHost && !isSynologyHost) return null;   // QuickConnect는 시놀로지 전용 — 그 외 호스트는 이 길로 보지 않는다
   let qcId = null, linkId = null;
-  const sub = host.split('.')[0];
-  const segs = u.pathname.split('/').filter(Boolean);
+  const segs = u.pathname.split('/').filter(Boolean).map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
   if (host === 'quickconnect.to' || host === 'quickconnect.cn' || host === 'global.quickconnect.to' || host === 'global.quickconnect.cn') {
-    qcId = segs[0] || null; linkId = segs[1] || null;                     // quickconnect.to/<ID>/<링크코드>
+    qcId = segs[0] || null; linkId = segs[1] || null;                     // quickconnect.to/<ID>[/<링크코드>]
   } else {
-    qcId = sub;                                                            // <ID>.quickconnect.to/sharing/<링크코드>
+    qcId = host.split('.')[0];                                            // <ID>.quickconnect.to[/sharing/<링크코드>]
     const shIdx = segs.indexOf('sharing');
-    linkId = shIdx >= 0 ? segs[shIdx + 1] : segs[0] || null;
+    linkId = shIdx >= 0 ? (segs[shIdx + 1] || null) : null;               // /video 등 일반 경로는 공유 코드가 아니다
   }
-  if (!qcId || !linkId) return null;
-  return { qcId: qcId.replace(/[^0-9a-z\-_]/gi, ''), linkId: linkId.replace(/[^0-9a-zA-Z\-_]/g, ''), origin: u.origin, host };
+  qcId = qcId ? qcId.replace(/[^0-9a-z\-_]/gi, '') : '';
+  linkId = linkId ? linkId.replace(/[^0-9a-zA-Z\-_]/g, '') : '';
+  if (!qcId) return null;
+  return { qcId, linkId: linkId || null, basic: !linkId, origin: u.origin, host };
 }
 
-async function quickconnectList(cfg, sessions) {
-  const parsed = quickconnectParse(cfg.host || cfg.link || '');
-  if (!parsed) return nasError('QuickConnect 링크를 인식하지 못했어요. 예: https://아이디.quickconnect.to/sharing/코드');
-  const { qcId, linkId, origin } = parsed;
-  const debugBase = cfg.debugBase || null;   // 하네스 실측 전용(릴리스 UI에서는 미사용)
-
+/* 코디네이터(Serv.php)로 NAS 실제 주소 확보 — 공유 링크(path=코드)와
+   기본 주소(path 빈 값) 모두 같은 후보 프로브를 쓴다. */
+async function quickconnectResolveBase(qcId, linkId, origin, debugBase) {
   /* ① 코디네이터로 NAS 주소 확보 */
   let base = null, insecure = false, lastErr = '';
   if (debugBase) { base = debugBase; }
   else {
-    const body = JSON.stringify([{ version: 1, command: 'get_server_info', stop_when_error: false, stop_when_success: false, id: 'dsm_https', serverID: qcId, is_gofile: false, path: linkId }]);
+    const body = JSON.stringify([{ version: 1, command: 'get_server_info', stop_when_error: false, stop_when_success: false, id: 'dsm_https', serverID: qcId, is_gofile: false, path: linkId || '' }]);
     let info = null;
     for (const coord of ['https://global.quickconnect.to/Serv.php', 'https://global.quickconnect.cn/Serv.php']) {
       try {
@@ -410,7 +495,7 @@ async function quickconnectList(cfg, sessions) {
         lastErr = obj && obj.errinfo ? String(obj.errinfo) : ('errno ' + (obj && obj.errno));
       } catch (e) { lastErr = e && e.message || String(e); }
     }
-    if (!info) return nasError('QuickConnect 서버를 찾지 못했어요. 링크가 유효한지 확인하세요. (' + String(lastErr).slice(0, 120) + ')');
+    if (!info) return { error: 'QuickConnect 서버를 찾지 못했어요. ' + (linkId ? '링크가 유효한지' : '아이디(' + qcId + ')가 맞는지') + ' 확인하세요. (' + String(lastErr).slice(0, 120) + ')' };
     const srv = info.server;
     const cands = [];
     /* v1.5.7 직접 연결 우선: 릴레이(origin)를 먼저 잡으면 웹(직접)보다 훨씬 느리다.
@@ -461,8 +546,92 @@ async function quickconnectList(cfg, sessions) {
       successes.sort((a, b) => a.idx - b.idx);
       if (successes.length) { base = successes[0].base; insecure = successes[0].insecure; }
     }
-    if (!base) return nasError('NAS에 도달하지 못했어요. (후보 ' + cands.length + '개 실패: ' + String(lastErr).slice(0,120) + ')');
+    if (!base) return { error: 'NAS에 도달하지 못했어요. (후보 ' + cands.length + '개 실패: ' + String(lastErr).slice(0,120) + ')' };
   }
+  return { base, insecure };
+}
+
+/* v1.8.2 기본 주소 길: 공유 코드가 없으면 DSM 아이디·비밀번호로 로그인해
+   File Station 목록을 연다. 아이디·비밀번호가 없으면 막다른 오류 대신
+   무엇을 넣으면 되는지 그대로 안내한다(탐색 팝업 상태줄에 표시됨). */
+async function quickconnectDsmList(cfg, sessions, parsed) {
+  const { qcId, origin } = parsed;
+  const user = String(cfg.user || '').trim();
+  const pass = String(cfg.pass || cfg.password || '');
+  if (!user || !pass) {
+    return nasError('QuickConnect 기본 주소(' + qcId + '.quickconnect.to)를 인식했어요. DSM 아이디·비밀번호를 입력하면 이 주소로 바로 연결돼요. 또는 File Station에서 폴더 우클릭→공유 링크 만들기로 /sharing/ 링크를 넣으세요. 시놀로지가 아니면 WebDAV·SFTP 등을 쓰세요.');
+  }
+  const resolved = await quickconnectResolveBase(qcId, null, origin, cfg.debugBase || null);
+  if (resolved.error) return nasError(resolved.error);
+  const { base, insecure } = resolved;
+  const entryUrl = base + '/webapi/entry.cgi';
+  const authHeaders = { 'User-Agent': 'ToDaPlayer/1.8.3' };
+
+  /* DSM 로그인 → sid 발급(FileStation 세션) */
+  let sid = '';
+  try {
+    const loginBody = new URLSearchParams({ api: 'SYNO.API.Auth', version: '3', method: 'login', account: user, passwd: pass, session: 'FileStation', format: 'sid' }).toString();
+    const lr = await withTimeout(httpRequest(entryUrl, { method: 'POST', headers: { ...authHeaders, 'Content-Type': 'application/x-www-form-urlencoded' }, body: loginBody, timeoutMs: 15000, insecure }), 18000, 'dsm login timeout');
+    let lj = null;
+    try { lj = JSON.parse(lr.body || '{}'); } catch {}
+    if (!lj || !lj.success || !(lj.data && lj.data.sid)) {
+      const ec = lj && lj.error && lj.error.code;
+      const guide = {
+        400: 'DSM 아이디·비밀번호가 맞지 않아요. 다시 확인해 주세요. 비밀번호를 저장했다면 서버 수정에서 다시 입력해 보세요.',
+        401: 'DSM 계정이 비활성화되어 있어요. DSM에서 계정 상태를 확인하세요.',
+        402: '이 DSM 계정은 접근 권한이 없어요. File Station 권한을 확인하세요.',
+        403: 'DSM 2단계 인증이 걸려 있어 아이디·비밀번호만으로는 로그인할 수 없어요. File Station에서 폴더 우클릭→공유 링크 만들기로 /sharing/ 링크를 넣어 연결하세요(2단계 인증은 그대로 두세요).',
+        404: 'DSM 2단계 인증에 실패했어요. File Station 공유 링크(/sharing/)로 연결하세요(2단계 인증은 그대로 두세요).',
+        406: 'DSM 2단계 인증이 강제되어 있어요. File Station 공유 링크(/sharing/)로 연결하세요(2단계 인증은 그대로 두세요).',
+        407: 'DSM이 이 IP를 차단했어요. DSM 보안 설정에서 차단을 풀어주세요.',
+        408: 'DSM 비밀번호가 만료됐어요. DSM에서 비밀번호를 바꿔주세요.',
+        409: 'DSM 비밀번호가 만료됐어요. DSM에서 비밀번호를 바꿔주세요.',
+        410: 'DSM 비밀번호 변경이 필요해요. DSM에서 먼저 바꿔주세요.'
+      }[ec];
+      return nasError(guide || ('DSM 로그인에 실패했어요. (코드 ' + (ec || ('HTTP ' + lr.status)) + ') 아이디·비밀번호와 2단계 인증 설정을 확인하세요.'));
+    }
+    sid = lj.data.sid;
+  } catch (e) { return nasError('DSM 로그인 실패: ' + (e && e.message || e)); }
+
+  const mapDsmItems = (files) => {
+    const items = [];
+    for (const f of files || []) {
+      const add = f.additional || {};
+      const isDir = f.isdir === true || f.is_dir === true;
+      if (isDir) items.push({ name: f.name, isDir: true, path: f.path });
+      else if (NAS_MEDIA_RE.test(f.name) || NAS_SUB_RE.test(f.name) || NAS_BOOK_RE.test(f.name)) items.push({ name: f.name, isDir: false, isSubtitle: NAS_SUB_RE.test(f.name), isBook: NAS_BOOK_RE.test(f.name), size: add.size != null ? add.size : null, mtime: add.time && (add.time.mtime || add.time.crtime) ? Number(add.time.mtime || add.time.crtime) * 1000 : null, path: f.path });
+    }
+    return items;
+  };
+  const dsmList = async (folderPath) => {
+    const q = folderPath
+      ? new URLSearchParams({ api: 'SYNO.FileStation.List', version: '2', method: 'list', folder_path: JSON.stringify(folderPath), offset: '0', limit: '1000', sort_by: JSON.stringify('name'), sort_direction: JSON.stringify('ASC'), filetype: JSON.stringify('all'), additional: JSON.stringify(['size', 'time', 'type']), _sid: sid })
+      : new URLSearchParams({ api: 'SYNO.FileStation.List', version: '2', method: 'list_share', offset: '0', limit: '1000', sort_by: JSON.stringify('name'), sort_direction: JSON.stringify('ASC'), additional: JSON.stringify(['size', 'time', 'type']), _sid: sid });
+    const r = await withTimeout(httpRequest(entryUrl + '?' + q.toString(), { headers: authHeaders, timeoutMs: 20000, insecure }), 25000, 'dsm list timeout');
+    const j = JSON.parse(r.body || '{}');
+    if (!j.success) return nasError('DSM 목록을 가져오지 못했어요. (코드 ' + ((j.error && j.error.code) || '?') + (folderPath ? ', 경로 ' + folderPath : ', 공유폴더 목록') + ')');
+    return { ok: true, items: mapDsmItems(folderPath ? (j.data && j.data.files) : (j.data && j.data.shares)) };
+  };
+
+  let result;
+  const wantPath = cfg.path && cfg.path !== '/' ? String(cfg.path) : '';
+  if (wantPath) {
+    result = await dsmList(wantPath);
+    if (!result.ok) result = await dsmList('');   // 저장된 옛 경로가 없으면 공유폴더 목록으로 복구
+  } else result = await dsmList('');
+  if (!result.ok) return result;
+  const h = registerNasSession(sessions, { kind: 'quickconnect', entryUrl, headers: authHeaders, insecure, linkId: null, dsmSid: sid, dsmUser: user, dsmPass: pass, qcId });
+  return { ok: true, items: result.items, label: 'QuickConnect ' + qcId + ' (DSM 로그인)', handle: h, kind: 'quickconnect' };
+}
+
+async function quickconnectList(cfg, sessions) {
+  const parsed = quickconnectParse(cfg.host || cfg.link || '');
+  if (!parsed) return nasError('QuickConnect 주소를 인식하지 못했어요. 예: https://아이디.quickconnect.to/ (기본 주소+DSM 아이디·비밀번호) 또는 https://아이디.quickconnect.to/sharing/코드 (공유 링크). QuickConnect는 시놀로지 전용이에요 — 그 외 나스는 WebDAV·FTP·FTPS·SFTP·SMB를 쓰세요.');
+  if (!parsed.linkId) return quickconnectDsmList(cfg, sessions, parsed);
+  const { qcId, linkId, origin } = parsed;
+  const resolved = await quickconnectResolveBase(qcId, linkId, origin, cfg.debugBase || null);   // 하네스 실측 전용 debugBase(릴리스 UI에서는 미사용)
+  if (resolved.error) return nasError(resolved.error);
+  const { base, insecure } = resolved;
   const entryUrl = base + '/webapi/entry.cgi'; // 실측: /sharing/webapi는 코드150, /webapi가 정식
   /* v1.5.5 실측: X-SYNO-SHARING 헤더가 있으면 DSM이 Session/Initdata를 코드 150으로 거부한다.
      공유 인증은 login이 발급한 sharing_sid 쿠키만으로 한다(헤더 제거가 NAS 연결 복구). */
@@ -522,7 +691,7 @@ async function quickconnectList(cfg, sessions) {
     for (const f of (j.data && j.data.files) || []) {
       const add = f.additional || {};
       if (f.isdir) items.push({ name: f.name, isDir: true, path: f.path });
-      else if (NAS_MEDIA_RE.test(f.name)) items.push({ name: f.name, isDir: false, size: add.size || null, path: f.path });
+      else if (NAS_MEDIA_RE.test(f.name) || NAS_SUB_RE.test(f.name) || NAS_BOOK_RE.test(f.name)) items.push({ name: f.name, isDir: false, isSubtitle: NAS_SUB_RE.test(f.name), isBook: NAS_BOOK_RE.test(f.name), size: add.size || null, mtime: add.time && (add.time.mtime || add.time.crtime) ? Number(add.time.mtime || add.time.crtime) * 1000 : null, path: f.path });
     }
     return { ok: true, items, root: rootPath };
   };
@@ -557,14 +726,19 @@ function registerNasSession(sessions, meta) {
 async function nasConnect(cfg, sessions) {
   const proto = String(cfg && cfg.proto || '').toLowerCase();
   try {
-    if (proto === 'smb') return await smbList(cfg);
-    if (proto === 'http' || proto === 'https' || proto === 'webdav') { cfg.proto = proto === 'webdav' ? 'https' : proto; return await webdavList(cfg); }
-    if (proto === 'ftp' || proto === 'ftps') return await ftpList(cfg);
-    if (proto === 'quickconnect') return await quickconnectList(cfg, sessions);
-    return nasError('지원하지 않는 연결 방식이에요: ' + (proto || '(없음)'));
+    let r = null;
+    if (proto === 'smb') r = await smbList(cfg);
+    else if (proto === 'http' || proto === 'https' || proto === 'webdav') { cfg.proto = proto === 'webdav' ? 'https' : proto; r = await webdavList(cfg); }
+    else if (proto === 'ftp' || proto === 'ftps') r = await ftpList(cfg);
+    else if (proto === 'sftp') r = await sftpList(cfg);
+    else if (proto === 'quickconnect') r = await quickconnectList(cfg, sessions);
+    else return nasError('지원하지 않는 연결 방식이에요: ' + (proto || '(없음)'));
+    /* v1.7.1 폴더·파일 이름순 정렬(폴더 먼저, 숫자 자연 정렬) — 서버 반환 순서에 맡기지 않음 */
+    if (r && r.ok && Array.isArray(r.items)) r.items = sortNasItems(r.items);
+    return r;
   } catch (e) {
     return nasError('NAS 연결 중 오류가 발생했어요: ' + (e && e.message || e));
   }
 }
 
-module.exports = { nasConnect, quickconnectParse, NAS_MEDIA_RE, FtpClient, registerNasSession, httpRequest, httpRequestStream, webdavNormalizePath };
+module.exports = { nasConnect, quickconnectParse, NAS_MEDIA_RE, NAS_SUB_RE, NAS_BOOK_RE, sortNasItems, FtpClient, sftpOpenStream, registerNasSession, httpRequest, httpRequestStream, webdavNormalizePath };

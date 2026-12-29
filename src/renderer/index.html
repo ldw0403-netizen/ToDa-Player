@@ -6,20 +6,24 @@
 <link rel="preconnect" href="https://i.ytimg.com">
 <link rel="dns-prefetch" href="https://www.googlevideo.com">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ToDa Player v1.7.0</title>
+<title>ToDa Player v1.8.6</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-theme="system">
 <div id="app">
   <aside id="sidebar">
-    <div class="brand"><img src="/assets/logo-128.png" alt=""><div><strong>ToDa Player</strong><span>토다 플레이어 v1.7.0</span></div></div>
+    <div class="brand"><img src="/assets/logo-128.png" alt=""><div><strong>ToDa Player</strong><span>토다 플레이어 v1.8.6</span></div></div>
     <div class="side-scroll">
     <nav>
       <button class="nav active" data-view="recent">최근 재생</button>
       <button class="nav" data-view="folder">영상 폴더</button>
       <button class="nav" data-view="favorite">즐겨찾기</button>
+      <button class="nav" data-view="subfolder">자막 폴더</button>
+      <button class="nav" data-view="bookfolder">만화 폴더</button>
+      <button class="nav" data-view="downloadfolder">다운로드 폴더</button>
     </nav>
     <div class="yt-box"><button id="ytToggle" class="primary">유튜브 열기</button><div id="ytPanel" hidden><label>조회 또는 링크 재생<input id="ytUrl" type="text" placeholder="검색어 또는 유튜브 링크"></label><div class="yt-actions"><button id="ytPlayBtn" class="primary">조회·재생</button><button id="ytDownBtn">다운로드</button><button id="ytRefreshBtn" title="캐시를 건너뛰고 새로 조회">↻</button></div><div id="ytStatus" class="yt-status" hidden></div><div id="ytResults"></div></div></div>
+    <div id="sideBelowYt">
     <button id="musicToggle" class="mornye-banner">Mornye 열기</button>
     <div class="nas-box"><button id="nasToggle" class="nas-banner" aria-expanded="false">NAS 열기</button><div id="nasPanel" hidden><div id="nasAccordionServers"></div><button id="nasAddBtn" class="nas-add">NAS 서버 연결·추가</button><div id="nasDownloadStatus" class="nas-download-status" hidden></div></div></div>
     <div class="audio-row"><button id="audioOpen" class="audio-banner">음원 열기</button><button id="audioMerge" class="audio-merge" title="음원 폴더 열기">음원 폴더</button></div>
@@ -27,25 +31,32 @@
       <button id="openFiles" class="primary">영상 열기</button>
       <button id="openSubtitleSide">자막 열기</button>
     </div>
-    <section class="list-wrap"><h2 id="listTitle">최근 재생</h2><div id="fileList" class="file-list"></div></section>
+    <section class="list-wrap"><div class="list-head"><h2 id="listTitle">최근 재생</h2><div class="list-sort" title="목록 정렬"><button data-sort="name" class="on">이름순</button><button data-sort="date">날짜순</button><button data-sort="size">크기순</button></div></div><div id="fileList" class="file-list"></div></section>
+    </div>
     </div>
     <footer><button id="resetBtn" title="목록·검색·재생 초기화">초기화</button><button id="settingsBtn">설정</button></footer>
   <div id="nasModal" hidden><div class="nas-card"><h3>NAS 연결</h3><div id="nasServers"></div><h4>서버 추가</h4>
-<label>방식<select id="nasProto"><option value="quickconnect">QuickConnect 링크</option><option value="smb">SMB</option><option value="https">WebDAV (HTTPS)</option><option value="http">WebDAV (HTTP)</option><option value="ftp">FTP</option><option value="ftps">FTPS</option></select></label>
-<label>서버 주소<input id="nasHost" type="text" placeholder="https://...quickconnect.to/sharing/... 또는 192.168.0.10"></label>
+<label>방식<select id="nasProto"><option value="quickconnect">QuickConnect (시놀로지 전용)</option><option value="smb">SMB</option><option value="https">WebDAV (HTTPS)</option><option value="http">WebDAV (HTTP)</option><option value="ftp">FTP</option><option value="ftps">FTPS</option><option value="sftp">SFTP</option></select></label>
+<label>서버 주소<input id="nasHost" type="text" placeholder="https://아이디.quickconnect.to/ 또는 .../sharing/코드 또는 192.168.0.10"></label>
 <label>포트<input id="nasPort" type="number" placeholder="자동"></label>
 <label>아이디<input id="nasUser" type="text" autocomplete="username"></label>
 <label>비밀번호<input id="nasPass" type="password" autocomplete="current-password"></label>
-<label>폴더/파일 경로<input id="nasPath" type="text" placeholder="/video (SMB 공유 이름·WebDAV·FTP 경로)"></label>
-<p class="nas-hint">연결하면 원격 파일 목록이 재생목록에 표시되고, 항목을 누르면 바로 재생돼요.<br>QuickConnect는 공유 링크 전체(https://아이디.quickconnect.to/sharing/코드)를 주소에 넣고, 비밀번호가 있는 공유면 공유 비밀번호를 입력하세요.</p>
+<label>폴더/파일 경로<input id="nasPath" type="text" placeholder="/video (SMB 공유 이름·WebDAV·FTP·SFTP 경로)"></label>
+<p class="nas-hint">연결하면 원격 파일 목록이 재생목록에 표시되고, 항목을 누르면 바로 재생돼요.<br>QuickConnect는 시놀로지 전용이에요. 기본 주소(https://아이디.quickconnect.to/)+DSM 아이디·비밀번호, 또는 공유 링크(https://아이디.quickconnect.to/sharing/코드)로 연결해요. 그 외 나스는 WebDAV·FTP·FTPS·SFTP·SMB를 쓰세요.</p>
 <div class="nas-actions"><button id="nasConnect">연결</button><button id="nasCancel">닫기</button></div></div></div>
 </aside>
   <div id="nasBrowseModal" hidden><div class="nas-browse-card">
     <div class="nas-browse-head"><button id="nasBrowseBack" title="이전 폴더">←</button><div class="nas-browse-titles"><h3 id="nasBrowseTitle">NAS 탐색</h3><p id="nasBrowsePath"></p></div><button id="nasBrowseClose" title="닫기 (ESC)">✕</button></div>
     <input id="nasBrowseSearch" type="text" placeholder="현재 폴더에서 찾기">
+    <div class="list-sort nas-sort" title="목록 정렬"><button data-sort="name" class="on">이름순</button><button data-sort="date">날짜순</button><button data-sort="size">크기순</button></div>
     <div id="nasBrowseList" class="nas-browse-list"></div>
     <button id="nasBrowseMore" hidden>더 보기</button>
     <div id="nasBrowseStatus" class="nas-browse-status"></div>
+  </div></div>
+  <div id="subFolderModal" hidden><div class="nas-browse-card">
+    <div class="nas-browse-head"><div class="nas-browse-titles"><h3 id="subFolderTitle">자막 폴더</h3><p id="subFolderPath"></p></div><button id="subFolderClose" title="닫기 (ESC)">✕</button></div>
+    <div id="subFolderList" class="nas-browse-list"></div>
+    <div id="subFolderStatus" class="nas-browse-status"></div>
   </div></div>
   <div id="opensubModal" hidden><div class="nas-browse-card">
     <div class="nas-browse-head"><div class="nas-browse-titles"><h3 id="opensubModalTitle">OpenSubtitles 자막 검색</h3><p id="opensubModalQuery"></p></div><button id="opensubClose" title="닫기 (ESC)">✕</button></div>
@@ -57,8 +68,9 @@
   <main>
     <header>
       <div><h1 id="nowTitle">동영상을 선택하세요</h1></div>
-      <div class="header-actions"><button id="themeBtn" title="테마 변경">테마 <span id="themeVal">시스템</span></button><button id="aspectBtn" title="화면비율 선택">화면비율 <span id="aspectVal">원본</span></button></div>
+      <div class="header-actions"><button id="sideToggleBtn" title="왼쪽 메뉴 전체 보이기/숨기기">☰ 왼쪽 메뉴</button><button id="themeBtn" title="테마 변경">테마 <span id="themeVal">시스템</span></button><button id="aspectBtn" title="화면비율 선택">화면비율 <span id="aspectVal">원본</span></button></div>
     </header>
+    <div id="updateBanner" hidden><span id="updateBannerText"></span><button id="updateDownloadBtn" class="primary">다운로드</button><button id="updatePageBtn">릴리스 페이지</button><button id="updateBannerClose" title="닫기">✕</button></div>
     <section id="stage">
       <video id="fallbackVideo" playsinline preload="auto"></video><canvas id="freezeFrame" hidden></canvas>
       <div id="subLayer" hidden></div>
@@ -96,19 +108,34 @@
     <details class="set-group"><summary>화면</summary><label>테마<select id="theme"><option value="system">시스템 자동</option><option value="black">시네마 네이비</option><option value="oled">OLED 절전 블랙</option><option value="cinema-light">시네마 라이트</option><option value="cinema">시네마 다크</option><option value="contrast">고대비</option></select></label>
     
     <label>화면 비율<select id="aspect"><option value="original">원본 비율</option><option value="fit">화면 맞춤</option><option value="fill">화면 채우기</option><option value="stretch">늘리기</option><option>16:9</option><option>4:3</option><option>21:9</option><option>2.35:1</option><option>2.39:1</option><option>1.85:1</option><option>1:1</option><option>9:16</option></select></label>
-    <label>밝기 <span id="brightnessVal">100%</span><input id="brightness" type="range" min="50" max="150" step="1" value="100"></label>
+    <label>밝기(명도) <span id="brightnessVal">100%</span><input id="brightness" type="range" min="50" max="150" step="1" value="100"></label>
+    <label>대비 <span id="contrastVal">100%</span><input id="contrast" type="range" min="50" max="150" step="1" value="100"></label>
+    <label>채도 <span id="saturationVal">100%</span><input id="saturation" type="range" min="0" max="200" step="1" value="100"></label>
+    <label>색상(색조) <span id="hueVal">0°</span><input id="hue" type="range" min="-180" max="180" step="1" value="0"></label>
+    <div class="drawer-actions"><button id="colorResetBtn">영상 색상 초기화</button></div>
+    <label>화면 가로 미세 조정 <span id="aspectScaleXVal">100%</span><input id="aspectScaleX" type="range" min="50" max="150" step="1" value="100"></label>
+    <label>화면 세로 미세 조정 <span id="aspectScaleYVal">100%</span><input id="aspectScaleY" type="range" min="50" max="150" step="1" value="100"></label>
+    <div class="drawer-actions"><button id="aspectScaleResetBtn">비율 미세 조정 초기화</button></div>
+    <label class="check-label"><input id="sidebarHiddenChk" type="checkbox"> 왼쪽 메뉴 숨기기 (왼쪽 전체)</label>
+    <label class="check-label"><input id="resumeLastChk" type="checkbox" checked> 시작하면 전에 재생한 동영상 바로 재생</label>
+    <label class="check-label"><input id="trackLangMemoryChk" type="checkbox" checked> 자막·오디오 언어 기억해서 다음 동영상에도 적용</label>
+    <p id="trackLangMemoryLabel" class="ai-hint">기억한 언어: 없음</p>
+    <div class="drawer-actions"><button id="trackLangResetBtn">기억한 언어 초기화</button></div>
     </details>
     <details class="set-group"><summary>오디오 · HDR · 디코딩</summary><label>오디오 출력<select id="audioMode"><option value="shared">공유 출력 (기본)</option><option value="exclusive">WASAPI 독점 (다이렉트·고음질)</option><option value="passthrough">패스스루 (가능 코덱 원본 · AC3/DTS는 소리 나게 변환)</option></select></label>
     <label>HDR<select id="hdrMode"><option value="off">끄기 (기본)</option><option value="auto">자동 판정</option><option value="passthrough">패스스루 우선</option><option value="tonemap">SDR 톤매핑</option></select></label>
     <label>업스케일링 모델<select id="upscaleModel"><option value="off">끄기 (기본)</option><option value="natural">자연스럽게</option><option value="sharp">선명하게</option><option value="strong">강하게</option></select></label>
     <label>업스케일링 강도 <span id="upscaleStrengthVal">35%</span><input id="upscaleStrength" type="range" min="0" max="100" value="35"></label>
+    <label>오디오 증폭 <span id="audioAmpVal">100%</span><input id="audioAmp" type="range" min="100" max="300" step="5" value="100"></label>
+    <label>오디오 채널<select id="audioChannel"><option value="stereo">스테레오 (원본)</option><option value="mono">모노 (양쪽 합치기)</option><option value="left">왼쪽 채널만 양쪽으로</option><option value="right">오른쪽 채널만 양쪽으로</option><option value="swap">좌우 채널 바꾸기</option></select></label>
+    <label>좌우 밸런스 <span id="audioBalanceVal">중앙</span><input id="audioBalance" type="range" min="-100" max="100" step="5" value="0"></label>
     <label>디코딩<select id="hwdec"><option value="auto">하드웨어 우선 (실패 시 소프트웨어 폴백)</option><option value="hardware">하드웨어 강제 (NVENC 전용)</option><option value="software">소프트웨어 강제</option></select></label>
     </details>
     <details class="set-group"><summary>자막</summary><label>자막 싱크 (초)<input id="subtitleDelay" type="number" step="0.1" value="0"></label>
     <label>자막 크기 (px)<input id="subSize" type="number" min="16" max="64" step="1" value="34"></label>
     <label>자막 방식<select id="subtitleMode"><option value="existing">기존 자막만 (SMI/SRT/ASS)</option><option value="ask">자막 없으면 선택 묻기</option><option value="whisper">자막 없으면 Whisper 생성</option><option value="ai">자막 없으면 AI 번역</option><option value="off">자막 끄기</option></select></label>
     <label>움직이는 자막 효과<select id="subtitleEffect"><option value="karaoke">카라오케 색상 진행</option><option value="pop">단어 팝 강조</option><option value="gradient">그라데이션 진행</option><option value="none">일반 자막</option></select></label>
-    <div class="color-field"><span class="color-label">자막 글자 색상</span><div id="subtitleTextPalette" class="palette" role="group" aria-label="자막 글자 색상 팔레트"></div><label class="color-more">전체 색상에서 고르기<input id="subtitleTextColor" type="color" value="#ffffff"></label></div><div class="color-field"><span class="color-label">자막 진행 색상</span><div id="subtitlePalette" class="palette" role="group" aria-label="자막 진행 색상 팔레트"></div><label class="color-more">전체 색상에서 고르기<input id="subtitleColor" type="color" value="#159B06"></label></div><div class="sub-preview" id="subPreview">미리보기 자막 <span class="sub-preview-on">진행된 부분</span></div><label>자막 위치 <span id="subtitlePosVal">92%</span><input id="subtitlePos" type="range" min="50" max="100" step="1" value="92"></label><label>자막 배경 투명도 <span id="subtitleBgVal">0%</span><input id="subtitleBgOpacity" type="range" min="0" max="100" step="1" value="0"></label>
+    <div class="color-field"><span class="color-label">자막 글자 색상</span><div id="subtitleTextPalette" class="palette" role="group" aria-label="자막 글자 색상 팔레트"></div><label class="color-more">전체 색상에서 고르기<input id="subtitleTextColor" type="color" value="#ffffff"></label></div><div class="color-field"><span class="color-label">자막 진행 색상</span><div id="subtitlePalette" class="palette" role="group" aria-label="자막 진행 색상 팔레트"></div><label class="color-more">전체 색상에서 고르기<input id="subtitleColor" type="color" value="#159B06"></label></div><div class="sub-preview" id="subPreview">미리보기 자막 <span class="sub-preview-on">진행된 부분</span></div><label>자막 위치 <span id="subtitlePosVal">92%</span><input id="subtitlePos" type="range" min="50" max="110" step="1" value="92"></label><label>자막 배경 투명도 <span id="subtitleBgVal">0%</span><input id="subtitleBgOpacity" type="range" min="0" max="100" step="1" value="0"></label><label>자막 가로 위치 <span id="subtitlePosXVal">중앙</span><input id="subtitlePosX" type="range" min="0" max="100" step="1" value="50"></label><label class="check-label"><input id="subtitleAssStripChk" type="checkbox" checked> ASS 효과 없애기 (위치·애니메이션·장식 태그 제거, 일반 자막으로)</label>
     </details>
     <details class="set-group"><summary>재생 도구 · 정보</summary><div class="drawer-actions"><button id="audioTrackBtn">오디오 트랙 전환</button><button id="subtitleTrackBtn">자막 트랙 전환</button><button id="rotateBtn">화면 회전</button><button id="shotBtn2">스크린샷</button></div>
     <section class="info"><h3>재생 정보</h3><pre id="infoBox">아직 재생 정보가 없어요.</pre></section>
@@ -117,11 +144,11 @@
     <details class="set-group"><summary>Mornye</summary><section class="info">
     <p>라이브러리 폴더: <span id="mornyeFolderLabel">아직 지정 안 됨</span></p>
     <div class="drawer-actions"><button id="mornyeFolderBtn">Mornye 폴더 변경</button></div>
-    <p>한 번 지정하면 Mornye 버튼을 눌러도 폴더선택창이 다시 뜨지 않아요. 폴더를 바꿀 때만 여기서 변경하세요.</p></section></details>
+    <p>Mornye는 선택 기능이에요. 앱이 없으면 설치 페이지가 열리고, 안 써도 재생에는 문제없어요.<br>한 번 지정하면 Mornye 버튼을 눌러도 폴더선택창이 다시 뜨지 않아요. 폴더를 바꿀 때만 여기서 변경하세요.</p></section></details>
     <details class="set-group"><summary>NAS 연결</summary><section class="info">
-    <label>SMB/WebDAV 주소<input id="nasUrl" type="text" placeholder="smb://192.168.0.10/video/movie.mkv 또는 https://nas.example.com/movie.mkv"></label>
+    <label>NAS 주소<input id="nasUrl" type="text" placeholder="https://아이디.quickconnect.to/ 또는 smb://192.168.0.10/video/movie.mkv"></label>
     <div id="nasServersSettings"></div><div class="drawer-actions"><button id="nasManageBtn">NAS 서버 관리</button><button id="nasOpenBtn">NAS 파일 열기</button><button id="nasExampleBtn">주소 예시</button></div>
-    <p>SMB는 내부망에서, WebDAV는 HTTPS 주소를 권장해요.</p></section></details>
+    <p>QuickConnect는 시놀로지 전용이에요(기본 주소+DSM 아이디·비밀번호, 또는 공유 링크). 그 외 나스는 WebDAV·FTP·FTPS·SFTP·SMB를 쓰세요. SMB는 내부망에서, WebDAV는 HTTPS 주소를 권장해요.</p></section></details>
     <details class="set-group"><summary>AI 자막 · 자막 받기 · 토렌트 받기</summary><section class="info">
     <h4 class="ai-sub-head">AI 한국어 번역</h4>
     <label>번역 모델<select id="aiModel">
@@ -134,13 +161,28 @@
       <option value="claude">Claude (유료 · 개인 API 키)</option>
       <option value="gemini">Gemini (유료 · 개인 API 키)</option>
       <option value="grok">Grok (유료 · 개인 API 키)</option>
-      <option value="perplexity">Perplexity (유료 · 개인 API 키)</option>
+      <option value="zhipu">Zhipu (GLM) (개인 API 키)</option>
     </select></label>
     <label id="apiKeyLabel">개인 API 키<input id="apiKey" type="password" placeholder="앱에 포함하지 않고 이 PC에만 저장"></label>
     <label id="apiKey2Label" hidden>Papago Client Secret<input id="apiKey2" type="password" placeholder="이 PC에만 저장"></label>
+    <label id="zhipuEndpointLabel" hidden>Zhipu 주소<select id="zhipuEndpoint"><option value="cn">중국 본토 (open.bigmodel.cn)</option><option value="intl">국제 (api.z.ai)</option></select></label>
     <p id="aiKeyHint" class="ai-hint"></p>
+    <details id="aiContextDetails" class="set-group"><summary>작품 정보 (맥락 번역)</summary>
+    <p id="aiContextHint" class="ai-hint">장르·줄거리·등장인물·용어를 알려주면 LLM 번역이 맥락에 맞게 번역해요. 작품 정보는 재생 파일별로 저장돼요.</p>
+    <label>작품명<input id="aiCtxTitle" type="text" placeholder="예: 영화·드라마 제목"></label>
+    <label>장르<input id="aiCtxGenre" type="text" placeholder="예: SF, 로맨스, 시대극"></label>
+    <label>줄거리·배경<textarea id="aiCtxSynopsis" rows="3" placeholder="줄거리나 시대·장소 배경"></textarea></label>
+    <label>등장인물<textarea id="aiCtxCharacters" rows="3" placeholder="이름(역할), 말투·관계"></textarea></label>
+    <label>용어 메모<textarea id="aiCtxGlossary" rows="2" placeholder="고유명사·용어를 이렇게 번역"></textarea></label>
+    <label>대화 규칙<textarea id="aiCtxRules" rows="2" placeholder="존댓말/반말, 호칭, 말버릇 등"></textarea></label>
+    <label>TMDB 개인 키<input id="tmdbKey" type="password" placeholder="이 PC에만 저장 · 없으면 직접 입력"></label>
+    <div class="drawer-actions"><button id="tmdbFillBtn" type="button">TMDB에서 자동 채움</button></div>
+    <p id="tmdbStatus" class="ai-hint"></p>
+    <label class="check-label"><input id="aiTranslateLyricsChk" type="checkbox" checked> 노래 가사(♪)도 번역</label>
+    <p class="ai-hint">효과음 표기([문 닫히는 소리] 등)와 이미 한국어인 줄은 번역하지 않고 원본을 유지해요.</p>
+    </details>
     <label>번역할 자막 파일<input id="aiSubtitleFile" type="file" accept=".srt,.vtt,.ass,.ssa"></label>
-    <div class="drawer-actions ai-actions"><button id="aiTranslateBtn">AI 한국어 번역</button></div>
+    <div class="drawer-actions ai-actions"><button id="aiTranslateBtn">AI 한국어 번역</button><button id="aiTranslateCancelBtn" hidden>번역 중단</button></div>
     <p id="aiStatus">번역 모델을 고르고 개인 API 키를 넣으면 바로 쓸 수 있어요. Whisper는 무료예요.</p>
     <div class="save-dir"><p id="aiSavePath" class="ai-hint save-path">AI 번역 자막 저장 위치: 확인 중…</p><div class="save-dir-actions"><button type="button" data-save-kind="ai">폴더 선택</button><button type="button" data-save-reset="ai">기본 위치</button></div></div>
     <h4 class="ai-sub-head">Whisper 자막 생성 (무료)</h4>
@@ -162,10 +204,24 @@
     </div>
     <p class="ai-hint">토렌트는 인덱서 36곳을 동시에 조회해요. 결과를 누르면 마그넷 기본 앱으로 열고, 마그넷 복사는 PikPak에 붙여넣기용이에요.</p>
     </section></details>
-    <section class="info"><h3>정보</h3><p><strong>ToDa Player</strong><br>제작자 기쁜날의왈츠<br><a href="mailto:ldw0403@gmail.com" target="_blank" rel="noopener">이메일: ldw0403@gmail.com</a><br><a href="https://t.me/ldw0403" target="_blank" rel="noopener">텔레그램: @ldw0403</a><br>버전 v1.7.0 (베이스 v1.4.8지푸 선별 합본 · 빌드 2026-12-28)<br>엔진: FFmpeg (BtbN GPL 빌드, libdav1d 포함) — GPLv3, 라이선스 전문은 engine/LICENSE-ffmpeg.txt, 소스: ffmpeg.org / github.com/BtbN/FFmpeg-Builds</p><div class="drawer-actions"><button id="inviteBtn">Muse 초대코드 9URTOM 복사</button><button id="logExportBtn">로그 내보내기</button></div><p id="logExportStatus" class="ai-hint">설정·로그는 앱 내부 저장소에 쌓여요. 문제가 생기면 로그 내보내기로 파일을 꺼내 보내주세요.</p></section>
+    <section class="info"><h3>정보</h3><p><strong>ToDa Player</strong><br>제작자 기쁜날의왈츠<br><a href="mailto:ldw0403@gmail.com" target="_blank" rel="noopener">이메일: ldw0403@gmail.com</a><br><a href="https://t.me/ldw0403" target="_blank" rel="noopener">텔레그램: @ldw0403</a><br>버전 v1.8.6 (베이스 v1.4.8지푸 선별 합본 · 빌드 2026-12-29)<br>엔진: FFmpeg (BtbN GPL 빌드, libdav1d 포함) — GPLv3, 라이선스 전문은 engine/LICENSE-ffmpeg.txt, 소스: ffmpeg.org / github.com/BtbN/FFmpeg-Builds</p><div class="drawer-actions"><button id="updateCheckBtn">업데이트 확인</button><button id="inviteBtn">Muse 초대코드 9URTOM 복사</button><button id="logExportBtn">로그 내보내기</button></div><p id="updateStatus" class="ai-hint">GitHub 릴리스에서 새 버전을 확인해요.</p><p id="logExportStatus" class="ai-hint">설정·로그는 앱 내부 저장소에 쌓여요. 문제가 생기면 로그 내보내기로 파일을 꺼내 보내주세요.</p></section>
     <div class="drawer-foot"><button id="settingsSave" class="primary">저장</button><button id="drawerClose2">닫기</button></div>
 </aside>
 </div>
+<div id="bookViewer" hidden>
+  <div class="book-head">
+    <button class="book-close" title="닫기 (ESC)">✕</button>
+    <strong class="book-title"></strong>
+    <button class="book-prev">← 이전</button>
+    <span class="book-page-label"></span>
+    <button class="book-next">다음 →</button>
+    <button class="book-mode">세로 스크롤</button>
+    <button class="book-zoom-out" title="작게">−</button>
+    <button class="book-zoom-in" title="크게">+</button>
+  </div>
+  <div class="book-body"></div>
+</div>
 <script src="app.js"></script>
+<script src="book.js"></script>
 </body>
 </html>

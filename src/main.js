@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Tray, Menu, nativeImage, shell, protocol, net: electronNet, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Tray, Menu, nativeImage, shell, protocol, net: electronNet, session, powerSaveBlocker, safeStorage } = require('electron');
 const { pathToFileURL } = require('url');
 app.disableHardwareAcceleration();
 protocol.registerSchemesAsPrivileged([{ scheme: 'toda', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -68,15 +68,18 @@ const { searchFirstPage, fetchNextPage, searchYouTubeVideos, YT_USER_AGENT, YT_A
 const { nasConnect } = require('./nas');
 // 자막 싱크 자동수정 코어(에너지 VAD + 오프셋/드리프트 추정)
 const subtitleSync = require('./subtitle-sync');
+const aiCtx = require('./ai-context'); // v1.8.3 맥락 번역 분류·프롬프트·가사 순위 공용 로직
 
 
 /* NAS 릴레이 세션 레지스트리: 자격증명·쿠키는 메인 프로세스에만 둔다(재생목록·localStorage 미노출).
    항목 url = http://127.0.0.1:47821/nasfile/<세션>/<파일명> — 릴레이가 인증 헤더와 Range를 대신 붙인다. */
 const nasSessions = new Map();
+const streamProbeCache = new Map();   // v1.7.1 스트림 진단 캐시
 setInterval(() => { const now = Date.now(); for (const [k, v] of nasSessions) if (v.expires < now) nasSessions.delete(k); }, 60 * 1000).unref();
 function nasSessionTouch(h) { const s = nasSessions.get(h); if (s) { s.expires = Date.now() + 30 * 60 * 1000; return s; } return null; }
 
 const APP_NAME = 'ToDa Player';
+const BOOK_EXTS = new Set(['.pdf','.epub','.cbz','.zip','.txt','.md','.html','.htm','.fb2','.docx','.jpg','.jpeg','.png','.gif','.webp','.bmp','.avif','.svg']);
 const VIDEO_EXTS = new Set(['.mkv','.mp4','.avi','.mov','.webm','.ts','.m2ts','.wmv','.flv','.mpg','.mpeg','.m4v','.3gp','.ogv','.vob','.iso','.rmvb','.rm','.asf','.divx','.f4v','.mxf','.mts','.tp','.trp','.ogm','.wm','.mp2','.m1v','.m2v','.mp4v','.3g2','.swf','.amr','.mid','.midi','.tta','.wv','.shn','.tak','.dts','.ac3','.eac3','.m4b','.m4p','.oga','.spx','.caf','.mp3','.flac','.wav','.m4a','.aac','.ogg','.opus','.wma','.ape','.alac','.aiff','.dsf','.dff','.mka','.nut','.m3u8','.mpd']);   /* v1.4.7 [섹션1] NUT·HLS(m3u8)·DASH(mpd) 확장 — 파일 대화상자·드래그앤드롭·폴더 스캐너가 동일 상수 참조 */
 let mainWindow = null;
 let videoWindow = null;
@@ -94,7 +97,7 @@ let nativeChild = null; let user32 = null; let koffiLib = null;
 const defaultSettings = {
   theme: 'system', playbackTheme: 'black', aspect: 'original', audioMode: 'shared',
   hdrMode: 'auto', volume: 80, speed: 1, subtitleDelay: 0, subSize: 34,
-  hwdec: 'auto', nasProtocol: 'smb', subtitleEffect: 'karaoke', subtitleColor: '#159B06', subtitleTextColor: '#ffffff', subtitleBgOpacity: 0, subtitlePos: 92, subtitleMode: 'existing', nasUrl: '', mornyeFolder: '', aiModel: 'muse-ember', apiKey: '', apiKeys: {}, opensubKey: '', whisperSaveDir: '', aiSaveDir: '', opensubSaveDir: '', inviteLink: '', inviteCode: '9URTOM', upscaleModel: 'sharp', upscaleStrength: 35, brightness: 100
+  hwdec: 'auto', nasProtocol: 'smb', subtitleEffect: 'karaoke', subtitleColor: '#159B06', subtitleTextColor: '#ffffff', subtitleBgOpacity: 0, subtitlePos: 92, subtitleMode: 'existing', nasUrl: '', mornyeFolder: '', aiModel: 'muse-ember', apiKey: '', apiKeys: {}, opensubKey: '', zhipuEndpoint: 'cn', tmdbKey: '', aiTranslateLyrics: true, whisperSaveDir: '', aiSaveDir: '', opensubSaveDir: '', inviteLink: '', inviteCode: '9URTOM', upscaleModel: 'sharp', upscaleStrength: 35, brightness: 100
 };
 let settings = { ...defaultSettings };
 let recent = [];
@@ -110,6 +113,7 @@ function loadState() {
     for (const k of ['jackettUrl', 'jackettKey', 'qbitUrl', 'qbitUser', 'qbitPass']) delete settings[k];
     // v1.0.8까지의 자막 크기(%, 기본 100) → v1.0.9 px 값(기본 34) 마이그레이션
     if (raw.subtitleSize != null && raw.subSize == null) settings.subSize = Math.min(64, Math.max(16, Math.round(34 * raw.subtitleSize / 100)));
+    settings.nasUrl = aiCtx.stripUrlUserinfo(settings.nasUrl || ''); // v1.8.3 자격증명 복제본 제거
     recent = Array.isArray(data.recent) ? data.recent.slice(0, 50) : [];
   } catch {}
 }
@@ -155,8 +159,8 @@ function engineDir() {
   ];
   return candidates.find((d) => d && fs.existsSync(d)) || candidates[1];
 }
-function ytDlpPath() { const f = path.join(engineDir(), 'yt-dlp.exe'); return fs.existsSync(f) ? f : null; }
-function resolveBinaryPath(name){const f=path.join(engineDir(),name+'.exe');return fs.existsSync(f)?f:name+'.exe';} function ffmpegPath(){return resolveBinaryPath('ffmpeg');}
+function binExt(){return process.platform==='win32'?'.exe':'';} function ytDlpPath() { const f = path.join(engineDir(), 'yt-dlp'+binExt()); return fs.existsSync(f) ? f : null; }
+function resolveBinaryPath(name){if(process.platform==='darwin'){const a=path.join(engineDir(),name+'-'+process.arch);if(fs.existsSync(a))return a;}const f=path.join(engineDir(),name+binExt());return fs.existsSync(f)?f:name+binExt();} function ffmpegPath(){return resolveBinaryPath('ffmpeg');}
 function enginePath() {
   const candidates = [
     path.join(process.resourcesPath || '', 'engine', 'mpv.exe'),
@@ -177,6 +181,94 @@ function parseSrtText(text) {
     if (txt) cues.push({ start: +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4] / 1000, end: +m[5] * 3600 + +m[6] * 60 + +m[7] + +m[8] / 1000, text: txt });
   }
   return cues;
+}
+
+/* v1.7.1 ASS 효과 없애기: strip=true면 오버라이드 태그·드로잉·위치/애니메이션
+   명령을 전부 제거한 일반 자막, false면 굵기·기울임·밑줄·색상·줄바꿈만
+   안전한 HTML로 살린다(렌더러가 다시 화이트리스트로 거른다). */
+function assCueText(raw, strip) {
+  let t = String(raw || '');
+  // 드로잉 모드(\p1 ... \p0) 내용은 그림 명령이라 양쪽 모두 제거
+  t = t.replace(/\{[^}]*\\p[1-9][^}]*\}[\s\S]*?(?:\{[^}]*\\p0[^}]*\}|$)/g, '');
+  if (strip) {
+    return { text: t.replace(/\{[^}]*\}/g, '').replace(/\\N/g, ' ').replace(/\\n/g, ' ').replace(/\\h/g, ' ').replace(/\s+/g, ' ').trim(), html: null };
+  }
+  const placeholders = [];
+  const keep = (html) => { placeholders.push(html); return '\u0001' + (placeholders.length - 1) + '\u0002'; };
+  t = t.replace(/\{([^}]*)\}/g, (whole, tags) => {
+    let out = '';
+    if (/\\b1\b/.test(tags)) out += keep('<b>');
+    if (/\\b0\b/.test(tags)) out += keep('</b>');
+    if (/\\i1\b/.test(tags)) out += keep('<i>');
+    if (/\\i0\b/.test(tags)) out += keep('</i>');
+    if (/\\u1\b/.test(tags)) out += keep('<u>');
+    if (/\\u0\b/.test(tags)) out += keep('</u>');
+    const cm = tags.match(/\\1?c&H([0-9A-Fa-f]{6,8})&/);
+    if (cm) { const hex = cm[1].slice(-6); const rr = hex.slice(4, 6), gg = hex.slice(2, 4), bb = hex.slice(0, 2); out += keep('<span style="color:#' + rr + gg + bb + '">'); }
+    if (/\\r\b/.test(tags)) out += keep('</span></b></i></u>');
+    return out;
+  });
+  const plain = t.replace(/\\N/g, ' ').replace(/\\n/g, ' ').replace(/\\h/g, ' ').replace(/[\u0001\u0002]\d*[\u0002]?/g, '').replace(/\s+/g, ' ').trim();
+  let html = t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\\N/g, keep('<br>')).replace(/\\n/g, keep('<br>')).replace(/\\h/g, '&nbsp;');
+  html = html.replace(/\u0001(\d+)\u0002/g, (m, i) => placeholders[Number(i)] || '');
+  return { text: plain, html: html.trim() || null };
+}
+function parseAssText(text, strip) {
+  const cues = [];
+  const tc = (t) => { const m = String(t).trim().match(/(\d+):(\d+):(\d+(?:\.\d+)?)/); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0; };
+  // [Events] Format 줄로 Text 필드 위치를 확인한다(기본 10번째)
+  let textIdx = 9, startIdx = 1, endIdx = 2, inEvents = false;
+  String(text || '').split(/\r?\n/).forEach((l) => {
+    if (/^\[Events\]/i.test(l.trim())) { inEvents = true; return; }
+    if (/^\[/.test(l.trim())) inEvents = false;
+    if (inEvents && /^Format:/i.test(l)) {
+      const fields = l.slice(l.indexOf(':') + 1).split(',').map((x) => x.trim().toLowerCase());
+      const ti = fields.indexOf('text'), si = fields.indexOf('start'), ei = fields.indexOf('end');
+      if (ti >= 0) textIdx = ti; if (si >= 0) startIdx = si; if (ei >= 0) endIdx = ei;
+      return;
+    }
+    if (!/^Dialogue:/i.test(l)) return;
+    const parts = l.slice(l.indexOf(':') + 1).split(',');
+    if (parts.length <= textIdx) return;
+    const { text: txt, html } = assCueText(parts.slice(textIdx).join(','), strip);
+    if (txt) cues.push({ start: tc(parts[startIdx]), end: tc(parts[endIdx]), text: txt, ...(html ? { html } : {}) });
+  });
+  return cues;
+}
+
+/* v1.7.1 NAS 자막: 릴레이로 받은 자막 바이트를 확장자별로 파싱한다. */
+function parseSubtitleBuffer(buf, name, assStrip) {
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('euc-kr').decode(buf); }
+  if (/\.(ass|ssa)$/i.test(name)) return parseAssText(text, assStrip);
+  if (/\.smi$/i.test(name)) {
+    const cues = []; const re = /<SYNC Start=(\d+)[^>]*>([\s\S]*?)(?=<SYNC|$)/gi; let m;
+    while ((m = re.exec(text))) { const t = m[2].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim(); if (t) cues.push({ start: Number(m[1]) / 1000, end: Number(m[1]) / 1000 + 4, text: t }); }
+    cues.forEach((c, i) => { if (cues[i + 1]) c.end = Math.max(c.start + 0.5, cues[i + 1].start); });
+    return cues;
+  }
+  if (/\.lrc$/i.test(name)) {
+    const cues = [];
+    text.split(/\r?\n/).forEach((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); const txt = m ? m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim() : ''; if (m && txt) cues.push({ start: Number(m[1]) * 60 + Number(m[2]), end: 0, text: txt }); });
+    cues.sort((a, b) => a.start - b.start); cues.forEach((c, i) => { c.end = cues[i + 1] ? cues[i + 1].start : c.start + 5; });
+    return cues;
+  }
+  return parseSrtText(text);   // srt/vtt 공용
+}
+function fetchLoopbackBuffer(urlStr, maxBytes, cb) {
+  let done = false; const finish = (buf) => { if (done) return; done = true; cb(buf); };
+  try {
+    const req = require('http').get(urlStr, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return finish(null); }
+      const chunks = []; let n = 0;
+      res.on('data', (d) => { n += d.length; if (n > (maxBytes || 8 * 1024 * 1024)) { req.destroy(); finish(null); return; } chunks.push(d); });
+      res.on('end', () => finish(Buffer.concat(chunks)));
+      res.on('error', () => finish(null));
+    });
+    req.setTimeout(20000, () => { req.destroy(); finish(null); });
+    req.on('error', () => finish(null));
+  } catch { finish(null); }
 }
 function probeStreams(file, cb) {
   const proc = spawn(resolveBinaryPath('ffprobe'), ['-v', 'error', '-print_format', 'json', '-show_streams', file], { windowsHide: true });
@@ -201,14 +293,25 @@ function trackInfo(streams) {
   }));
   return { audio: pick('audio'), subtitle: pick('subtitle') };
 }
-function extractEmbeddedSubtitle(file, relIdx, cb) {
-  const proc = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0:s:' + relIdx, '-f', 'srt', 'pipe:1'], { windowsHide: true });
+/* v1.7.1 피드백4: language가 und여도 제목의 '한글/Korean'으로 언어를 판정 */
+function trackLangMatches(t, want) {
+  const w = String(want || '').toLowerCase(); if (!w) return false;
+  const lang = String((t && t.language) || '').toLowerCase();
+  const norm = { kor:'ko', korean:'ko', jpn:'ja', japanese:'ja', eng:'en', english:'en', chi:'zh', zho:'zh', chinese:'zh' };
+  if ((norm[lang] || lang.split(/[-_]/)[0]) === w) return true;
+  const title = String((t && t.title) || '');
+  const byTitle = [[/한글|한국어|korean/i,'ko'],[/일본어|japanese/i,'ja'],[/영어|english/i,'en'],[/중국어|chinese/i,'zh']];
+  return byTitle.some(([re, code]) => code === w && re.test(title));
+}
+function extractEmbeddedSubtitle(file, relIdx, cb, opts) {
+  const keepAss = opts && opts.strip === false && /^(ass|ssa)$/i.test(opts.codec || '');
+  const proc = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', file, '-map', '0:s:' + relIdx, '-f', keepAss ? 'ass' : 'srt', 'pipe:1'], { windowsHide: true });
   let out = ''; let done = false;
   const finish = (cues) => { if (done) return; done = true; clearTimeout(killer); cb(cues); };
   const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} todaLogLine('[subtitle] 내장 자막 추출 타임아웃 strack=' + relIdx + ' ' + file); finish([]); }, 20000);
   proc.stdout.on('data', (d) => { out += d; if (out.length > 8 * 1024 * 1024) { try { proc.kill('SIGKILL'); } catch {} } });
   proc.on('error', () => finish([]));
-  proc.on('close', () => { const cues = parseSrtText(out); todaLogLine('[subtitle] 내장 자막 추출 strack=' + relIdx + ' cues=' + cues.length + ' ' + file); finish(cues); });
+  proc.on('close', () => { const cues = keepAss ? parseAssText(out, false) : parseSrtText(out); todaLogLine('[subtitle] 내장 자막 추출 strack=' + relIdx + ' cues=' + cues.length + ' ' + file); finish(cues); });
 }
 function sendEvent(data) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('player:event', data); }
 function setTray(state) {
@@ -226,7 +329,7 @@ function createWindows() {
   mainWindow = new BrowserWindow({
     width: 1320, height: 820, minWidth: 960, minHeight: 600, show: false,
     backgroundColor: '#05070a', title: APP_NAME, icon: assetPath('icon-256.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
   });
   /* v1.6.2 시작 검은화면 수정: 로컬 서버가 아직 안 떴거나 포트 경합으로
      loadURL이 연결 거부되면 검은 배경만 남았다. 실패 시 재시도하고,
@@ -262,7 +365,7 @@ function createWindows() {
   subtitleWindow = new BrowserWindow({ parent: mainWindow, frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, show: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, hasShadow: false, webPreferences: { contextIsolation: true, nodeIntegration: false } });
   subtitleWindow.setIgnoreMouseEvents(true);
   // 자막 오버레이: 줄 위치를 setBottom(컨트롤바+12px)로 제어, 이동에 transition 적용 (이슈 4)
-  subtitleWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><style>html,body{margin:0;background:transparent;overflow:hidden;font-family:Segoe UI,Malgun Gothic,sans-serif}#line{position:absolute;left:4%;right:4%;bottom:12px;text-align:center;font-weight:800;line-height:1.35;font-size:34px;word-break:keep-all;white-space:pre-wrap;text-shadow:0 2px 8px #000,0 0 3px #000;transition:bottom .3s ease,padding .15s,background .15s}#line.pad{padding:2px 10px;border-radius:8px}.w{color:#fff;transition:color .12s,transform .12s;display:inline-block}.w.on{color:var(--c,#2dd4bf)}.w.pop{transform:scale(1.14)}.w.grad{color:transparent;-webkit-background-clip:text;background-clip:text;text-shadow:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.9))}</style><div id="line"></div><script>window.setBottom=(px)=>{document.getElementById('line').style.bottom=Math.max(4,Math.round(px))+'px'};window.setKaraoke=(d)=>{const el=document.getElementById('line');el.style.fontSize=d.size+'px';el.style.setProperty('--c',d.color);el.style.color=d.textColor||'#fff';if(d.bgOpacity>0){el.classList.add('pad');el.style.background='rgba(0,0,0,'+(d.bgOpacity/100)+')'}else{el.classList.remove('pad');el.style.background='transparent'}const words=(d.text||'').split(/\\s+/).filter(Boolean);const active=Math.min(words.length,Math.ceil(words.length*d.progress));el.innerHTML=words.map((w,i)=>{if(d.effect==='gradient'){const local=Math.max(0,Math.min(1,d.progress*words.length-i));const pct=Math.round(local*100);return '<span class="w grad" style="background-image:linear-gradient(90deg,'+(d.color||'#159B06')+' 0%,#2ee66b '+Math.max(0,pct-18)+'%,#facc15 '+pct+'%,#fff '+pct+'%,#fff 100%)">'+w.replace(/[&<>]/g,'')+'</span>'}return '<span class="w'+(d.effect!=='none'&&i<active?' on':'')+(d.effect==='pop'&&i===active-1?' pop':'')+'">'+w.replace(/[&<>]/g,'')+'</span>'}).join(' ')};<\/script>`));
+  subtitleWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><style>html,body{margin:0;background:transparent;overflow:hidden;font-family:Segoe UI,Malgun Gothic,sans-serif}#line{position:absolute;left:4%;right:4%;bottom:12px;text-align:center;font-weight:800;line-height:1.35;font-size:34px;word-break:keep-all;white-space:pre-wrap;text-shadow:0 2px 8px #000,0 0 3px #000;transition:bottom .3s ease,padding .15s,background .15s}#line.pad{padding:2px 10px;border-radius:8px}.w{color:#fff;transition:color .12s,transform .12s;display:inline-block}.w.on{color:var(--c,#2dd4bf)}.w.pop{transform:scale(1.14)}.w.grad{color:transparent;-webkit-background-clip:text;background-clip:text;text-shadow:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.9))}</style><div id="line"></div><script>window.setBottom=(px)=>{document.getElementById('line').style.bottom=Math.max(-4,Math.round(px))+'px'};window.setKaraoke=(d)=>{const el=document.getElementById('line');el.style.fontSize=d.size+'px';el.style.setProperty('--c',d.color);el.style.color=d.textColor||'#fff';if(d.bgOpacity>0){el.classList.add('pad');el.style.background='rgba(0,0,0,'+(d.bgOpacity/100)+')'}else{el.classList.remove('pad');el.style.background='transparent'}const words=(d.text||'').split(/\\s+/).filter(Boolean);const active=Math.min(words.length,Math.ceil(words.length*d.progress));el.innerHTML=words.map((w,i)=>{if(d.effect==='gradient'){const local=Math.max(0,Math.min(1,d.progress*words.length-i));const pct=Math.round(local*100);return '<span class="w grad" style="background-image:linear-gradient(90deg,'+(d.color||'#159B06')+' 0%,#2ee66b '+Math.max(0,pct-18)+'%,#facc15 '+pct+'%,#fff '+pct+'%,#fff 100%)">'+w.replace(/[&<>]/g,'')+'</span>'}return '<span class="w'+(d.effect!=='none'&&i<active?' on':'')+(d.effect==='pop'&&i===active-1?' pop':'')+'">'+w.replace(/[&<>]/g,'')+'</span>'}).join(' ')};<\/script>`));
   subtitleWindow.webContents.on('dom-ready', () => updateSubtitleOffset());
   mainWindow.on('move', positionVideoWindow);
   mainWindow.on('resize', positionVideoWindow);
@@ -320,7 +423,11 @@ function positionVideoWindow() {
 // 컨트롤바 높이 + 12px 만큼 자막을 위로 올림 (이슈 4)
 function updateSubtitleOffset() {
   if (!subtitleWindow || subtitleWindow.isDestroyed()) return;
-  const px = Math.round(((videoBounds && videoBounds.controlsH) || 0) + 12);
+  /* v1.8.5: 100% 초과분(최대 110%)만큼 오버레이 자막을 더 내린다.
+     컨트롤이 보이면 controlsH lift가 그대로 우선해 겹치지 않고,
+     사라지면 설정 위치(마이너스 여백 포함)로 복귀한다. */
+  const over = Math.max(0, Math.min(110, Number(settings.subtitlePos) || 92) - 100);
+  const px = Math.round(((videoBounds && videoBounds.controlsH) || 0) + 12 - over * 0.6);
   subtitleWindow.webContents.executeJavaScript(`window.setBottom&&window.setBottom(${px})`, true).catch(() => {});
 }
 // mpv 자체 렌더링 자막도 컨트롤바에 가려지지 않도록 sub-pos 상한 계산 (이슈 4)
@@ -338,7 +445,7 @@ function hwnd() {
 function mpvArgs() {
   const args = [
     `--wid=${hwnd()}`, '--force-window=no', '--input-ipc-server=\\\\.\\pipe\\toda-player-mpv', '--idle=yes',
-    '--no-osc', '--keep-open=yes', '--ytdl=yes', `--script-opts=ytdl_hook-ytdl_path=${path.join(engineDir(), 'yt-dlp.exe')}`, '--ytdl-format=bestvideo[height<=2160]+bestaudio/best',
+    '--no-osc', '--keep-open=yes', '--ytdl=yes', `--script-opts=ytdl_hook-ytdl_path=${path.join(engineDir(), 'yt-dlp'+binExt())}`, '--ytdl-format=bestvideo[height<=2160]+bestaudio/best',
     // v1.3.3 [패치1] mpv의 ytdl_hook(yt-dlp) 요청에도 동일 UA 고정
     `--ytdl-raw-options=user-agent=${YT_USER_AGENT}`,
     '--vo=gpu', '--gpu-api=opengl', '--scale=ewa_lanczossharp', '--cscale=ewa_lanczossharp', '--demuxer-max-bytes=512MiB', '--demuxer-max-back-bytes=128MiB', '--cache=yes', '--msg-level=all=v', `--hwdec=${settings.hwdec === 'software' ? 'no' : settings.hwdec === 'hardware' ? 'yes' : 'auto-safe'}`,   /* v1.4.7 [섹션2] auto(폴백 허용)/hw(강제)/sw(강제) 3단 모드 */
@@ -420,7 +527,7 @@ function applySettingsToMpv() {
   mpvCommand(['set_property', 'speed', settings.speed]);
   mpvCommand(['set_property', 'sub-delay', settings.subtitleDelay]);
   mpvCommand(['set_property', 'sub-scale', (settings.subSize || 34) / 34]);
-  mpvCommand(['set_property', 'sub-pos', settings.subtitlePos || 92]);
+  mpvCommand(['set_property', 'sub-pos', Math.min(100, settings.subtitlePos || 92)]);
   mpvCommand(['set_property', 'sub-color', settings.subtitleTextColor || '#ffffff']);
   const bg = Math.round((settings.subtitleBgOpacity || 0) / 100 * 255).toString(16).padStart(2, '0');
   mpvCommand(['set_property', 'sub-back-color', '#000000' + bg]);
@@ -431,16 +538,20 @@ function applySettingsToMpv() {
   else { mpvCommand(['set_property', 'panscan', 0]); mpvCommand(['set_property', 'video-aspect-override', aspects[settings.aspect] || '-1']); }
   updateMpvSubPos();
 }
+const nameCmpKo = (a, b) => String(a).localeCompare(String(b), 'ko', { numeric: true, sensitivity: 'base' });
+const sortPathsByName = (arr) => arr.sort((a, b) => nameCmpKo(path.basename(a), path.basename(b)) || nameCmpKo(a, b));
 function scanFolder(dir, depth = 0, out = []) {
   if (depth > 2 || out.length >= 500) return out;
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  entries.sort((a, b) => nameCmpKo(a.name, b.name));   // v1.7.1 이름순 기본
   for (const e of entries) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) scanFolder(full, depth + 1, out);
-    else if (VIDEO_EXTS.has(path.extname(e.name).toLowerCase())) out.push(full);
+    else if (VIDEO_EXTS.has(path.extname(e.name).toLowerCase()) || BOOK_EXTS.has(path.extname(e.name).toLowerCase())) out.push(full);
     if (out.length >= 500) break;
   }
+  if (depth === 0) sortPathsByName(out);
   return out;
 }
 
@@ -488,11 +599,30 @@ function sampleBitrateShare(ffp, file, vIdx, aIdx, cb) {
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
+/* v1.7.1 윈도우 최적화: 백그라운드/최소화 상태에서도 재생·자막 타이머가
+   스로틀되지 않게 하고 GPU 래스터화를 켠다. */
+try {
+  app.commandLine.appendSwitch('disable-background-timer-throttling');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+} catch {}
 app.whenReady().then(() => {
   const http = require('http');
   const mime = { '.html':'text/html', '.css':'text/css', '.js':'text/javascript', '.png':'image/png', '.svg':'image/svg+xml' };
   const localServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/localfile') {
+      const file = url.searchParams.get('file') || '';
+      const ext = path.extname(file).toLowerCase();
+      if (!BOOK_EXTS.has(ext) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+      const mimeMap = { '.pdf':'application/pdf','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.gif':'image/gif','.webp':'image/webp','.bmp':'image/bmp','.avif':'image/avif','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8','.md':'text/plain; charset=utf-8','.html':'text/html; charset=utf-8','.htm':'text/html; charset=utf-8' };
+      try {
+        const st = fs.statSync(file);
+        res.writeHead(200, { 'Content-Type': mimeMap[ext] || 'application/octet-stream', 'Content-Length': st.size });
+        fs.createReadStream(file).pipe(res);
+      } catch { res.writeHead(500); res.end(); }
+      return;
+    }
     if (url.pathname === '/tracks') {
       const file = url.searchParams.get('file') || '';
       let replied = false;
@@ -678,7 +808,10 @@ app.whenReady().then(() => {
       }
       if (sess.kind === 'quickconnect') {
         const { httpRequestStream } = require('./nas');
-        const q = new URLSearchParams({ api: 'SYNO.FolderSharing.Download', version: '2', method: 'download', mode: '"download"', _sharing_id: JSON.stringify(sess.linkId), path: JSON.stringify([info.path]) });
+        /* v1.8.2 DSM 로그인 세션(dsmSid)은 FileStation.Download, 공유 링크 세션은 기존 FolderSharing.Download */
+        const q = sess.dsmSid
+          ? new URLSearchParams({ api: 'SYNO.FileStation.Download', version: '2', method: 'download', path: JSON.stringify([info.path]), mode: 'download', _sid: sess.dsmSid })
+          : new URLSearchParams({ api: 'SYNO.FolderSharing.Download', version: '2', method: 'download', mode: '"download"', _sharing_id: JSON.stringify(sess.linkId), path: JSON.stringify([info.path]) });
         httpRequestStream(sess.entryUrl + '?' + q.toString(), { headers: { ...(sess.headers || {}), ...(range ? { Range: range } : {}) }, timeoutMs: 60000, insecure: sess.insecure === true }).then((up) => {
           const ctype = String(up.headers['content-type'] || '');
           if (String(up.status) === '416') { res.writeHead(416); relEnd(); return; }
@@ -715,12 +848,64 @@ app.whenReady().then(() => {
         }).catch((e) => { c.quit(); try { if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'FTP_RELAY_FAILED', message: String(e && e.message || e).slice(0, 160) })); } else relEnd(); } catch {} });
         return;
       }
+
+      if (sess.kind === 'sftp') {
+        const { sftpOpenStream } = require('./nas');
+        let start = 0, end = null;
+        const rm = /^bytes=(\d+)-(\d*)/.exec(range);
+        if (rm) { start = Number(rm[1]); if (rm[2]) end = Number(rm[2]); }
+        sftpOpenStream(sess.cfg, info.path, start, end).then((stream) => {
+          myUpstream = stream; nasLog('sftp range=' + (range || '-') + ' ' + name);
+          const size = info.size || null;
+          const last = end != null ? end : (size != null ? size - 1 : null);
+          if (start > 0 && size != null) {
+            res.writeHead(206, { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${last}/${size}`, 'Content-Length': String(last - start + 1) });
+          } else if (size != null) {
+            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': String(size) });
+          } else res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+          pipeNas(stream);
+        }).catch((e) => { try { if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'SFTP_RELAY_FAILED', message: String(e && e.message || e).slice(0, 160) })); } else relEnd(); } catch {} });
+        return;
+      }
       res.writeHead(500); res.end();
       return;
     }
     if (url.pathname === '/subtitle') {
       const file = url.searchParams.get('file') || '';
       const strackParam = url.searchParams.get('strack');
+      const assStrip = url.searchParams.get('assStrip') !== '0';
+      /* v1.7.1 NAS 재생 자막: 같은 이름 자막 릴레이 URL이면 받아서 파싱하고,
+         미디어 릴레이 URL이면 내장 자막 트랙을 ffmpeg로 추출한다.
+         (기존에는 NAS URL을 로컬 경로로 봐서 자막이 전혀 안 나왔다) */
+      if (/^http:\/\/127\.0\.0\.1:47821\/nasfile\//.test(file) && strackParam == null) {
+        let replied = false;
+        const replyJson = (obj) => { if (replied) return; replied = true; try { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); } catch {} };
+        res.on('close', () => { replied = true; });
+        const nasName = decodeURIComponent(file.split('/').pop() || '');
+        if (/\.(smi|srt|ass|ssa|vtt|lrc)$/i.test(nasName)) {
+          fetchLoopbackBuffer(file, 8 * 1024 * 1024, (buf) => {
+            const cues = buf ? parseSubtitleBuffer(buf, nasName, assStrip) : [];
+            todaLogLine('[subtitle] NAS 같은 이름 자막 ' + nasName + ' cues=' + cues.length);
+            replyJson({ side: nasName, cues, nasSidecar: true });
+          });
+          return;
+        }
+        probeStreams(file, (streams) => {
+          const subs = trackInfo(streams || []).subtitle.filter((t) => !t.bitmap);
+          if (!subs.length) { replyJson({ side: null, cues: [] }); return; }
+          const all = trackInfo(streams || []).subtitle;
+          const want = String(url.searchParams.get('slang') || '').toLowerCase();
+          let useIdx = want ? all.findIndex((t) => !t.bitmap && trackLangMatches(t, want)) : -1;
+          if (useIdx < 0) useIdx = all.findIndex((t) => t.default && !t.bitmap);
+          if (useIdx < 0) useIdx = all.findIndex((t) => !t.bitmap);
+          if (useIdx < 0) { replyJson({ side: null, cues: [] }); return; }
+          extractEmbeddedSubtitle(file, useIdx, (cues) => {
+            todaLogLine('[subtitle] NAS 내장 자막 추출 strack=' + useIdx + ' cues=' + cues.length + ' ' + nasName);
+            replyJson({ side: null, cues, embedded: cues.length > 0, embeddedTrack: cues.length ? useIdx : undefined });
+          }, { strip: assStrip, codec: (all[useIdx] && all[useIdx].codec) || '' });
+        });
+        return;
+      }
       if (strackParam != null && strackParam !== '') {
         const relIdx = Math.max(0, Number(strackParam) || 0);
         let replied = false;
@@ -728,7 +913,7 @@ app.whenReady().then(() => {
         extractEmbeddedSubtitle(file, relIdx, (cues) => {
           if (replied) return; replied = true;
           try { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ side: null, cues, embedded: cues.length > 0, embeddedTrack: relIdx })); } catch {}
-        });
+        }, { strip: assStrip, codec: url.searchParams.get('scodec') || '' });
         return;
       }
       const base = file.replace(/\.[^.]+$/, '');
@@ -745,14 +930,7 @@ app.whenReady().then(() => {
           cues.sort((a, b) => a.start - b.start);
           cues.forEach((c, i) => { c.end = cues[i + 1] ? cues[i + 1].start : c.start + 5; });
         } else if (/\.(ass|ssa)$/i.test(side)) {
-          const tc = (t) => { const m = String(t).trim().match(/(\d+):(\d+):(\d+(?:\.\d+)?)/); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0; };
-          text.split(/\r?\n/).forEach((l) => {
-            if (!/^Dialogue:/i.test(l)) return;
-            const parts = l.slice(l.indexOf(':') + 1).split(',');
-            if (parts.length < 10) return;
-            const txt = parts.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/g, ' ').trim();
-            if (txt) cues.push({ start: tc(parts[1]), end: tc(parts[2]), text: txt });
-          });
+          cues = parseAssText(text, assStrip);
         } else if (/\.smi$/i.test(side)) {
           const re = /<SYNC Start=(\d+)[^>]*>([\s\S]*?)(?=<SYNC|$)/gi; let m;
           while ((m = re.exec(text))) { const t = m[2].replace(/<[^>]+>/g, ' ').replace(/\b\d{1,2}:\d{2}(:\d{2})?\b/g, ' ').replace(/&nbsp;/g, ' ').trim(); if (t) cues.push({ start: Number(m[1]) / 1000, end: Number(m[1]) / 1000 + 4, text: t }); }
@@ -772,12 +950,14 @@ app.whenReady().then(() => {
         const replyJson = (obj) => { if (replied) return; replied = true; try { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); } catch {} };
         probeStreams(file, (streams) => {
           const subs = trackInfo(streams || []).subtitle;
+          const wantLang = String(url.searchParams.get('slang') || '').toLowerCase();
+          const byLang = wantLang ? subs.findIndex((t) => !t.bitmap && trackLangMatches(t, wantLang)) : -1;
           const relIdx = subs.findIndex((t) => t.default && !t.bitmap);
-          const useIdx = relIdx >= 0 ? relIdx : subs.findIndex((t) => !t.bitmap);
+          const useIdx = byLang >= 0 ? byLang : (relIdx >= 0 ? relIdx : subs.findIndex((t) => !t.bitmap));
           if (useIdx < 0) { replyJson({ side: null, cues: [] }); return; }
           extractEmbeddedSubtitle(file, useIdx, (embeddedCues) => {
             replyJson({ side: null, cues: embeddedCues, embedded: embeddedCues.length > 0, embeddedTrack: embeddedCues.length ? useIdx : undefined });
-          });
+          }, { strip: assStrip, codec: (subs[useIdx] && subs[useIdx].codec) || '' });
         });
         return;
       }
@@ -851,7 +1031,7 @@ app.whenReady().then(() => {
       let probeKilled = false;
       let probeReplied = false;
       const replyErr = (code, msg) => { if (probeReplied) return; probeReplied = true; try { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: code, message: msg })); } catch {} };
-      const probe = spawn(ff, ['-hide_banner','-i',file], { windowsHide: true }); let pout = '';
+      const runProbeFlow = (probe, fromCache) => { let pout = '';
       const probeKiller = setTimeout(() => { probeKilled = true; try { probe.kill('SIGKILL'); } catch {} replyErr('PROBE_TIMEOUT', '파일 진단이 6초 안에 끝나지 않아요. 네트워크 드라이브·파일 상태를 확인해 주세요.'); }, 6000);
       const abortProbe = () => { clearTimeout(probeKiller); try { probe.kill('SIGKILL'); } catch {} };
       res.on('close', () => { probeKilled = true; abortProbe(); });   // 탐색 중 클라이언트 이탈 시 프로브 종료 + 이후 스트림 spawn 차단
@@ -860,6 +1040,7 @@ app.whenReady().then(() => {
       probe.on('close', () => {
         clearTimeout(probeKiller);
         if (probeKilled || probeReplied) return;
+        if (!fromCache && pout) { streamProbeCache.set(probeKey, { pout, ts: Date.now() }); if (streamProbeCache.size > 64) streamProbeCache.delete(streamProbeCache.keys().next().value); }
         const vLine = pout.split(/\r?\n/).find((l) => /Stream .*Video:/.test(l) && !/attached pic/.test(l));
         const hasVideo = Boolean(vLine);
         // v1.4.7 [패치 1-2] 미지원·손상 파일 방어: 비디오·오디오 스트림이 하나도 없으면
@@ -924,7 +1105,7 @@ app.whenReady().then(() => {
           const af = adelay > 0 ? 'adelay=' + Math.round(adelay * 1000) + ':all=1' : 'atrim=start=' + (-adelay) + ',asetpts=PTS-STARTPTS';
           aenc = ['-c:a','aac','-b:a', audioMode === 'exclusive' ? '320k' : '192k','-af',af];
         }
-        const venc = !hasVideo ? ['-vn'] : isH264 ? ['-c:v','copy'] : (settings.hwdec === 'software' ? ['-c:v','libx264','-preset','ultrafast','-crf','23','-pix_fmt','yuv420p','-g','48'] : ['-c:v','h264_nvenc','-preset','p1','-cq','23','-pix_fmt','yuv420p','-g','48']);
+        const venc = !hasVideo ? ['-vn'] : isH264 ? ['-c:v','copy'] : (settings.hwdec === 'software' ? ['-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-crf','23','-pix_fmt','yuv420p','-g','48'] : ['-c:v','h264_nvenc','-preset','p1','-cq','23','-pix_fmt','yuv420p','-g','48']);
         res.writeHead(200, { 'Content-Type': hasVideo ? 'video/mp4' : 'audio/aac', 'Cache-Control': 'no-store' });
         /* v1.6.0 1초 단위 fMP4 프래그먼트: 키프레임(최대 10초)까지 기다리지 않고
            브라우저가 바로 재생을 시작하게 한다(copy 경로도 로컬 실측 무해). */
@@ -933,7 +1114,7 @@ app.whenReady().then(() => {
         let current = null;
         let clientGone = false;   // v1.4.7 [패치 1-2] 시크·전환 경합 방어: 클라이언트가 이미 떠났으면
                                    // 폴백으로 새로 spawn되는 SW 프로세스도 즉시 정리한다(좀비 누수 차단).
-        const SW_V = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '48'];
+        const SW_V = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '48'];
         /* v1.6.0 AV1 검정화면→시간바 끝 재수정. 기존 구조의 구멍:
            ① NVENC 판정 테스트가 64x64(최소 해상도 미달)라 항상 SW 인코딩 판정 →
               allowFallback=!swEncode 라 게이트가 안 열려도 재시도가 없었다.
@@ -968,7 +1149,7 @@ app.whenReady().then(() => {
           const v = !hasVideo ? ['-vn'] : copyPath ? ['-c:v', 'copy'] : (swEncode ? SW_V : venc);
           const av1Sw = isAv1 && (forceSw || settings.hwdec !== 'hardware');
           const inArgs = av1Sw ? ['-threads', '0', '-c:v', 'libdav1d', '-filmgrain', '0']
-            : (forceSw || settings.hwdec === 'software' || copyPath || !hasVideo ? [] : ['-hwaccel', 'auto']);
+            : (copyPath || !hasVideo ? [] : (forceSw || settings.hwdec === 'software' ? ['-threads', '0'] : ['-hwaccel', 'auto']));
           const scaleW = attempt >= 2 ? 1280 : 1920;
           const vfParts = [...((bigAv1 && (forceSw || settings.hwdec !== 'hardware')) ? ['scale=' + scaleW + ':-2:flags=bilinear'] : []), ...hdrVf, ...upVf];
           const scaleArgs = vfParts.length ? ['-vf', vfParts.join(',')] : [];
@@ -1013,6 +1194,18 @@ app.whenReady().then(() => {
         else runStream(0, null);
         res.on('close', () => { clientGone = true; abortProbe(); try{current && current.kill('SIGKILL');}catch{} });   // v1.4.7 [패치 1-2] 시크·전환 시 이전 프로세스 즉시 정리
       });
+      };
+      /* v1.7.1 최적화: 같은 파일 시크·재시작마다 ffmpeg -i 진단을 반복하지 않는다.
+         파일 경로+크기+수정시각 기준 10분 캐시. */
+      let probeKey = '';
+      try { const st = fs.statSync(file); probeKey = file + '|' + st.size + '|' + st.mtimeMs; } catch { probeKey = file; }
+      const cachedProbe = streamProbeCache.get(probeKey);
+      if (cachedProbe && Date.now() - cachedProbe.ts < 10 * 60 * 1000) {
+        const fake = { stderr: { on: (ev, cb) => { if (ev === 'data') cb(cachedProbe.pout); } }, on: (ev, cb) => { if (ev === 'close') setImmediate(cb); }, kill: () => {} };
+        runProbeFlow(fake, true);
+      } else {
+        runProbeFlow(spawn(ff, ['-hide_banner','-i',file], { windowsHide: true }), false);
+      }
       return;
 
     }
@@ -1058,7 +1251,7 @@ app.whenReady().then(() => {
       cb({ requestHeaders: h });
     });
   } catch {}
-  Menu.setApplicationMenu(null); migratePortableData(); loadState(); todaLogLine('[start] ToDa Player v1.7.0 userData=' + app.getPath('userData') + ' portableDir=' + (portableDir || '(없음)') + ' hwdec=' + settings.hwdec + ' ffmpeg=' + ffmpegPath());
+  Menu.setApplicationMenu(null); migratePortableData(); loadState(); todaLogLine('[start] ToDa Player v1.8.2 userData=' + app.getPath('userData') + ' portableDir=' + (portableDir || '(없음)') + ' hwdec=' + settings.hwdec + ' ffmpeg=' + ffmpegPath());
 });
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', stopMpv);
@@ -1079,21 +1272,49 @@ ipcMain.handle('screenshot:save', (_e, name, bytes) => {
     return { ok: false, error: String(e && e.message || e) };
   }
 });
+/* v1.7.1 최적화: 재생 중 화면 절전·앱 일시중단 방지, 멈추면 해제 */
+let powerBlockId = null;
+ipcMain.handle('power:block', (_e, on) => {
+  try {
+    if (on && powerBlockId === null) powerBlockId = powerSaveBlocker.start('prevent-display-sleep');
+    else if (!on && powerBlockId !== null) { powerSaveBlocker.stop(powerBlockId); powerBlockId = null; }
+  } catch {}
+  return { ok: true, blocked: powerBlockId !== null };
+});
+
+/* v1.8.3 NAS 비밀번호 안전 저장: 렌더러 localStorage에는 safeStorage 암호문(passEnc)만 둔다.
+   렌더러 store가 동기 구조라 동기 IPC로 암호화/복호화한다. 사용 불가 시 평문 저장을 막는다. */
+function vaultAvailable() { try { return !!(safeStorage && safeStorage.isEncryptionAvailable()); } catch { return false; } }
+ipcMain.on('vault:available', (e) => { e.returnValue = vaultAvailable(); });
+ipcMain.on('vault:encrypt', (e, plain) => {
+  try {
+    if (!vaultAvailable()) { e.returnValue = null; return; }
+    e.returnValue = safeStorage.encryptString(String(plain || '')).toString('base64');
+  } catch { e.returnValue = null; }
+});
+ipcMain.on('vault:decrypt', (e, enc) => {
+  try {
+    if (!vaultAvailable() || !enc) { e.returnValue = null; return; }
+    e.returnValue = safeStorage.decryptString(Buffer.from(String(enc), 'base64'));
+  } catch { e.returnValue = null; }
+});
 ipcMain.handle('state:get', () => ({ settings, recent, engine: enginePath(), version: app.getVersion() }));
 ipcMain.handle('recent:clear', () => { recent = []; saveState(); return { ok: true }; });
 /* v1.5.6 최근 재생 복구: 렌더러 로컬 재생(/stream 직접)은 메인 playFile(addRecent)을
    거치지 않아 최근 목록이 영영 비어 있었다. 재생 시작 시 렌더러가 이 IPC로 쌓는다. */
 ipcMain.handle('recent:add', (_e, file) => { const f = String(file || '').trim(); if (f && !/^(youtube:|nasfolder:)/.test(f)) addRecent(f); return recent; });
+ipcMain.on('settings:saveSync', (e, next) => { try { const patch = { ...(next || {}) }; if (patch.nasUrl != null) patch.nasUrl = aiCtx.stripUrlUserinfo(patch.nasUrl); for (const k of ['jackettUrl','jackettKey','qbitUrl','qbitUser','qbitPass']) delete patch[k]; if (!String(patch.mornyeFolder || '').trim()) patch.mornyeFolder = readMornyeFolder(); settings = { ...settings, ...patch }; saveState(); } catch {} e.returnValue = true; });
 ipcMain.handle('settings:save', (_e, next) => {
   const patch = { ...(next || {}) };
+  if (patch.nasUrl != null) patch.nasUrl = aiCtx.stripUrlUserinfo(patch.nasUrl); // v1.8.3
   for (const k of ['jackettUrl', 'jackettKey', 'qbitUrl', 'qbitUser', 'qbitPass']) delete patch[k];
   // v1.5.3 Mornye 경로 보존: 렌더러가 옛 state.settings 전체를 보내도
   // 메인에서 기억한 mornyeFolder를 빈 값/누락으로 덮지 않는다.
   if (!String(patch.mornyeFolder || '').trim()) patch.mornyeFolder = readMornyeFolder();
-  settings = { ...settings, ...patch }; saveState(); applySettingsToMpv(); return settings;
+  settings = { ...settings, ...patch }; saveState(); applySettingsToMpv(); updateSubtitleOffset(); return settings;
 });
 ipcMain.handle('dialog:openFiles', async () => {
-  const r = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters: [{ name: '동영상·음악', extensions: [...VIDEO_EXTS].map((e) => e.slice(1)) }, { name: '모든 파일', extensions: ['*'] }] });
+  const r = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters: [{ name: '동영상·음악·이북·만화', extensions: [...VIDEO_EXTS, ...BOOK_EXTS].map((e) => e.slice(1)) }, { name: '모든 파일', extensions: ['*'] }] });
   return r.canceled ? [] : r.filePaths;
 });
 ipcMain.handle('dialog:openAudio', async () => {
@@ -1114,6 +1335,171 @@ ipcMain.handle('dialog:openSubtitle', async () => {
    파일 대화상자·폴더 스캐너와 동일한 VIDEO_EXTS/scanFolder를 재사용해 판별 기준을 통일한다. */
 ipcMain.handle('fs:isDir', (_e, p) => { try { return !!p && fs.statSync(String(p)).isDirectory(); } catch { return false; } });
 ipcMain.handle('fs:scanFolder', (_e, dir) => scanFolder(String(dir || '')));
+/* v1.7.1 목록 날짜순·크기순 정렬용 메타(로컬 파일만) */
+ipcMain.handle('fs:meta', (_e, paths) => {
+  const out = {};
+  for (const f of (Array.isArray(paths) ? paths.slice(0, 5000) : [])) {
+    try { const st = fs.statSync(String(f)); if (st.isFile()) out[f] = { size: st.size, mtime: st.mtimeMs }; } catch {}
+  }
+  return out;
+});
+/* 자막 폴더: 자막 목록 + 같은 이름 영상 짝 표시 (배포 시 짝 확인용) */
+const SUB_EXTS = new Set(['.smi','.srt','.ass','.ssa','.vtt','.lrc']);
+const PAIR_VIDEO_EXTS = new Set(['.mkv','.mp4','.avi','.mov','.webm','.ts','.m2ts','.wmv','.flv','.mpg','.mpeg','.m4v','.3gp','.ogv','.vob','.rmvb','.rm','.asf','.divx','.f4v','.mts','.tp','.ogm','.mp3','.flac','.wav','.m4a','.aac','.ogg','.opus','.wma','.ape','.alac','.aiff','.dsf','.dff','.mka']);
+function subBase(name) { return name.replace(/\.[^.]+$/, '').replace(/\.(ko|kor|korean|en|eng|ja|jpn|zh|chs|cht)$/i, '').toLowerCase(); }
+function scanSubtitleFolder(dir, depth = 0, acc = { subs: [], videos: [] }) {
+  if (depth > 2 || acc.subs.length + acc.videos.length > 800) return acc;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return acc; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) scanSubtitleFolder(full, depth + 1, acc);
+    else {
+      const ext = path.extname(e.name).toLowerCase();
+      if (SUB_EXTS.has(ext)) acc.subs.push(full);
+      else if (PAIR_VIDEO_EXTS.has(ext)) acc.videos.push(full);
+    }
+  }
+  return acc;
+}
+ipcMain.handle('dialog:openSubtitleFolder', async () => {
+  const r = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const dir = r.filePaths[0];
+  const { subs, videos } = scanSubtitleFolder(dir);
+  const byBase = new Map();
+  for (const v of videos) byBase.set(subBase(path.basename(v)), v);
+  const items = subs.sort((a, b) => a.localeCompare(b)).map((s) => {
+    const pair = byBase.get(subBase(path.basename(s))) || null;
+    return { name: path.basename(s), path: s, ext: path.extname(s).slice(1).toUpperCase(),
+      paired: !!pair, videoName: pair ? path.basename(pair) : null, videoPath: pair };
+  });
+  return { dir, items, pairedCount: items.filter((i) => i.paired).length };
+});
+/* v1.8.6 만화 폴더 칩: 폴더를 지정하면 기억하고, 이북·만화 파일만 모아 목록으로 돌려준다.
+   항목 클릭 재생은 렌더러 play()가 기존 책·만화 뷰어(book.js)로 연결한다. */
+function scanBookFolder(dir, depth = 0, out = []) {
+  if (depth > 2 || out.length >= 500) return out;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  entries.sort((a, b) => nameCmpKo(a.name, b.name));
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) scanBookFolder(full, depth + 1, out);
+    else if (BOOK_EXTS.has(path.extname(e.name).toLowerCase())) out.push(full);
+    if (out.length >= 500) break;
+  }
+  if (depth === 0) sortPathsByName(out);
+  return out;
+}
+ipcMain.handle('dialog:openBookFolder', async () => {
+  const remembered = String(settings.bookFolder || '').trim();
+  const r = await dialog.showOpenDialog(mainWindow, {
+    title: '만화 폴더를 선택하세요',
+    properties: ['openDirectory'],
+    defaultPath: remembered && fs.existsSync(remembered) ? remembered : undefined
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const dir = r.filePaths[0];
+  settings.bookFolder = dir; saveState();
+  const files = scanBookFolder(dir);
+  todaLogLine('[book] 만화 폴더 지정 ' + dir + ' · ' + files.length + '개');
+  return { dir, files };
+});
+/* v1.8.6 다운로드 폴더 칩: 유튜브·NAS 다운로드와 스크린샷이 실제로 쌓이는
+   다운로드/ToDaPlayer 폴더를 탐색기(Finder)로 연다. 없으면 만들고,
+   열기에 실패하면 기본 다운로드 폴더로 물러선다.
+   (토렌트는 외부 클라이언트가 받아 그쪽 폴더를 알 수 없고, 자막 저장 위치는
+    설정에서 따로 지정하는 구조라 이 칩은 공용 다운로드 폴더를 연다.) */
+ipcMain.handle('app:openDownloadFolder', async () => {
+  const base = app.getPath('downloads');
+  const dir = path.join(base, 'ToDaPlayer');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  let err = await shell.openPath(dir);
+  if (!err) return { ok: true, dir };
+  todaLogLine('[download] 폴더 열기 실패 ' + dir + ' · ' + err + ' → 기본 다운로드 폴더로 재시도');
+  err = await shell.openPath(base);
+  return err ? { ok: false, dir: base, error: err } : { ok: true, dir: base };
+});
+/* v1.8.6 앱 안 업데이트 다운로드: GitHub 릴리스 자산을 다운로드/ToDaPlayer에 받고
+   진행률(%)을 렌더러에 보내며, 완료하면 설치 파일(Windows Setup) 실행 또는
+   DMG 열기로 이어진다. 서명이 없어 Windows에서 알 수 없는 게시자 경고가 뜰 수 있다. */
+let updateDownloading = false;
+ipcMain.handle('update:download', async (_e, payload) => {
+  const url = String((payload && payload.url) || '');
+  const rawName = String((payload && payload.name) || '').trim() || (() => { try { return decodeURIComponent(new URL(url).pathname.split('/').pop() || 'ToDaPlayer-update'); } catch { return 'ToDaPlayer-update'; } })();
+  const safeName = rawName.replace(/[<>:"\/\\|?*\x00-\x1f]/g, '_').trim() || 'ToDaPlayer-update';
+  let host = ''; try { host = new URL(url).hostname; } catch {}
+  if (!/^https:\/\//.test(url) || !/(^|\.)github\.com$|(^|\.)githubusercontent\.com$/.test(host)) return { ok: false, error: 'GitHub 릴리스 주소가 아니에요.' };
+  if (updateDownloading) return { ok: false, error: '이미 업데이트를 받는 중이에요.' };
+  updateDownloading = true;
+  const outDir = path.join(app.getPath('downloads'), 'ToDaPlayer');
+  try { fs.mkdirSync(outDir, { recursive: true }); } catch {}
+  const dest = path.join(outDir, safeName);
+  const part = dest + '.part';
+  const sendProgress = (received, total, done, error) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:download-progress', {
+      received, total: total || 0, percent: total ? Math.min(100, Math.floor(received * 100 / total)) : null,
+      done: !!done, error: error || '', file: done && !error ? dest : ''
+    });
+  };
+  const https = require('https');
+  const result = await new Promise((resolve) => {
+    let received = 0, total = 0, settled = false, lastSent = 0;
+    const fail = (msg) => { if (settled) return; settled = true; try { fs.rmSync(part, { force: true }); } catch {} sendProgress(received, total, true, msg); resolve({ ok: false, error: msg }); };
+    const get = (u, redirects) => {
+      const req = https.get(u, { headers: { 'User-Agent': 'ToDaPlayer-Update' } }, (res) => {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          if (redirects >= 5) return fail('다운로드 주소가 너무 많이 바뀌어요.');
+          return get(new URL(res.headers.location, u).toString(), redirects + 1);
+        }
+        if (res.statusCode !== 200) { res.resume(); return fail('다운로드 실패 (HTTP ' + res.statusCode + ')'); }
+        total = Number(res.headers['content-length']) || 0;
+        const out = fs.createWriteStream(part);
+        res.on('data', (chunk) => {
+          received += chunk.length;
+          const now = Date.now();
+          if (now - lastSent >= 300) { lastSent = now; sendProgress(received, total, false, ''); }
+        });
+        res.pipe(out);
+        out.on('finish', () => out.close(() => {
+          if (settled) return; settled = true;
+          try { fs.rmSync(dest, { force: true }); fs.renameSync(part, dest); }
+          catch (e) { return resolve({ ok: false, error: '파일 저장 실패: ' + (e && e.message || e) }); }
+          sendProgress(received, total || received, true, '');
+          todaLogLine('[update] 다운로드 완료 ' + dest + ' (' + received + ' bytes)');
+          resolve({ ok: true, file: dest });
+        }));
+        out.on('error', (e) => fail('파일 쓰기 실패: ' + (e && e.message || e)));
+        res.on('error', (e) => fail('다운로드 중단: ' + (e && e.message || e)));
+      });
+      req.on('error', (e) => fail('네트워크 오류: ' + (e && e.message || e)));
+      req.setTimeout(60000, () => req.destroy(new Error('응답 시간 초과')));
+    };
+    get(url, 0);
+  });
+  updateDownloading = false;
+  if (result.ok) {
+    const err = await shell.openPath(result.file);
+    if (err) { todaLogLine('[update] 받은 파일 열기 실패 ' + result.file + ' · ' + err); return { ok: true, file: result.file, openError: err }; }
+  }
+  return result;
+});
+ipcMain.handle('subtitle:preview', (_e, file) => {
+  try {
+    const text = fs.readFileSync(String(file || ''), 'utf8');
+    const lines = [];
+    for (const raw of text.replace(/\r\n/g, '\n').split('\n')) {
+      let t = raw.replace(/<[^>]+>/g, '').replace(/\{[^}]*\}/g, '').trim();
+      if (!t || /^\d+$/.test(t) || t.includes('-->')) continue;
+      if (/^dialogue:/i.test(t)) t = t.slice(t.lastIndexOf(',') + 1).trim();
+      if (t) lines.push(t);
+      if (lines.length >= 8) break;
+    }
+    return lines;
+  } catch { return []; }
+});
 ipcMain.handle('player:play', (_e, file) => playFile(file));
 ipcMain.handle('player:command', (_e, command, value, value2) => {
   if (!mpvProcess && command !== 'stop') startMpv();
@@ -1205,10 +1591,13 @@ function scanAudioFolder(dir, depth = 0, out = []) {
   if (depth > 6 || out.length >= 5000) return out;
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  entries.sort((a, b) => nameCmpKo(a.name, b.name));
   for (const e of entries) {
     if (e.name.startsWith('.')) continue;
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) scanAudioFolder(full, depth + 1, out);
+    let isDir = e.isDirectory();
+    if (!isDir && e.isSymbolicLink()) { try { isDir = fs.statSync(full).isDirectory(); } catch {} }
+    if (isDir) scanAudioFolder(full, depth + 1, out);
     else if (MORNYE_AUDIO_RE.test(e.name)) out.push(full);
     if (out.length >= 5000) break;
   }
@@ -1222,6 +1611,7 @@ function mornyeConfigCandidates() {
   try { roots.push(app.getPath('appData')); } catch {}
   if (process.env.LOCALAPPDATA) roots.push(process.env.LOCALAPPDATA);
   try { roots.push(path.join(app.getPath('home'), 'Documents')); } catch {}
+  if (process.platform === 'darwin') { try { roots.push(path.join(app.getPath('home'), 'Library', 'Application Support')); roots.push(path.join(app.getPath('home'), 'Library', 'Containers')); } catch {} }
   const jsonFiles = [];
   const walk = (dir, depth) => {
     if (depth > 4 || jsonFiles.length >= 60) return;
@@ -1239,14 +1629,15 @@ function mornyeConfigCandidates() {
   };
   roots.forEach((r) => walk(r, 0));
   const found = [];
-  const keyScore = (k) => /localLibraryPath/i.test(k) ? 100 : /download/i.test(k) ? 90 : /library/i.test(k) ? 80 : /(path|dir|folder)/i.test(k) ? 50 : 0;
+  const keyScore = (k) => /localLibraryPath/i.test(k) ? 100 : /(download|library).*(path|dir|folder)/i.test(k) ? 90 : /download/i.test(k) ? 85 : /library/i.test(k) ? 80 : /(path|dir|folder)/i.test(k) ? 50 : 0;
   const harvest = (node, key, file) => {
     if (typeof node === 'string') {
       const sc = keyScore(key || '');
+      let v = node.trim();
+      // flutter shared_preferences는 app_settings 전체가 JSON 문자열로 들어있을 수 있다
+      // (키 이름에 path가 없어도 반드시 풀어서 안쪽 localLibraryPath를 찾는다)
+      if (v.startsWith('{') || v.startsWith('[')) { try { harvest(JSON.parse(v), key, file); return; } catch {} }
       if (sc > 0) {
-        let v = node.trim();
-        // flutter shared_preferences는 app_settings 전체가 JSON 문자열로 들어있을 수 있다
-        if (v.startsWith('{')) { try { harvest(JSON.parse(v), key, file); return; } catch {} }
         let isDir = false;
         try { isDir = fs.statSync(v).isDirectory(); } catch {}
         if (isDir) found.push({ dir: v, via: 'Mornye 설정(' + path.basename(path.dirname(file)) + '/' + path.basename(file) + ' · ' + key + ')', score: sc });
@@ -1271,7 +1662,7 @@ function mornyeLibrary() {
     let isDir = false;
     try { isDir = fs.statSync(remembered).isDirectory(); } catch {}
     if (isDir) {
-      const files = scanAudioFolder(remembered).sort((a, b) => a.localeCompare(b, 'ko'));
+      const files = sortPathsByName(scanAudioFolder(remembered));
       todaLogLine('[mornye] 기억된 폴더 ' + remembered + ' 음원 ' + files.length + '곡');
       if (files.length) return { dir: remembered, via: '기억된 Mornye 폴더', score: 200, files };
     } else {
@@ -1280,13 +1671,19 @@ function mornyeLibrary() {
   }
   const cands = mornyeConfigCandidates();
   const defaults = [
-    [path.join(home, 'Downloads', 'Mornye'), '다운로드/Mornye'],
-    [path.join(home, 'Music', 'Mornye'), '내 음악/Mornye'],
-    [path.join(home, 'Downloads', 'SpotiFLAC'), '다운로드/SpotiFLAC'],
-    [path.join(home, 'Music', 'SpotiFLAC'), '내 음악/SpotiFLAC']
+    [path.join(home, 'Downloads', 'Mornye'), '다운로드/Mornye', 60],
+    [path.join(home, 'Music', 'Mornye'), '내 음악/Mornye', 60],
+    [path.join(home, 'Documents', 'Mornye'), '문서/Mornye', 55],
+    [path.join(home, 'Mornye'), '홈/Mornye', 55],
+    [path.join(home, 'Downloads', 'SpotiFLAC'), '다운로드/SpotiFLAC', 50],
+    [path.join(home, 'Music', 'SpotiFLAC'), '내 음악/SpotiFLAC', 50],
+    [path.join(home, 'OneDrive', 'Music', 'Mornye'), 'OneDrive 음악/Mornye', 45],
+    [path.join(home, 'OneDrive', 'Downloads', 'Mornye'), 'OneDrive 다운로드/Mornye', 45],
+    [path.join(home, 'Music'), '내 음악', 20],
+    [path.join(home, 'Downloads'), '다운로드', 15]
   ];
-  for (const [d, via] of defaults) {
-    try { if (fs.statSync(d).isDirectory()) cands.push({ dir: d, via, score: 10 }); } catch {}
+  for (const [d, via, score] of defaults) {
+    try { if (fs.statSync(d).isDirectory()) cands.push({ dir: d, via, score }); } catch {}
   }
   // 곡이 실제로 가장 많은 폴더를 고른다(설정 폴더가 비어 있으면 기본 후보가 이긴다)
   let best = null;
@@ -1295,21 +1692,379 @@ function mornyeLibrary() {
     const key = c.dir.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    const files = scanAudioFolder(c.dir).sort((a, b) => a.localeCompare(b, 'ko'));
+    const files = sortPathsByName(scanAudioFolder(c.dir));
     todaLogLine('[mornye] 후보 ' + c.dir + ' (' + c.via + ') 음원 ' + files.length + '곡');
-    if (!best || files.length > best.files.length) best = { ...c, files };
-    if (best.files.length > 0 && c.score >= 90) break;
+    if (files.length && (!best || c.score > best.score || (c.score === best.score && files.length > best.files.length))) best = { ...c, files };
+    if (best && best.files.length > 0 && c.score < best.score) break;
   }
   return best;
+}
+
+/* ============ v1.7.1 Mornye 연동(APK와 맞춤): 메타데이터·가사 짝 ============
+   라이브러리를 재생 리스트로 열고 제목·아티스트·앨범·길이와 같은 이름
+   가사파일(.lrc 우선, .srt/.smi)을 목록 단계에서 짝짓는다.
+   최적화: FLAC·MP3·OGG/OPUS·M4A·WAV 태그는 파일 앞부분만 읽어 직접
+   파싱하고(ffprobe 스폰 없음), 결과는 경로+크기+수정시각 키로 디스크
+   캐시에 남겨 다음 열기부터는 즉시 읽는다. ffprobe는 태그를 못 읽은
+   파일(APE·WMA·DSF 등)만 동시 8개·3초 제한으로 보충한다. */
+const mornyeMetaCache = new Map();
+let mornyeMetaCacheLoaded = false;
+function mornyeMetaCacheFile() { return path.join(app.getPath('userData'), 'mornye-meta-cache.json'); }
+function loadMornyeMetaCache() {
+  if (mornyeMetaCacheLoaded) return; mornyeMetaCacheLoaded = true;
+  try {
+    const j = JSON.parse(fs.readFileSync(mornyeMetaCacheFile(), 'utf8'));
+    for (const [k, v] of Object.entries(j || {})) if (v && typeof v === 'object') mornyeMetaCache.set(k, v);
+  } catch {}
+}
+let mornyeMetaSaveTimer = null;
+function saveMornyeMetaCacheSoon() {
+  clearTimeout(mornyeMetaSaveTimer);
+  mornyeMetaSaveTimer = setTimeout(() => {
+    try {
+      const entries = [...mornyeMetaCache.entries()].slice(-6000);
+      fs.mkdirSync(path.dirname(mornyeMetaCacheFile()), { recursive: true });
+      fs.writeFileSync(mornyeMetaCacheFile(), JSON.stringify(Object.fromEntries(entries)), 'utf8');
+    } catch {}
+  }, 800);
+}
+function readHead(file, bytes) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(bytes);
+    const n = fs.readSync(fd, buf, 0, bytes, 0);
+    return buf.subarray(0, n);
+  } catch { return Buffer.alloc(0); }
+  finally { if (fd !== null) try { fs.closeSync(fd); } catch {} }
+}
+function cleanTag(v) { return String(v || '').replace(/\0/g, '').trim().slice(0, 300); }
+function applyTagMap(meta, map) {
+  const get = (...keys) => { for (const k of keys) if (map[k]) return map[k]; return ''; };
+  meta.title = meta.title || cleanTag(get('title', 'tit2', '©nam', 'inam', 'name'));
+  meta.artist = meta.artist || cleanTag(get('artist', 'tpe1', '©art', 'aart', 'iart', 'album_artist', 'albumartist'));
+  meta.album = meta.album || cleanTag(get('album', 'talb', '©alb', 'iprd'));
+  if (get('lyrics', 'unsyncedlyrics', 'syncedlyrics', 'uslt', 'sylt', '©lyr')) meta.hasEmbeddedLyrics = true;
+}
+function parseVorbisComment(buf, off, meta) {
+  try {
+    let p = off;
+    const u32 = () => { const v = buf.readUInt32LE(p); p += 4; return v; };
+    const vendorLen = u32(); p += vendorLen;
+    const count = u32();
+    const map = {};
+    for (let i = 0; i < count && p + 4 <= buf.length; i++) {
+      const len = u32();
+      if (len < 0 || p + len > buf.length) break;
+      const str = buf.toString('utf8', p, p + len); p += len;
+      const eq = str.indexOf('=');
+      if (eq > 0) map[str.slice(0, eq).toLowerCase()] = str.slice(eq + 1);
+    }
+    applyTagMap(meta, map);
+  } catch {}
+}
+function parseFlacTags(buf, meta) {
+  if (buf.length < 8 || buf.toString('ascii', 0, 4) !== 'fLaC') return;
+  let p = 4;
+  while (p + 4 <= buf.length) {
+    const last = (buf[p] & 0x80) !== 0;
+    const type = buf[p] & 0x7f;
+    const len = (buf[p + 1] << 16) | (buf[p + 2] << 8) | buf[p + 3];
+    const body = p + 4;
+    if (type === 0 && body + 18 <= buf.length) {
+      const rate = (buf[body + 10] << 12) | (buf[body + 11] << 4) | (buf[body + 12] >> 4);
+      const total = Number((BigInt(buf[body + 13] & 0x0f) << 32n) | BigInt(buf.readUInt32BE(body + 14)));
+      if (rate > 0 && total > 0) meta.duration = total / rate;
+    } else if (type === 4) {
+      parseVorbisComment(buf, body, meta);
+    }
+    if (last || len < 0) break;
+    p = body + len;
+    if (p > buf.length) break;   // 그림 블록 등 앞부분 밖이면 ffprobe 보충에 맡긴다
+  }
+}
+function decodeId3Text(buf) {
+  if (!buf.length) return '';
+  const enc = buf[0]; const body = buf.subarray(1);
+  try {
+    if (enc === 3) return body.toString('utf8');
+    if (enc === 1) return new TextDecoder('utf-16').decode(body);
+    if (enc === 2) return new TextDecoder('utf-16be').decode(body);
+    // 인코딩 0: 한글 태그는 EUC-KR인 경우가 많아 고바이트가 있으면 EUC-KR로 본다
+    if ([...body].some((b) => b >= 0x80)) return new TextDecoder('euc-kr').decode(body);
+    return body.toString('latin1');
+  } catch { return body.toString('utf8'); }
+}
+function parseMp3Tags(buf, meta) {
+  if (buf.length < 10 || buf.toString('ascii', 0, 3) !== 'ID3') return;
+  const major = buf[3];
+  const size = ((buf[6] & 0x7f) << 21) | ((buf[7] & 0x7f) << 14) | ((buf[8] & 0x7f) << 7) | (buf[9] & 0x7f);
+  let p = 10; const end = Math.min(buf.length, 10 + size);
+  const map = {};
+  while (p + 10 <= end) {
+    const id = buf.toString('ascii', p, p + 4);
+    if (!/^[A-Z0-9]{4}$/.test(id)) break;
+    const len = major >= 4
+      ? ((buf[p + 4] & 0x7f) << 21) | ((buf[p + 5] & 0x7f) << 14) | ((buf[p + 6] & 0x7f) << 7) | (buf[p + 7] & 0x7f)
+      : buf.readUInt32BE(p + 4);
+    const body = buf.subarray(p + 10, Math.min(end, p + 10 + len));
+    if (['TIT2', 'TPE1', 'TALB'].includes(id)) map[id.toLowerCase()] = decodeId3Text(body);
+    else if (id === 'TLEN') { const ms = Number(decodeId3Text(body)); if (ms > 0) meta.duration = ms / 1000; }
+    else if (id === 'USLT' || id === 'SYLT') meta.hasEmbeddedLyrics = true;
+    if (len < 0) break;
+    p += 10 + len;
+  }
+  applyTagMap(meta, map);
+}
+function parseOggTags(buf, meta) {
+  const opus = buf.indexOf('OpusTags');
+  if (opus >= 0) { parseVorbisComment(buf, opus + 8, meta); return; }
+  const vorbis = buf.indexOf(Buffer.from([0x03, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73])); // \x03vorbis
+  if (vorbis >= 0) parseVorbisComment(buf, vorbis + 7, meta);
+}
+function parseMp4Tags(buf, meta) {
+  const map = {};
+  const walk = (start, end, depth) => {
+    let p = start;
+    while (p + 8 <= end && depth < 6) {
+      let len = buf.readUInt32BE(p);
+      const type = buf.toString('latin1', p + 4, p + 8);
+      let head = 8;
+      if (len === 1 && p + 16 <= end) { len = Number(buf.readBigUInt64BE(p + 8)); head = 16; }
+      else if (len === 0) len = end - p;
+      if (len < head || p + len > buf.length + 8) break;
+      const bodyStart = p + head;
+      const bodyEnd = Math.min(end, p + len);
+      if (['moov', 'udta', 'ilst'].includes(type)) walk(bodyStart, bodyEnd, depth + 1);
+      else if (type === 'meta') walk(bodyStart + 4, bodyEnd, depth + 1);
+      else if (type === 'mvhd' && bodyStart + 20 <= bodyEnd) {
+        const ver = buf[bodyStart];
+        const scale = ver === 1 ? buf.readUInt32BE(bodyStart + 20) : buf.readUInt32BE(bodyStart + 12);
+        const dur = ver === 1 ? Number(buf.readBigUInt64BE(bodyStart + 24)) : buf.readUInt32BE(bodyStart + 16);
+        if (scale > 0 && dur > 0) meta.duration = dur / scale;
+      } else if (['©nam', '©ART', 'aART', '©alb', '©lyr'].includes(type)) {
+        // 하위 data 원자: 크기+타입+플래그(4)+로캘(4) 뒤가 UTF-8 텍스트
+        let q = bodyStart;
+        while (q + 8 <= bodyEnd) {
+          const dlen = buf.readUInt32BE(q);
+          const dtype = buf.toString('latin1', q + 4, q + 8);
+          if (dtype === 'data' && q + 16 <= bodyEnd) {
+            map[type.toLowerCase()] = buf.toString('utf8', q + 16, Math.min(bodyEnd, q + dlen));
+            break;
+          }
+          if (dlen < 8) break;
+          q += dlen;
+        }
+      }
+      p += len;
+    }
+  };
+  try { walk(0, buf.length, 0); } catch {}
+  applyTagMap(meta, map);
+}
+function parseWavTags(buf, meta, fileSize) {
+  if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF') return;
+  const map = {}; let byteRate = 0; let dataLen = 0;
+  let p = 12;
+  while (p + 8 <= buf.length) {
+    const id = buf.toString('ascii', p, p + 4);
+    const len = buf.readUInt32LE(p + 4);
+    const body = p + 8;
+    if (id === 'fmt ' && body + 16 <= buf.length) byteRate = buf.readUInt32LE(body + 8);
+    else if (id === 'data') { dataLen = len; break; }
+    else if (id === 'LIST' && buf.toString('ascii', body, body + 4) === 'INFO') {
+      let q = body + 4;
+      const listEnd = Math.min(buf.length, body + len);
+      while (q + 8 <= listEnd) {
+        const sid = buf.toString('ascii', q, q + 4).toLowerCase();
+        const slen = buf.readUInt32LE(q + 4);
+        const raw = buf.subarray(q + 8, Math.min(listEnd, q + 8 + slen));
+        try { map[sid] = new TextDecoder('euc-kr').decode(raw); } catch { map[sid] = raw.toString('latin1'); }
+        q += 8 + slen + (slen % 2);
+      }
+    }
+    if (len < 0) break;
+    p = body + len + (len % 2);
+  }
+  if (byteRate > 0) meta.duration = (dataLen > 0 ? dataLen : Math.max(0, fileSize - p)) / byteRate;
+  applyTagMap(meta, map);
+}
+function mp3DurationEstimate(buf, size) {
+  // ID3 뒤 첫 프레임 헤더의 비트레이트로 길이를 추정한다(CBR 기준, ffprobe 스폰 없이).
+  const brV1 = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320];
+  const brV2 = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160];
+  let start = 0;
+  if (buf.length > 10 && buf.toString('ascii', 0, 3) === 'ID3') {
+    start = 10 + (((buf[6] & 0x7f) << 21) | ((buf[7] & 0x7f) << 14) | ((buf[8] & 0x7f) << 7) | (buf[9] & 0x7f));
+  }
+  for (let i = start; i + 4 <= Math.min(buf.length, start + 65536); i++) {
+    if (buf[i] !== 0xff || (buf[i + 1] & 0xe0) !== 0xe0) continue;
+    const ver = (buf[i + 1] >> 3) & 3;         // 3=MPEG1, 2/0=MPEG2/2.5
+    const layer = (buf[i + 1] >> 1) & 3;       // 1=Layer III
+    const brIdx = (buf[i + 2] >> 4) & 15;
+    if (ver === 1 || layer !== 1 || brIdx === 0 || brIdx === 15) continue;
+    const kbps = (ver === 3 ? brV1 : brV2)[brIdx];
+    if (kbps > 0 && size > start) return ((size - start) * 8) / (kbps * 1000);
+  }
+  return 0;
+}
+function oggDuration(file, buf) {
+  // 마지막 Ogg 페이지의 granule 위치로 길이를 구한다(Opus 48kHz 고정,
+  // Vorbis는 식별 헤더의 샘플레이트 사용). 꼬리 64KB만 읽는다.
+  try {
+    const st = fs.statSync(file);
+    const tailLen = Math.min(65536, st.size);
+    const fd = fs.openSync(file, 'r');
+    const tail = Buffer.alloc(tailLen);
+    fs.readSync(fd, tail, 0, tailLen, st.size - tailLen);
+    fs.closeSync(fd);
+    const idx = tail.lastIndexOf('OggS');
+    if (idx < 0 || idx + 14 > tail.length) return 0;
+    const granule = Number(tail.readBigUInt64LE(idx + 6));
+    if (!(granule > 0)) return 0;
+    if (buf.indexOf('OpusHead') >= 0) return granule / 48000;
+    const idIdx = buf.indexOf(Buffer.from([0x01, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]));
+    if (idIdx >= 0 && idIdx + 16 <= buf.length) {
+      const rate = buf.readUInt32LE(idIdx + 12);
+      if (rate > 0) return granule / rate;
+    }
+  } catch {}
+  return 0;
+}
+function nativeAudioMeta(file, size) {
+  const meta = { title: '', artist: '', album: '', duration: 0, hasEmbeddedLyrics: false };
+  const ext = path.extname(file).toLowerCase();
+  try {
+    if (ext === '.flac') parseFlacTags(readHead(file, 512 * 1024), meta);
+    else if (ext === '.mp3') { const head = readHead(file, 512 * 1024); parseMp3Tags(head, meta); if (!meta.duration) meta.duration = mp3DurationEstimate(head, size); }
+    else if (ext === '.ogg' || ext === '.opus') { const head = readHead(file, 256 * 1024); parseOggTags(head, meta); if (!meta.duration) meta.duration = oggDuration(file, head); }
+    else if (['.m4a', '.aac', '.alac', '.mp4'].includes(ext)) parseMp4Tags(readHead(file, 2 * 1024 * 1024), meta);
+    else if (ext === '.wav') parseWavTags(readHead(file, 256 * 1024), meta, size);
+  } catch {}
+  return meta;
+}
+function ffprobeAudioMeta(file) {
+  return new Promise((resolve) => {
+    let out = ''; let done = false;
+    const finish = (meta) => { if (!done) { done = true; resolve(meta); } };
+    let proc;
+    try {
+      proc = spawn(resolveBinaryPath('ffprobe'),
+        ['-v', 'error', '-print_format', 'json', '-show_format', file], { windowsHide: true });
+    } catch { return finish(null); }
+    const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} finish(null); }, 3000);
+    proc.stdout.on('data', (d) => { out += d; if (out.length > 1024 * 1024) { try { proc.kill('SIGKILL'); } catch {} } });
+    proc.on('error', () => { clearTimeout(killer); finish(null); });
+    proc.on('close', () => {
+      clearTimeout(killer);
+      try {
+        const j = JSON.parse(out);
+        const tags = {};
+        for (const [k, v] of Object.entries((j.format && j.format.tags) || {})) tags[k.toLowerCase()] = v;
+        const meta = { title: '', artist: '', album: '', duration: Number(j.format && j.format.duration) || 0, hasEmbeddedLyrics: false };
+        applyTagMap(meta, tags);
+        finish(meta);
+      } catch { finish(null); }
+    });
+  });
+}
+async function buildMornyeItems(files) {
+  loadMornyeMetaCache();
+  const dirLyrics = new Map();   // 폴더 -> Map(기본이름 소문자 -> {path,name,rank})
+  const lyricsFor = (file) => {
+    const dir = path.dirname(file);
+    if (!dirLyrics.has(dir)) {
+      const map = new Map();
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch {}
+      for (const e of entries) {
+        if (!e.isFile()) continue;
+        const rank = aiCtx.lyricsRank(e.name); // v1.8.3 언어 접미사(.ko)를 확장자보다 먼저 평가
+        if (rank == null) continue;
+        const full = path.join(dir, e.name);
+        // v1.8.3 빈/깨진 가사 파일은 짝짓지 않는다(내장 가사 폴백)
+        try {
+          const st = fs.statSync(full);
+          if (!st.size) continue;
+          const fd = fs.openSync(full, 'r'); const buf = Buffer.alloc(Math.min(4096, st.size));
+          fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd);
+          const head = buf.toString('utf8');
+          if (!/[\w\uAC00-\uD7A3]/.test(head)) continue;
+        } catch { continue; }
+        const keys = [[aiCtx.lyricsBaseKey(e.name), rank], ['~' + aiCtx.normalizeMatchKey(e.name), rank + 20]];
+        for (const [key, r] of keys) {
+          const prev = map.get(key);
+          if (!prev || r < prev.rank) map.set(key, { path: full, name: e.name, rank: r });
+        }
+      }
+      dirLyrics.set(dir, map);
+    }
+    const base = path.basename(file).replace(/\.[^.]+$/, '').toLowerCase();
+    const map = dirLyrics.get(dir);
+    // v1.8.3 1차 정확 매칭, 없으면 NFC·공백/구두점·트랙번호 정규화 2차 매칭
+    return map.get(base) || map.get('~' + aiCtx.normalizeMatchKey(path.basename(file))) || null;
+  };
+  const items = [];
+  const needProbe = [];
+  for (const file of files || []) {
+    let size = 0; let mtime = 0;
+    try { const st = fs.statSync(file); size = st.size; mtime = Math.round(st.mtimeMs); } catch {}
+    const cacheKey = file + '|' + size + '|' + mtime;
+    let meta = mornyeMetaCache.get(cacheKey);
+    if (!meta) {
+      meta = nativeAudioMeta(file, size);
+      mornyeMetaCache.set(cacheKey, meta);
+      if (!meta.title && !meta.artist) needProbe.push({ file, cacheKey, meta });
+    }
+    const lyr = lyricsFor(file);
+    items.push({
+      path: file, title: meta.title || '', artist: meta.artist || '', album: meta.album || '',
+      duration: meta.duration || 0, hasEmbeddedLyrics: !!meta.hasEmbeddedLyrics,
+      lyricsPath: lyr ? lyr.path : '', lyricsName: lyr ? lyr.name : '',
+      size, mtime
+    });
+  }
+  if (needProbe.length) {
+    let idx = 0;
+    const worker = async () => {
+      while (idx < needProbe.length) {
+        const job = needProbe[idx++];
+        const probed = await ffprobeAudioMeta(job.file);
+        if (probed) {
+          Object.assign(job.meta, {
+            title: probed.title || job.meta.title, artist: probed.artist || job.meta.artist,
+            album: probed.album || job.meta.album, duration: probed.duration || job.meta.duration,
+            hasEmbeddedLyrics: probed.hasEmbeddedLyrics || job.meta.hasEmbeddedLyrics
+          });
+          const item = items.find((x) => x.path === job.file);
+          if (item) Object.assign(item, { title: job.meta.title, artist: job.meta.artist, album: job.meta.album, duration: job.meta.duration, hasEmbeddedLyrics: job.meta.hasEmbeddedLyrics });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, needProbe.length) }, worker));
+  }
+  saveMornyeMetaCacheSoon();
+  const lyricsCount = items.filter((x) => x.lyricsPath || x.hasEmbeddedLyrics).length;
+  todaLogLine('[mornye] 메타데이터 ' + items.length + '곡 · 가사 ' + lyricsCount + '곡 · ffprobe 보충 ' + needProbe.length + '곡');
+  return { items, lyricsCount };
+}
+async function mornyeResult(lib) {
+  const files = lib ? lib.files : [];
+  const { items, lyricsCount } = await buildMornyeItems(files);
+  return {
+    ok: files.length > 0, files, items, lyricsCount,
+    lib: lib ? lib.dir : null, via: lib ? lib.via : null, remembered: !!(lib && lib.dir && lib.dir === readMornyeFolder()),
+    reason: files.length ? '' : '라이브러리 폴더(' + (lib ? lib.dir : '') + ')에 음원이 없어요.'
+  };
 }
 /* v1.5.1 순서 분리: ① mornye:list = 목록만(앱 실행 없음, 파일선택창 없음)
    ② mornye:launch = 렌더러가 목록을 그린 뒤에만 앱 실행 */
 ipcMain.handle('mornye:list', async () => {
   const lib = mornyeLibrary();
-  if (!lib) { todaLogLine('[mornye] 라이브러리 폴더를 찾지 못함'); return { ok: false, files: [], remembered: !!readMornyeFolder(), lib: readMornyeFolder(), reason: 'Mornye 라이브러리·다운로드 폴더를 찾지 못했어요.' }; }
+  if (!lib) { todaLogLine('[mornye] 라이브러리 폴더를 찾지 못함'); return { ok: false, files: [], items: [], lyricsCount: 0, remembered: !!readMornyeFolder(), lib: readMornyeFolder(), reason: 'Mornye 라이브러리·다운로드 폴더를 찾지 못했어요.' }; }
   todaLogLine('[mornye] 선택 ' + lib.dir + ' (' + lib.via + ') 음원 ' + lib.files.length + '곡');
   if (lib.files.length) rememberMornyeFolder(lib.dir);
-  return { ok: lib.files.length > 0, files: lib.files, lib: lib.dir, via: lib.via, remembered: true, reason: lib.files.length ? '' : '라이브러리 폴더(' + lib.dir + ')에 음원이 없어요.' };
+  return mornyeResult(lib);
 });
 /* v1.5.2 Mornye 폴더선택 폴백: 자동 탐색으로 곡을 못 찾았을 때만 폴더선택창(openDirectory).
    파일선택창이 아니다. 지정 경로는 settings.mornyeFolder에 저장해 다음부터 자동. */
@@ -1317,6 +2072,13 @@ ipcMain.handle('mornye:list', async () => {
    (기존에는 mornye:launch 핸들러 자체가 없어 버튼이 앱을 못 열었다.) */
 ipcMain.handle('mornye:launch', async () => {
   const home = app.getPath('home');
+  if (process.platform === 'darwin') {
+    for (const p of ['/Applications/Mornye.app', path.join(home, 'Applications', 'Mornye.app')]) {
+      try { if (fs.statSync(p).isDirectory()) { const err = await shell.openPath(p); if (!err) return { ok: true, installed: true, path: p }; } } catch {}
+    }
+    await shell.openExternal('https://github.com/mornyeapp/Mornye/releases');
+    return { ok: false, installed: false, reason: 'Mornye가 설치되어 있지 않아 설치 페이지를 열었어요. 설치 후 다시 눌러주세요.' };
+  }
   const roots = [
     path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs'),
     process.env.ProgramFiles || 'C:\\Program Files',
@@ -1375,13 +2137,16 @@ ipcMain.handle('mornye:pickFolder', async () => {
   }
   const dir = r.filePaths[0];
   rememberMornyeFolder(dir);
-  const files = scanAudioFolder(dir).sort((a, b) => a.localeCompare(b, 'ko'));
+  const files = sortPathsByName(scanAudioFolder(dir));
   todaLogLine('[mornye] 폴더 지정 ' + dir + ' 음원 ' + files.length + '곡 (기억함)');
-  return { ok: files.length > 0, files, lib: dir, via: '지정한 Mornye 폴더', reason: files.length ? '' : '지정한 폴더(' + dir + ')에 음원이 없어요. 경로는 기억했어요.' };
+  const picked = await mornyeResult({ dir, via: '지정한 Mornye 폴더', files });
+  if (!files.length) picked.reason = '지정한 폴더(' + dir + ')에 음원이 없어요. 경로는 기억했어요.';
+  return picked;
 });
-ipcMain.handle('mornye:open', async () => {   // 구버전 호환 경로(렌더러는 list→launch 분리 경로 사용)
+ipcMain.handle('mornye:open', async () => {   // 구버전 호환 경로
   const lib = mornyeLibrary();
-  return { ok: !!(lib && lib.files.length), files: lib ? lib.files : [], lib: lib ? lib.dir : null, via: lib ? lib.via : null, reason: lib && lib.files.length ? '' : 'Mornye 라이브러리에서 곡을 찾지 못했어요.' };
+  if (!lib) return { ok: false, files: [], items: [], lyricsCount: 0, lib: null, via: null, reason: 'Mornye 라이브러리에서 곡을 찾지 못했어요.' };
+  return mornyeResult(lib);
 });
 
 /* ============ v1.4.8지푸 [수정2] NAS 통합 목록·재생 IPC ============
@@ -1399,9 +2164,29 @@ ipcMain.handle('nas:connect', async (_e, cfg) => {
   const items = (r.items || []).map((it) => {
     if (it.isDir || !handle || !sess) return { ...it, handle };
     const url = 'http://127.0.0.1:47821/nasfile/' + handle + '/' + encodeURIComponent(it.name);
-    sess.files.set(it.name, it);   // 릴레이가 이 파일명을 찾아 인증·Range와 함께 내려준다
+    sess.files.set(it.name, it);   // 릴레이가 이 파일명을 찾아 인증·Range와 함께 내려준다 (자막 파일 포함)
     return { ...it, url, handle };
   });
+  /* v1.7.1 NAS 같은 이름 자막 짝 연결: movie.mkv ↔ movie.smi/.srt/.ass,
+     movie.ko.srt 같은 언어 접미사도 인정하고 한국어 자막을 우선한다. */
+  {
+    const subs = items.filter((it) => it.isSubtitle && it.url);
+    const baseOf = (n) => String(n || '').replace(/\.[^.]+$/, '');
+    const subBase = (n) => baseOf(n).replace(/\.(ko|kor|korean|en|eng|english|ja|jpn|zh|chi)$/i, '');
+    const extRank = (n) => { const e = (String(n).match(/\.(smi|srt|ass|ssa|vtt|lrc)$/i) || [])[1] || ''; return ['smi','srt','ass','ssa','vtt','lrc'].indexOf(e.toLowerCase()); };
+    items.forEach((it) => {
+      if (it.isDir || it.isSubtitle || !it.url) return;
+      const cands = subs.filter((x) => subBase(x.name).toLowerCase() === baseOf(it.name).toLowerCase());
+      if (!cands.length) return;
+      cands.sort((a, b) => {
+        const score = (x) => (baseOf(x.name).toLowerCase() === baseOf(it.name).toLowerCase() ? 3 : /\.(ko|kor|korean)\./i.test(x.name) ? 2 : 1);
+        return (score(b) - score(a)) || (extRank(a.name) - extRank(b.name)) || a.name.localeCompare(b.name, 'ko', { numeric: true });
+      });
+      it.subtitleUrl = cands[0].url; it.subtitleName = cands[0].name;
+    });
+    const paired = items.filter((it) => it.subtitleUrl).length;
+    if (paired) todaLogLine('[nas] 같은 이름 자막 짝 연결 ' + paired + '개');
+  }
   if (sess) nasSessions.set(handle, sess);
   todaLogLine('[nas] ' + (r.label || r.kind) + ' 연결 — 항목 ' + items.length + '개 entry=' + ((sess && sess.entryUrl) || ''));
   return { ok: true, items, label: r.label, handle, kind: r.kind, usedProto: r.usedProto || null, usedPort: r.usedPort != null ? r.usedPort : null };
@@ -1552,7 +2337,7 @@ ipcMain.handle('nas:download', async (_e, item) => {
       if (!sess || !info) { fail('NAS 세션이 만료됐어요. 왼쪽 NAS에서 다시 연결해 주세요.'); return; }
       if (info.size && !total) total = info.size;
       sessRef = sess;
-      const { httpRequestStream, httpRequest, FtpClient } = require('./nas');
+      const { httpRequestStream, httpRequest, FtpClient, sftpOpenStream } = require('./nas');
       const openHttp = (url, headers, makeHeaders) => {
         if (makeHeaders && total >= 32 * 1024 * 1024) {
           dlLog('병렬 다운로드 시작 workers=16 chunk=2MB total=' + total + ' entry=' + (sess.entryUrl || ''));
@@ -1577,8 +2362,22 @@ ipcMain.handle('nas:download', async (_e, item) => {
         pipe(up.stream);
       }).catch((e) => fail('NAS 다운로드 실패: ' + ((e && e.message) || e)));
       if (sess.kind === 'quickconnect') {
-        const q = new URLSearchParams({ api: 'SYNO.FolderSharing.Download', version: '2', method: 'download', mode: '"download"', _sharing_id: JSON.stringify(sess.linkId), path: JSON.stringify([info.path]) });
+        /* v1.8.2 DSM 로그인 세션은 FileStation.Download + _sid, 공유 링크는 기존 FolderSharing.Download */
+        const q = sess.dsmSid
+          ? new URLSearchParams({ api: 'SYNO.FileStation.Download', version: '2', method: 'download', path: JSON.stringify([info.path]), mode: 'download', _sid: sess.dsmSid })
+          : new URLSearchParams({ api: 'SYNO.FolderSharing.Download', version: '2', method: 'download', mode: '"download"', _sharing_id: JSON.stringify(sess.linkId), path: JSON.stringify([info.path]) });
         const freshHeaders = async () => {
+          if (sess.dsmSid) {
+            /* 병렬 워커마다 DSM 재로그인해 새 sid 쿠키로 받는다. 재로그인이 안 되면
+               병렬이 실패해 기존 단일 경로(_sid 파라미터)로 폴백한다. */
+            if (!sess.dsmUser) throw new Error('DSM 재로그인 정보 없음');
+            const dsmBody = new URLSearchParams({ api: 'SYNO.API.Auth', version: '3', method: 'login', account: sess.dsmUser, passwd: sess.dsmPass || '', session: 'FileStation', format: 'sid' }).toString();
+            const dlr = await httpRequest(sess.entryUrl, { method: 'POST', headers: { 'User-Agent': 'ToDaPlayer/1.8.3', 'Content-Type': 'application/x-www-form-urlencoded' }, body: dsmBody, timeoutMs: 15000, insecure: sess.insecure === true });
+            let dsid = '';
+            try { const dj = JSON.parse(dlr.body); if (dj.success && dj.data && dj.data.sid) dsid = dj.data.sid; } catch {}
+            if (!dsid) throw new Error('DSM 재로그인 실패');
+            return { 'User-Agent': 'ToDaPlayer/1.8.3', Cookie: 'id=' + dsid };
+          }
           const body = new URLSearchParams({ api: 'SYNO.Core.Sharing.Login', version: '1', method: 'login', sharing_id: JSON.stringify(sess.linkId), password: JSON.stringify('') }).toString();
           const lr = await httpRequest(sess.entryUrl, { method: 'POST', headers: { 'User-Agent': 'ToDaPlayer/1.6.0', 'Content-Type': 'application/x-www-form-urlencoded' }, body, timeoutMs: 15000, insecure: sess.insecure === true });
           let cookie = '';
@@ -1601,6 +2400,9 @@ ipcMain.handle('nas:download', async (_e, item) => {
           stream.on('close', () => { try { c.quit(); } catch {} });
           pipe(stream);
         }).catch((e) => { c.quit(); fail('NAS 다운로드 실패: ' + ((e && e.message) || e)); });
+      } else if (sess.kind === 'sftp') {
+        sftpOpenStream(sess.cfg, info.path, 0, null).then((stream) => pipe(stream))
+          .catch((e) => fail('NAS 다운로드 실패: ' + ((e && e.message) || e)));
       } else fail('이 NAS 방식은 다운로드를 지원하지 않아요.');
     } else if (/^https?:\/\//i.test(src)) {
       fail('이 NAS 주소는 직접 다운로드할 수 없어요. NAS 아코디언에서 다시 연결해 주세요.');
@@ -1611,7 +2413,7 @@ ipcMain.handle('nas:download', async (_e, item) => {
   });
 });
 ipcMain.handle('app:openExternal', async (_e, url) => { if (/^https?:\/\//.test(url)) await shell.openExternal(url); return true; });
-ipcMain.handle('nas:open', (_e, url) => { settings.nasUrl = url; saveState(); return playFile(url); });
+ipcMain.handle('nas:open', (_e, url) => { settings.nasUrl = aiCtx.stripUrlUserinfo(url); saveState(); return playFile(url); });
 
 /* ============ v1.3.3 [패치1] 유튜브 조회 — 토렌트다이아 구조 ============
    · 캐시: 동일 검색어는 TTL(10분) 안에서 재요청 없이 즉시 반환(수동 새로고침 시 우회)
@@ -1923,7 +2725,7 @@ ipcMain.handle('ai:subtitleSyncFix', async (e, payload) => {
 });
 
 /* v1.6.9 AI 자막: 번역 모델 10종 실제 API 호출.
-   Muse Ember/Spark·GPT·Grok·Perplexity = OpenAI 호환 chat/completions,
+   Muse Ember/Spark·GPT·Grok·Zhipu(GLM) = OpenAI 호환 chat/completions,
    Claude = Anthropic messages, Gemini = generateContent,
    Papago/DeepL = 자막 텍스트만 뽑아 번역 후 타임스탬프 재조립.
    키는 개인 API 키만 쓰고 앱에 포함하지 않는다. 크레딧 서버는 제거. */
@@ -1932,13 +2734,13 @@ const AI_PROVIDERS = {
   'muse-spark': { label: 'Muse Spark 1.3 고품질', kind: 'openai', url: 'https://api.meta.ai/v1/chat/completions', model: 'muse-spark-1.3' },
   'gpt': { label: 'GPT', kind: 'openai', url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini' },
   'grok': { label: 'Grok', kind: 'openai', url: 'https://api.x.ai/v1/chat/completions', model: 'grok-3-mini' },
-  'perplexity': { label: 'Perplexity', kind: 'openai', url: 'https://api.perplexity.ai/chat/completions', model: 'sonar' },
+  'zhipu': { label: 'Zhipu (GLM)', kind: 'openai', url: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', model: 'glm-4-flash' },
   'claude': { label: 'Claude', kind: 'claude', url: 'https://api.anthropic.com/v1/messages', model: 'claude-sonnet-4-20250514' },
   'gemini': { label: 'Gemini', kind: 'gemini', model: 'gemini-2.5-flash' },
   'papago': { label: '네이버 Papago', kind: 'papago' },
   'deepl': { label: 'DeepL', kind: 'deepl' }
 };
-const AI_SYSTEM = 'Translate subtitle cues to natural spoken Korean. Preserve cue numbers, timestamps, line breaks and SRT format exactly. Output only the translated SRT.';
+const AI_SYSTEM = aiCtx.buildSystemPrompt(null);
 function aiHttpError(label, status, data) {
   const msg = (data && (data.error && (data.error.message || data.error.type) || data.message || data.errorMessage)) || JSON.stringify(data || {}).slice(0, 300);
   if (status === 401 || status === 403) return label + ' API 키가 거부됐어요(' + status + '). 키를 확인해 주세요: ' + msg;
@@ -1946,7 +2748,7 @@ function aiHttpError(label, status, data) {
   return label + ' 번역 실패(' + status + '): ' + msg;
 }
 async function aiFetchJson(url, opts) {
-  const res = await fetch(url, opts);
+  const res = await fetch(url, { ...(opts || {}), signal: aiAbort ? aiAbort.signal : undefined });
   const data = await res.json().catch(() => ({}));
   return { res, data };
 }
@@ -1960,23 +2762,25 @@ function splitSrtChunks(text, maxChars) {
   if (cur) chunks.push(cur);
   return chunks.length ? chunks : [String(text || '')];
 }
-async function aiTranslateChunk(prov, apiKey, chunk) {
+let aiAbort = null; let aiTranslateRunning = false; // v1.8.3 중단·중복 실행 가드
+async function aiTranslateChunk(prov, apiKey, chunk, system) {
+  const sys = system || AI_SYSTEM;
   if (prov.kind === 'openai') {
     const { res, data } = await aiFetchJson(prov.url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-      body: JSON.stringify({ model: prov.model, messages: [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: chunk }] }) });
+      body: JSON.stringify({ model: prov.model, messages: [{ role: 'system', content: sys }, { role: 'user', content: chunk }] }) });
     if (!res.ok) throw new Error(aiHttpError(prov.label, res.status, data));
     return data.choices?.[0]?.message?.content || '';
   }
   if (prov.kind === 'claude') {
     const { res, data } = await aiFetchJson(prov.url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: prov.model, max_tokens: 8192, system: AI_SYSTEM, messages: [{ role: 'user', content: chunk }] }) });
+      body: JSON.stringify({ model: prov.model, max_tokens: 8192, system: sys, messages: [{ role: 'user', content: chunk }] }) });
     if (!res.ok) throw new Error(aiHttpError(prov.label, res.status, data));
     return (data.content || []).map((c) => c.text || '').join('');
   }
   if (prov.kind === 'gemini') {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + prov.model + ':generateContent';
     const { res, data } = await aiFetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: AI_SYSTEM }] }, contents: [{ parts: [{ text: chunk }] }] }) });
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ parts: [{ text: chunk }] }] }) });
     if (!res.ok) throw new Error(aiHttpError(prov.label, res.status, data));
     return (data.candidates?.[0]?.content?.parts || []).map((c) => c.text || '').join('');
   }
@@ -1989,10 +2793,11 @@ function parseSrtBlocks(text) {
   return cues;
 }
 async function aiTranslateTexts(prov, apiKey, apiKey2, texts, onProgress) {
+  const checkCancel = () => { if (aiAbort && aiAbort.signal.aborted) throw new Error('__AI_CANCELLED__'); };
   if (prov.kind === 'deepl') {
     const host = /:fx$/i.test(apiKey) ? 'https://api-free.deepl.com' : 'https://api.deepl.com';
     const out = [];
-    for (let i = 0; i < texts.length; i += 40) {
+    for (let i = 0; i < texts.length; i += 40) { checkCancel();
       const batch = texts.slice(i, i + 40);
       const params = new URLSearchParams(); batch.forEach((t) => params.append('text', t || ' '));
       params.append('target_lang', 'KO');
@@ -2005,7 +2810,7 @@ async function aiTranslateTexts(prov, apiKey, apiKey2, texts, onProgress) {
   }
   if (prov.kind === 'papago') {
     const out = [];
-    for (const t of texts) {
+    for (const t of texts) { checkCancel();
       if (!t.trim()) { out.push(t); if (onProgress) onProgress(out.length, texts.length); continue; }
       const params = new URLSearchParams({ source: 'auto', target: 'ko', text: t });
       const { res, data } = await aiFetchJson('https://naveropenapi.apigw.ntruss.com/nmt/v1/translation', { method: 'POST',
@@ -2018,40 +2823,129 @@ async function aiTranslateTexts(prov, apiKey, apiKey2, texts, onProgress) {
   }
   throw new Error('지원하지 않는 번역 모델이에요.');
 }
+ipcMain.handle('ai:translateCancel', () => { if (aiAbort) aiAbort.abort(); return { ok: true }; });
+/* v1.8.3 TMDB 자동 채움: 파일명 파싱 → 검색 → 장르·줄거리·등장인물.
+   개인 키만 쓰고 로그에 남기지 않는다. Bearer(JWT) 또는 api_key 둘 다 받는다. */
+ipcMain.handle('ai:tmdbFill', async (_e, payload) => {
+  const key = String((payload && payload.tmdbKey) || '').trim();
+  const parsed = aiCtx.parseMediaFilename((payload && payload.fileName) || '');
+  if (!key) return { ok: false, needKey: true, parsed, error: 'TMDB 개인 키를 입력하면 작품 정보를 자동으로 채울 수 있어요. 키 없이 직접 입력해도 돼요.' };
+  if (!parsed.title) return { ok: false, parsed, error: '파일명에서 작품명을 찾지 못했어요. 직접 입력해 주세요.' };
+  const isBearer = /^eyJ/.test(key) || key.length > 60;
+  const headers = { Accept: 'application/json' };
+  if (isBearer) headers.Authorization = 'Bearer ' + key;
+  const withKey = (url) => isBearer ? url : url + (url.includes('?') ? '&' : '?') + 'api_key=' + encodeURIComponent(key);
+  try {
+    const q = new URLSearchParams({ query: parsed.title, language: 'ko-KR', include_adult: 'false' });
+    if (parsed.year) q.set('year', String(parsed.year));
+    let res = await fetch(withKey('https://api.themoviedb.org/3/search/multi?' + q.toString()), { headers });
+    let data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, parsed, error: 'TMDB 조회 실패(' + res.status + '). 키를 확인해 주세요.' };
+    let hit = (data.results || []).find((r) => r.media_type === 'movie' || r.media_type === 'tv');
+    if (!hit && parsed.year) { // 연도 때문에 놓치면 연도 없이 재시도
+      q.delete('year');
+      res = await fetch(withKey('https://api.themoviedb.org/3/search/multi?' + q.toString()), { headers });
+      data = await res.json().catch(() => ({}));
+      hit = (data.results || []).find((r) => r.media_type === 'movie' || r.media_type === 'tv');
+    }
+    if (!hit) return { ok: false, parsed, error: '"' + parsed.title + '" 작품을 TMDB에서 찾지 못했어요. 직접 입력해 주세요.' };
+    const kind = hit.media_type;
+    const dRes = await fetch(withKey('https://api.themoviedb.org/3/' + kind + '/' + hit.id + '?language=ko-KR&append_to_response=credits'), { headers });
+    const det = await dRes.json().catch(() => ({}));
+    const title = det.title || det.name || hit.title || hit.name || parsed.title;
+    const date = det.release_date || det.first_air_date || hit.release_date || hit.first_air_date || '';
+    const year = date ? date.slice(0, 4) : (parsed.year || '');
+    const genre = (det.genres || []).map((g) => g.name).filter(Boolean).join(', ');
+    const cast = ((det.credits && det.credits.cast) || []).slice(0, 10)
+      .map((c) => c.character ? c.name + '(' + c.character + ')' : c.name).filter(Boolean).join(', ');
+    return { ok: true, parsed, title, year, genre, synopsis: det.overview || hit.overview || '', characters: cast };
+  } catch (err) { return { ok: false, parsed, error: 'TMDB 연결 실패: ' + String(err && err.message || err) }; }
+});
 ipcMain.handle('ai:translate', async (e, payload) => {
-  const { text, model, apiKey, apiKey2 } = payload || {};
-  const prov = AI_PROVIDERS[model] || AI_PROVIDERS['muse-ember'];
+  const { text, model, apiKey, apiKey2, context, options, zhipuEndpoint, currentFile } = payload || {};
+  const prov0 = AI_PROVIDERS[model] || AI_PROVIDERS['muse-ember'];
+  // v1.8.3 Zhipu 주소 선택(중국 본토/국제 z.ai) — 정적 표는 건드리지 않고 지역 복사본만 교체
+  const prov = model === 'zhipu' ? { ...prov0, url: aiCtx.zhipuUrl(zhipuEndpoint) } : prov0;
   if (!text || !String(text).trim()) return { ok: false, error: '번역할 자막 내용이 없어요.' };
-  if (!apiKey) return { ok: false, error: prov.label + ' 개인 API 키를 입력해 주세요. 키는 이 PC에만 저장돼요.' };
+  if (!apiKey) return { ok: false, error: prov.label + ' 개인 API 키를 입력해 주세요. 키는 이 PC에만 저장돼요. 키를 넣은 뒤 다시 눌러주세요.' };
   if (prov.kind === 'papago' && !apiKey2) return { ok: false, error: 'Papago는 Client ID와 Client Secret이 둘 다 필요해요.' };
+  if (aiTranslateRunning) return { ok: false, error: '이미 번역이 진행 중이에요. 끝나거나 중단한 뒤 다시 눌러주세요.' };
   const sendProgress = (percent, message) => { try { e.sender.send('ai:subtitleProgress', { kind: 'ai', percent: Math.max(0, Math.min(100, Math.round(percent))), message }); } catch {} };
+  aiTranslateRunning = true; aiAbort = new AbortController();
   try {
     sendProgress(0, prov.label + ' 번역 준비 중… 0%');
-    let out = '';
-    if (prov.kind === 'papago' || prov.kind === 'deepl') {
-      const cues = parseSrtBlocks(text);
-      if (!cues.length) return { ok: false, error: 'SRT 자막 형식을 읽지 못했어요.' };
-      const translated = await aiTranslateTexts(prov, apiKey, apiKey2, cues.map((c) => c.text.replace(/\n/g, ' ')), (done, total) => sendProgress(total ? done / total * 95 : 95, prov.label + ' 번역 중… ' + done + '/' + total + '줄 · ' + Math.round(total ? done / total * 95 : 95) + '%'));
-      out = cues.map((c, i) => (i + 1) + '\n' + c.start + ' --> ' + c.end + '\n' + (translated[i] || c.text)).join('\n\n');
-    } else {
-      const chunks = splitSrtChunks(text, 6000);
-      const parts = [];
-      for (let i = 0; i < chunks.length; i++) {
-        sendProgress(i / chunks.length * 95, prov.label + ' 번역 중… ' + (i + 1) + '/' + chunks.length + '구간 · ' + Math.round(i / chunks.length * 95) + '%');
-        parts.push((await aiTranslateChunk(prov, apiKey, chunks[i])).trim());
-        sendProgress((i + 1) / chunks.length * 95, prov.label + ' 번역 중… ' + (i + 1) + '/' + chunks.length + '구간 완료 · ' + Math.round((i + 1) / chunks.length * 95) + '%');
+    /* v1.8.3 제외 규칙: 효과음 표기·이미 한국어인 줄·(토글 끔)노래 가사는
+       번역하지 않고 원본 그대로 재병합한다. 맥락은 LLM 계열에만 적용. */
+    const cues = parseSrtBlocks(text);
+    if (!cues.length) return { ok: false, error: 'SRT 자막 형식을 읽지 못했어요.' };
+    const opts = { translateLyrics: !options || options.translateLyrics !== false };
+    const kinds = cues.map((c) => aiCtx.classifyCue(c.text, opts));
+    const todoIdx = cues.map((c, i) => i).filter((i) => kinds[i] === 'translate');
+    const keptCount = cues.length - todoIdx.length;
+    const resultTexts = cues.map((c) => c.text);
+    let missing = 0;
+    if (todoIdx.length && (prov.kind === 'papago' || prov.kind === 'deepl')) {
+      const translated = await aiTranslateTexts(prov, apiKey, apiKey2,
+        todoIdx.map((i) => cues[i].text.replace(/\n/g, ' ')),
+        (done, total) => sendProgress(total ? done / total * 95 : 95, prov.label + ' 번역 중… ' + done + '/' + total + '줄 · ' + Math.round(total ? done / total * 95 : 95) + '%'));
+      todoIdx.forEach((ci, k) => { if (translated[k] && translated[k].trim()) resultTexts[ci] = translated[k]; else missing++; });
+    } else if (todoIdx.length) {
+      const system = aiCtx.buildSystemPrompt(aiCtx.isLlmModel(model) ? context : null);
+      const blocks = todoIdx.map((i) => (i + 1) + '\n' + cues[i].start + ' --> ' + cues[i].end + '\n' + cues[i].text);
+      const chunks = []; let cur = [];
+      for (const b of blocks) {
+        if (cur.length && cur.join('\n\n').length + b.length > 6000) { chunks.push(cur); cur = []; }
+        cur.push(b);
       }
-      out = parts.join('\n\n');
+      if (cur.length) chunks.push(cur);
+      const byStart = new Map(todoIdx.map((i) => [cues[i].start.replace('.', ','), i]));
+      let doneChunks = 0;
+      for (const chunkBlocks of chunks) {
+        if (aiAbort.signal.aborted) throw new Error('__AI_CANCELLED__');
+        sendProgress(doneChunks / chunks.length * 95, prov.label + ' 번역 중… ' + (doneChunks + 1) + '/' + chunks.length + '구간 · ' + Math.round(doneChunks / chunks.length * 95) + '%');
+        const resp = await aiTranslateChunk(prov, apiKey, chunkBlocks.join('\n\n'), system);
+        const respCues = parseSrtBlocks(resp);
+        const chunkIdx = chunkBlocks.map((b) => Number(/^(\d+)/.exec(b)[1]) - 1);
+        const used = new Set();
+        for (const rc of respCues) {
+          const ci = byStart.get(rc.start.replace('.', ','));
+          if (ci != null && chunkIdx.includes(ci) && !used.has(ci) && rc.text.trim()) { resultTexts[ci] = rc.text; used.add(ci); }
+        }
+        // 타임스탬프가 어긋난 응답은 순서로 채우고, 그래도 부족하면 원본 유지+표시
+        const rest = chunkIdx.filter((ci) => !used.has(ci));
+        const restResp = respCues.filter((rc) => !chunkIdx.some((ci) => cues[ci].start.replace('.', ',') === rc.start.replace('.', ',')));
+        rest.forEach((ci, k) => {
+          if (restResp[k] && restResp[k].text.trim()) resultTexts[ci] = restResp[k].text;
+          else missing++;
+        });
+        doneChunks++;
+        sendProgress(doneChunks / chunks.length * 95, prov.label + ' 번역 중… ' + doneChunks + '/' + chunks.length + '구간 완료 · ' + Math.round(doneChunks / chunks.length * 95) + '%');
+      }
     }
+    const out = cues.map((c, i) => (i + 1) + '\n' + c.start + ' --> ' + c.end + '\n' + resultTexts[i]).join('\n\n');
     if (!out.trim()) return { ok: false, error: prov.label + ' 응답이 비어 있어요.' };
     sendProgress(98, '번역 자막 저장 중… 98%');
-    const file = path.join(subtitleSaveDir('ai'), 'ai-subtitle-ko.srt');
-    fs.writeFileSync(file, out, 'utf8');
+    /* v1.8.3 같은 이름 저장: 재생 파일이 로컬이면 <이름>.ko.srt.
+       AI 저장 폴더를 지정했으면 그 폴더, 아니면 영상 옆(실패 시 기본 폴더). */
+    let file = path.join(subtitleSaveDir('ai'), 'ai-subtitle-ko.srt');
+    const localFile = currentFile && !/^(https?:|youtube:|nasfolder:)/i.test(String(currentFile)) ? String(currentFile) : '';
+    if (localFile) {
+      const base = path.basename(localFile).replace(/\.[^.]+$/, '');
+      const dir = String(settings.aiSaveDir || '').trim() ? subtitleSaveDir('ai') : path.dirname(localFile);
+      file = path.join(dir, base + '.ko.srt');
+      try { fs.writeFileSync(file, out, 'utf8'); }
+      catch { file = path.join(subtitleSaveDir('ai'), base + '.ko.srt'); fs.writeFileSync(file, out, 'utf8'); }
+    } else fs.writeFileSync(file, out, 'utf8');
     mpvCommand(['sub-add', file, 'select']);
-    sendProgress(100, 'AI 한국어 번역 완료 · 100%');
-    todaLogLine('[ai] 번역 완료 model=' + model);
-    return { ok: true, file, text: out };
-  } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+    const warn = missing ? ' 응답이 부족해 ' + missing + '줄은 원본을 유지했어요.' : '';
+    sendProgress(100, 'AI 한국어 번역 완료 · 100%' + warn);
+    todaLogLine('[ai] 번역 완료 model=' + model + ' cues=' + cues.length + ' kept=' + keptCount + ' missing=' + missing);
+    return { ok: true, file, text: out, kept: keptCount, missing, warning: warn.trim() };
+  } catch (err) {
+    if ((err && err.message === '__AI_CANCELLED__') || (aiAbort && aiAbort.signal.aborted))
+      return { ok: false, cancelled: true, error: '번역을 중단했어요. 부분 결과는 저장하지 않았어요.' };
+    return { ok: false, error: String(err && err.message || err) };
+  } finally { aiTranslateRunning = false; aiAbort = null; }
 });
 /* v1.6.9 Whisper: 엔진(whisper-cli.exe+DLL)과 모델(ggml-*.bin)을 따로 찾고
    따로 표시한다. 기존 data/whisper에 ggml-base.bin만 넣어둔 경우도 마이그레이션해 인식.
@@ -2084,7 +2978,7 @@ function whisperStatusInfo() {
 }
 ipcMain.handle('ai:whisperStatus', () => whisperStatusInfo());
 async function downloadToFile(url, dest, onProgress) {
-  const res = await fetch(url, { headers: { 'User-Agent': 'ToDaPlayer v1.7.0' } });
+  const res = await fetch(url, { headers: { 'User-Agent': 'ToDaPlayer v1.8.3' } });
   if (!res.ok || !res.body) throw new Error('다운로드 실패(' + res.status + '): ' + url);
   const total = Number(res.headers.get('content-length') || 0);
   const part = dest + '.part';
@@ -2121,7 +3015,7 @@ ipcMain.handle('ai:whisperDownload', async (e, force) => {
     let st = whisperStatusInfo();
     if (!st.engine) {
       send('Whisper 엔진 받는 중…');
-      const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.7.0', Accept: 'application/vnd.github+json' } });
+      const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.8.3', Accept: 'application/vnd.github+json' } });
       if (!relRes.ok) throw new Error('엔진 릴리스 조회 실패(' + relRes.status + ')');
       const releases = await relRes.json();
       let asset = null;
@@ -2312,7 +3206,7 @@ ipcMain.handle('ai:whisperGenerate', async (e, file) => {
 /* v1.6.9 OpenSubtitles: 검색(제목) → 목록 팝업 → 이름 확인 후 다운로드·적용.
    개인 API 키(무료 발급)가 필요하다. 키 없이 조회하면 안내를 돌려준다. */
 function opensubHeaders(apiKey) {
-  return { 'Api-Key': apiKey, 'User-Agent': 'ToDaPlayer v1.7.0', Accept: 'application/json', 'Content-Type': 'application/json' };
+  return { 'Api-Key': apiKey, 'User-Agent': 'ToDaPlayer v1.8.3', Accept: 'application/json', 'Content-Type': 'application/json' };
 }
 /* v1.6.9 로그 내보내기: 내부 저장소의 toda-log.txt를 사용자가 고른 곳으로 복사 */
 ipcMain.handle('log:export', async () => {
@@ -2352,7 +3246,7 @@ ipcMain.handle('opensub:download', async (_e, payload) => {
     const { res, data } = await aiFetchJson('https://api.opensubtitles.com/api/v1/download', { method: 'POST', headers: opensubHeaders(apiKey), body: JSON.stringify({ file_id: fileId }) });
     if (!res.ok) return { ok: false, error: aiHttpError('OpenSubtitles', res.status, data) };
     if (!data.link) return { ok: false, error: '다운로드 링크를 받지 못했어요. 일일 한도를 확인해 주세요.' };
-    const subRes = await fetch(data.link, { headers: { 'User-Agent': 'ToDaPlayer v1.7.0' } });
+    const subRes = await fetch(data.link, { headers: { 'User-Agent': 'ToDaPlayer v1.8.3' } });
     if (!subRes.ok) return { ok: false, error: '자막 파일 다운로드 실패(' + subRes.status + ')' };
     const text = await subRes.text();
     const safe = String(data.file_name || fileName || 'opensubtitles.srt').replace(/[\\/:*?"<>|]/g, '_');
@@ -2373,7 +3267,7 @@ function fmtBytes(b) { b = +b || 0; if (!b) return ''; const u = ['B', 'KB', 'MB
 async function torrentFetch(url, opts, timeoutMs) {
   const ctrl = new AbortController(); const killer = setTimeout(() => ctrl.abort(), timeoutMs || 10000);
   try {
-    const res = await fetch(url, { ...(opts || {}), signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ToDaPlayer v1.7.0', Accept: '*/*', ...((opts && opts.headers) || {}) } });
+    const res = await fetch(url, { ...(opts || {}), signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ToDaPlayer v1.8.3', Accept: '*/*', ...((opts && opts.headers) || {}) } });
     const body = await res.text();
     return { code: res.status, body };
   } finally { clearTimeout(killer); }

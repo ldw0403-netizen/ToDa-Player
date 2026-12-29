@@ -133,7 +133,7 @@ function openMenuAt(x, y, items) { showMenuAt(buildMenu(items), x, y, 'down', nu
    같은 ASPECTS(12개, 같은 순서)를 쓴다. 설정 select는 이 목록으로 다시 채운다. */
 const ASPECTS = [
   { id: 'original', label: '원본 비율' }, { id: 'fit', label: '화면 맞춤' },
-  { id: 'fill', label: '화면 채우기' }, { id: 'stretch', label: '늘리기' },
+  { id: 'fill', label: '화면 채우기' }, { id: 'full', label: '꽉 찬 화면' }, { id: 'stretch', label: '늘리기' },
   { id: '16:9', label: '16:9' }, { id: '4:3', label: '4:3' }, { id: '21:9', label: '21:9' },
   { id: '2.35:1', label: '2.35:1' }, { id: '2.39:1', label: '2.39:1' },
   { id: '1.85:1', label: '1.85:1' }, { id: '1:1', label: '1:1' }, { id: '9:16', label: '9:16' }
@@ -149,11 +149,12 @@ function applyAspect() {
   fallback.classList.toggle('ar-box', false);
   if (a === 'fit') { fallback.style.objectFit = 'contain'; fallback.style.aspectRatio = 'auto'; }
   else if (a === 'fill') { fallback.style.objectFit = 'cover'; fallback.style.aspectRatio = 'auto'; }
-  else if (a === 'stretch') { fallback.style.objectFit = 'fill'; fallback.style.aspectRatio = 'auto'; }
+  else if (a === 'stretch' || a === 'full') { fallback.style.objectFit = 'fill'; fallback.style.aspectRatio = 'auto'; }
   else if (a.includes(':')) { const [w, h] = a.split(':').map(Number); fallback.style.objectFit = 'fill'; fallback.style.aspectRatio = `${w}/${h}`; fallback.classList.toggle('ar-box', true); }
   else { fallback.style.objectFit = 'contain'; fallback.style.aspectRatio = 'auto'; }
   $('aspectVal').textContent = aspectLabel(a);
   $('aspect').value = a;
+  if (typeof applyTransform === 'function') applyTransform();
 }
 function chooseAspect(a) { saveSettings({ aspect: a }); applyAspect(); toast('화면비율 ' + aspectLabel(a)); }
 function openAspectMenu(anchor) {
@@ -177,16 +178,28 @@ function loadSubPrefs() {
     if (p.color) state.settings.subtitleColor = p.color;
     if (p.textColor) state.settings.subtitleTextColor = p.textColor;
     if (p.bgOpacity != null) state.settings.subtitleBgOpacity = p.bgOpacity;
-    if (p.pos != null) state.settings.subtitlePos = Math.max(50, Math.min(100, Number(p.pos) || 92));
+    if (p.pos != null) state.settings.subtitlePos = Math.max(50, Math.min(110, Number(p.pos) || 92));
   } catch {}
 }
-function subPosPct() { return Math.max(50, Math.min(100, Math.round(Number(state.settings.subtitlePos ?? 92) || 92))); }
+/* v1.8.5 자막 위치 50~110%: 100% 이하는 기존 식 그대로(저장값 호환),
+   100% 초과분은 맨 아래(2px)에서 글자가 잘리지 않는 -4px까지만 압축해 내린다.
+   줄높이 안쪽 여백 덕에 -4px에서도 글자 자체는 화면 안에 남는다. */
+function subPosPct() { return Math.max(50, Math.min(110, Math.round(Number(state.settings.subtitlePos ?? 92) || 92))); }
 function applySubtitleVars() {
   const r = document.documentElement.style;
   r.setProperty('--sub-size', subSizePx() + 'px');
   r.setProperty('--sub-color', state.settings.subtitleColor || '#159B06');
   /* v1.6.1 자막 위치 % 동시 적용: 92%면 하단에서 8%, 100%면 맨 아래, 50%면 화면 중간 */
-  r.setProperty('--sub-bottom', (100 - subPosPct()) + '%');
+  /* v1.7.1 피드백4: 100%면 하단에 딱 붙고(2px), 위로 갈수록 비례해 올라간다 */
+  /* v1.8.5: 101~110%는 2px에서 -4px까지 0.6px씩 더 내린다(마이너스 여백, 글자 잘림 없음) */
+  const _pos = subPosPct();
+  r.setProperty('--sub-bottom', _pos <= 100
+    ? 'calc(' + ((100 - _pos) * 0.9) + '% + 2px)'
+    : (2 - (_pos - 100) * 0.6).toFixed(1) + 'px');
+  const px = Math.max(0, Math.min(100, Math.round(Number(state.settings.subtitlePosX ?? 50))));
+  r.setProperty('--sub-x', ((px - 50) * 0.7) + '%');
+  const pxv = $('subtitlePosXVal'); if (pxv) pxv.textContent = px === 50 ? '중앙' : (px < 50 ? '왼쪽 ' + (50 - px) : '오른쪽 ' + (px - 50));
+  const pxs = $('subtitlePosX'); if (pxs && Number(pxs.value) !== px) pxs.value = px;
   const sl = $('subLayer');
   sl.style.color = state.settings.subtitleTextColor || '#ffffff';
   const bg = Math.max(0, Math.min(100, Math.round(Number(state.settings.subtitleBgOpacity) || 0)));
@@ -198,16 +211,46 @@ function applySubtitleVars() {
   const bs = $('subtitleBgOpacity'); if (bs && Number(bs.value) !== bg) bs.value = bg;
 }
 function setSubPos(v) {
-  state.settings.subtitlePos = Math.max(50, Math.min(100, Math.round(Number(v) || 92)));
+  state.settings.subtitlePos = Math.max(50, Math.min(110, Math.round(Number(v) || 92)));
   if (subPanel) { const q = subPanel.querySelector('#qsPos'); if (q) q.value = state.settings.subtitlePos; const qv = subPanel.querySelector('#qsPosVal'); if (qv) qv.textContent = state.settings.subtitlePos + '%'; }
   saveSettings({ subtitlePos: state.settings.subtitlePos }); saveSubPrefs(); applySubtitleVars(); updateKaraoke();
 }
+
+/* v1.7.1 피드백4: 자막을 마우스로 잡아 위아래로 드래그해 위치 조정.
+   드래그 중 클릭이 재생 토글로 번지지 않게 막고, 놓으면 저장된다. */
+(function initSubDrag() {
+  const el = $('subLayer'); const stage = $('stage');
+  if (!el || !stage) return;
+  el.title = '자막을 드래그해 위치를 옮길 수 있어요';
+  let drag = null;
+  el.addEventListener('mousedown', (e) => {
+    if (el.hidden || !el.textContent.trim()) return;
+    e.preventDefault(); e.stopPropagation();
+    drag = { y: e.clientY, pos: subPosPct(), h: stage.getBoundingClientRect().height || 1, moved: false };
+    el.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    if (Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
+    const deltaPct = ((drag.y - e.clientY) / drag.h) * 100 / 0.9;
+    setSubPos(drag.pos - deltaPct);
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    el.dataset.dragMoved = drag.moved ? '1' : '';
+    drag = null; el.classList.remove('dragging');
+    toast('자막 위치 ' + subPosPct() + '%');
+  });
+  el.addEventListener('click', (e) => { e.stopPropagation(); if (el.dataset.dragMoved) { e.preventDefault(); e.stopImmediatePropagation(); el.dataset.dragMoved = ''; } }, true);
+  el.addEventListener('dblclick', (e) => e.stopPropagation());
+})();
+function setSubPosX(v) { state.settings.subtitlePosX = Math.max(0, Math.min(100, Math.round(Number(v) || 0))); saveSettings({ subtitlePosX: state.settings.subtitlePosX }); applySubtitleVars(); updateKaraoke(); }
 function setSubSize(v) { state.settings.subSize = Math.min(64, Math.max(16, Math.round(Number(v) || 34))); $('subSize').value = state.settings.subSize; if (subPanel) { subPanel.querySelector('#qsSize').value = state.settings.subSize; subPanel.querySelector('#qsSizeVal').textContent = state.settings.subSize + 'px'; } saveSettings({ subSize: state.settings.subSize }); saveSubPrefs(); applySubtitleVars(); updateKaraoke(); }
 /* v1.6.4 자막 색상 팔레트: 자주 쓰는 색을 먼저 보여주고(선택장애 방지),
    전체 색상 선택기는 아래 '전체 색상에서 고르기'로 내린다.
    고르는 순간 미리보기와 실제 자막에 동시 적용된다. */
 const SUB_PALETTE = [
-  ['#ffffff', '흰색'], ['#facc15', '노랑'], ['#159B06', '토다 녹색'], ['#2ee66b', '연두'],
+  ['#ffffff', '흰색'], ['#fffff0', '아이보리'], ['#facc15', '노랑'], ['#159B06', '토다 녹색'], ['#2ee66b', '연두'],
   ['#22d3ee', '하늘'], ['#3b82f6', '파랑'], ['#a855f7', '보라'], ['#ec4899', '분홍'],
   ['#ef4444', '빨강'], ['#f97316', '주황'], ['#9ca3af', '회색'], ['#000000', '검정']
 ];
@@ -262,7 +305,7 @@ function setSubSync(v, silent) {
 function refreshCue() {
   const t = (state.position || 0) - subSyncVal();
   const c = (state.lyrics || []).find((x) => t >= x.start && t <= x.end);
-  state.cue = c ? { text: c.text, start: c.start, end: c.end } : null;
+  state.cue = c ? { text: c.text, html: c.html || null, start: c.start, end: c.end } : null;
   updateKaraoke();
 }
 function buildSubPanel() {
@@ -275,14 +318,18 @@ function buildSubPanel() {
     + '<div class="sub-preview">미리보기 자막 <span class="sub-preview-on">진행된 부분</span></div>'
     + '<label class="color-more">전체 색상에서 고르기 · 글자<input id="qsTextColor" type="color"></label>'
     + '<label class="color-more">전체 색상에서 고르기 · 진행<input id="qsColor" type="color"></label>'
-    + '<div class="row"><span>자막 위치</span><input id="qsPos" type="range" min="50" max="100" step="1"><span class="val" id="qsPosVal"></span></div>'
+    + '<div class="row"><span>자막 위치</span><input id="qsPos" type="range" min="50" max="110" step="1"><span class="val" id="qsPosVal"></span></div>'
     + '<div class="row"><span>배경 투명도</span><input id="qsBg" type="range" min="0" max="100" step="1"><span class="val" id="qsBgVal"></span></div>'
+    + '<div class="row"><span>가로 위치</span><input id="qsPosX" type="range" min="0" max="100" step="1"><span class="val" id="qsPosXVal"></span></div>'
+    + '<div class="row"><span>ASS 효과 없애기</span><input id="qsAssStrip" type="checkbox"></div>'
     + '<div class="row more-row"><button id="qsMore">설정창에서 더보기</button></div>';
   p.querySelector('#qsSize').oninput = (e) => setSubSize(e.target.value);
   p.querySelector('#qsTextColor').oninput = (e) => setSubTextColor(e.target.value);
   p.querySelector('#qsColor').oninput = (e) => setSubColor(e.target.value);
   p.querySelector('#qsBg').oninput = (e) => setSubBg(e.target.value);
   p.querySelector('#qsPos').oninput = (e) => setSubPos(e.target.value);
+  p.querySelector('#qsPosX').oninput = (e) => { setSubPosX(e.target.value); p.querySelector('#qsPosXVal').textContent = e.target.value; };
+  p.querySelector('#qsAssStrip').onchange = (e) => setAssStrip(e.target.checked);
   p.querySelector('#qsMore').onclick = () => { closePopup(); $('drawer').hidden = false; };
   return p;
 }
@@ -294,6 +341,8 @@ function openSubSettings(ax, ay) {
   const bg = state.settings.subtitleBgOpacity || 0;
   subPanel.querySelector('#qsBg').value = bg; subPanel.querySelector('#qsBgVal').textContent = bg + '%';
   subPanel.querySelector('#qsPos').value = subPosPct(); subPanel.querySelector('#qsPosVal').textContent = subPosPct() + '%';
+  const _px = Math.max(0, Math.min(100, Math.round(Number(state.settings.subtitlePosX ?? 50)))); subPanel.querySelector('#qsPosX').value = _px; subPanel.querySelector('#qsPosXVal').textContent = _px;
+  subPanel.querySelector('#qsAssStrip').checked = state.settings.subtitleAssStrip !== false;
   buildPalettes();
   showMenuAt(subPanel, ax, ay, 'up', $('openSubtitleSide'));
 }
@@ -307,9 +356,25 @@ function gradStyle(local) {
   const c = state.settings.subtitleColor || '#159B06';
   return 'background-image:linear-gradient(90deg,' + c + ' 0%,#2ee66b ' + Math.max(0, pct - 18) + '%,#facc15 ' + pct + '%,#ffffff ' + pct + '%,#ffffff 100%)';
 }
+function sanitizeAssHtml(html) {
+  const tpl = document.createElement('template'); tpl.innerHTML = String(html || '');
+  const walk = (node) => {
+    [...node.childNodes].forEach((n) => {
+      if (n.nodeType === 1) {
+        const tag = n.tagName.toLowerCase();
+        if (!['b','i','u','br','span'].includes(tag)) { n.replaceWith(document.createTextNode(n.textContent || '')); return; }
+        [...n.attributes].forEach((a) => { if (!(tag === 'span' && a.name === 'style' && /^color:#[0-9a-f]{6}$/i.test(a.value.trim()))) n.removeAttribute(a.name); });
+        walk(n);
+      }
+    });
+  };
+  walk(tpl.content);
+  return tpl.innerHTML;
+}
 function renderSubLayer(p) {
   const el = $('subLayer');
   el.hidden = false;
+  if (p.html) { el.innerHTML = sanitizeAssHtml(p.html); return; }
   const words = String(p.text || '').split(/\s+/).filter(Boolean);
   const active = Math.min(words.length, Math.ceil(words.length * p.progress));   // v1.5.7 마지막 단어까지 녹색 완성
   if (p.effect === 'gradient') {
@@ -413,7 +478,7 @@ function updateKaraoke() {
   if (!state.cue || !state.cue.text) { hideSubs(); return; }
   const span = Math.max(0.1, state.cue.end - state.cue.start);
   const progress = Math.min(1, Math.max(0, (((state.position || 0) - subSyncVal()) - state.cue.start) / span));
-  const payload = { text: state.cue.text, progress, effect, color: state.settings.subtitleColor || '#159B06', textColor: state.settings.subtitleTextColor || '#ffffff', bgOpacity: state.settings.subtitleBgOpacity || 0, size: subSizePx() };
+  const payload = { text: state.cue.text, html: (!assStripOn() && state.cue.html) ? state.cue.html : null, progress, effect, color: state.settings.subtitleColor || '#159B06', textColor: state.settings.subtitleTextColor || '#ffffff', bgOpacity: state.settings.subtitleBgOpacity || 0, size: subSizePx() };
   if (mpvMode()) { window.toda.setKaraoke(payload); $('subLayer').hidden = true; }
   else renderSubLayer(payload);
 }
@@ -470,12 +535,16 @@ document.addEventListener('mousemove', () => { if (state.fs) { setControlsVisibl
 document.addEventListener('fullscreenchange', () => { if (!window.toda) onFsChange(Boolean(document.fullscreenElement)); });
 
 /* ============ 재생 ============ */
+let _saveTimer = null;
+window.addEventListener('beforeunload', () => { if (_saveTimer && window.toda && window.toda.saveSettingsSync) window.toda.saveSettingsSync(state.settings); });
 async function saveSettings(patch) {
   state.settings = { ...state.settings, ...patch };
   document.body.dataset.theme = state.settings.theme || 'system';
   document.body.dataset.playback = state.settings.theme || 'black';
-  if (window.toda) await window.toda.saveSettings(state.settings);
   applyAspect();
+  /* v1.7.1 최적화: 슬라이더 드래그 등 연속 저장을 250ms로 합쳐 IPC·디스크 쓰기 감소 */
+  if (_saveTimer) clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(() => { _saveTimer = null; if (window.toda) window.toda.saveSettings(state.settings).catch(() => {}); }, 250);
 }
 function stopFallbackStream() { try { fallback.pause(); fallback.removeAttribute('src'); fallback.load(); } catch {} fallback.style.display = 'none'; }
 /* ============ v1.4.7 [패치 4-2] 시간 단일 소스 헬퍼 ============
@@ -529,8 +598,60 @@ function setStreamSrc(file, ss, adelay, freeze) {
   fallback.src = 'http://127.0.0.1:47821/stream?ss=' + (ss || 0) + (ad ? '&adelay=' + ad : '') + (state.audioTrack > 0 ? '&atrack=' + state.audioTrack : '') + '&file=' + encodeURIComponent(file);
   fallback.play().catch(() => {});
 }
+/* v1.7.1 목록 정렬: 이름순 기본, 날짜순(최신 먼저)·크기순(큰 것 먼저) 선택.
+   폴더에서 온 목록(재생 리스트·음원·Mornye·열어둔 파일)에만 적용하고
+   최근 재생·즐겨찾기는 원래 순서를 지킨다. 표시 순서=재생 순서. */
+const listMeta = new Map();   // 경로/URL -> {size, mtime}
+const mornyeMeta = new Map();   // v1.7.1 Mornye 메타데이터: 경로 -> {title,artist,album,duration,lyricsPath,lyricsName,hasEmbeddedLyrics}
+function rememberMornyeItems(r) {
+  for (const it of ((r && r.items) || [])) {
+    if (it && it.path) mornyeMeta.set(it.path, it);
+    if (it && it.path && it.size) listMeta.set(it.path, { size: it.size, mtime: it.mtime || 0 });
+  }
+}
+function mornyeDisplayTitle(file) {
+  const m = mornyeMeta.get(file);
+  if (m && m.title) return m.artist ? m.title + ' — ' + m.artist : m.title;
+  return baseName(file);
+}
+const SORTABLE_TITLES = new Set(['재생 리스트', '음원', 'Mornye 라이브러리', '열어둔 파일', '만화 폴더']);
+const listSortMode = () => ['name', 'date', 'size'].includes(state.settings.listSort) ? state.settings.listSort : 'name';
+function sortCmpFiles(a, b) {
+  const mode = listSortMode();
+  const byName = () => mornyeDisplayTitle(a).localeCompare(mornyeDisplayTitle(b), 'ko', { numeric: true, sensitivity: 'base' }) || baseName(a).localeCompare(baseName(b), 'ko', { numeric: true, sensitivity: 'base' }) || String(a).localeCompare(String(b), 'ko', { numeric: true, sensitivity: 'base' }); // v1.8.3 표시 제목 기준 정렬
+  if (mode === 'name') return byName();
+  const ma = listMeta.get(a) || {}, mb = listMeta.get(b) || {};
+  const va = mode === 'date' ? (ma.mtime || 0) : (ma.size || 0);
+  const vb = mode === 'date' ? (mb.mtime || 0) : (mb.size || 0);
+  return (vb - va) || byName();
+}
+function ensureListMeta(files, title) {
+  if (!window.toda || !window.toda.fileMeta) return;
+  const missing = (files || []).filter((f) => f && !/^(https?:|youtube:|nasfolder:)/.test(f) && !listMeta.has(f));
+  if (!missing.length) return;
+  missing.forEach((f) => listMeta.set(f, {}));   // 중복 요청 방지
+  window.toda.fileMeta(missing).then((meta) => {
+    Object.entries(meta || {}).forEach(([k, v]) => listMeta.set(k, v));
+    if (listSortMode() !== 'name' && $('listTitle').textContent === title && SORTABLE_TITLES.has(title)) renderList(state.files, title);
+  }).catch(() => {});
+}
+function syncSortButtons() {
+  document.querySelectorAll('.list-sort button[data-sort]').forEach((b) => b.classList.toggle('on', b.dataset.sort === listSortMode()));
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('.list-sort button[data-sort]');
+  if (!b) return;
+  saveSettings({ listSort: b.dataset.sort });
+  syncSortButtons();
+  const title = $('listTitle').textContent;
+  if (SORTABLE_TITLES.has(title) && state.files.length) { ensureListMeta(state.files, title); renderList(state.files, title); }
+  if (typeof renderNasPopup === 'function' && !$('nasBrowseModal').hidden) renderNasPopup();
+  toast('정렬: ' + b.textContent + (b.dataset.sort === 'date' ? ' (최신 먼저)' : b.dataset.sort === 'size' ? ' (큰 것 먼저)' : ''));
+});
 function renderList(files, title) {
-  state.files = files || [];
+  files = SORTABLE_TITLES.has(title) ? [...(files || [])].sort(sortCmpFiles) : (files || []);
+  if (SORTABLE_TITLES.has(title)) ensureListMeta(files, title);
+  state.files = files;
   if (state.files.length) { const _same = playlist.length === state.files.length && playlist.every((f, i) => f === state.files[i]); playlist = state.files.slice(); playIndex = playlist.indexOf(state.current); if (!_same) { shuffleBag = []; playHistory = []; shuffleRoundDone = false; } } $('listTitle').textContent = title;
   const list = $('fileList'); list.innerHTML = '';
   if (!state.files.length) { list.innerHTML = '<p class="empty">아직 파일이 없어요.<br>파일이나 폴더를 열어주세요.</p>'; return; }
@@ -540,8 +661,20 @@ function renderList(files, title) {
     /* v1.4.8지푸 [수정2] NAS 폴더 항목(nasfolder:<base64cfg>) — 클릭하면 해당 폴더로
        다시 목록을 조회한다(QuickConnect/SMB/WebDAV/FTP 하위 폴더 탐색). */
     const nasDir = /^nasfolder:([A-Za-z0-9+/=]+)$/.exec(file);
-    b.textContent = nasDir ? '📁 ' + nasFolderLabel(nasDir[1]) : ytFav ? '★ ' + ytFav[2] : baseName(file);
-    b.title = nasDir ? (nasFolderLabel(nasDir[1]) + ' — 열어서 목록 가져오기') : ytFav ? ytFav[2] : file;
+    const mm = (!nasDir && !ytFav) ? mornyeMeta.get(file) : null;
+    if (mm && (mm.title || mm.artist || mm.album || mm.lyricsName || mm.hasEmbeddedLyrics)) {
+      // v1.7.1 Mornye 목록 행: 제목 + 아티스트·앨범·길이·가사 파일명(APK와 맞춤)
+      const t1 = document.createElement('span'); t1.className = 'fi-title';
+      t1.textContent = mm.title || baseName(file);
+      const sub = [mm.artist, mm.album, mm.duration > 0 ? fmt(mm.duration) : '',
+        mm.lyricsName ? '가사 ' + mm.lyricsName : (mm.hasEmbeddedLyrics ? '내장 가사' : '')].filter(Boolean).join(' · ');
+      b.appendChild(t1);
+      if (sub) { const t2 = document.createElement('span'); t2.className = 'fi-sub'; t2.textContent = sub; b.appendChild(t2); }
+    } else {
+      b.textContent = nasDir ? '📁 ' + nasFolderLabel(nasDir[1]) : ytFav ? '★ ' + ytFav[2] : baseName(file);
+    }
+    b.title = nasDir ? (nasFolderLabel(nasDir[1]) + ' — 열어서 목록 가져오기') : ytFav ? ytFav[2]
+      : (mm && mm.title ? mornyeDisplayTitle(file) + (mm.album ? ' · ' + mm.album : '') + '\n' + file : file);
     b.onclick = () => { if (nasDir) nasBrowse(nasFolderCfg(nasDir[1])); else if (ytFav) embedYoutube(ytFav[1], ytFav[2]); else play(file); };
     b.oncontextmenu = (e) => { e.preventDefault(); if ($('listTitle').textContent === '즐겨찾기') { store.set('favorites', favorites().filter((x) => x !== file)); renderList(favorites(), '즐겨찾기'); toast('즐겨찾기에서 뺐어요.'); } };
     if (isNasFile(file)) {
@@ -622,7 +755,7 @@ async function runWhisper(file) {
   const ws = $('whisperStatus'); if (ws) ws.textContent = 'Whisper 자막 생성 중이에요…';
   const r = window.toda.whisperGenerate ? await window.toda.whisperGenerate(file).catch((e) => ({ ok: false, error: String(e && e.message || e) })) : { ok: false, error: '생성 기능을 쓸 수 없어요.' };
   if (r && r.ok && r.file) {
-    const d = await (await fetch('http://127.0.0.1:47821/subtitle?file=' + encodeURIComponent(r.file))).json().catch(() => null);
+    const d = await (await fetch(subtitleUrl(r.file))).json().catch(() => null);
     if (d && d.cues && d.cues.length && state.current === file) {
       state.lyrics = d.cues; renderLyricsWindow._sig = null; refreshCue();
       if (win.isConnected) showSubWindow('Whisper 자막 완성', '자막 ' + d.cues.length + '줄을 연결했어요.<br><span class="save-line">저장 위치: ' + esc(r.file) + '</span>', [{ id: 'ok', label: '확인' }]);
@@ -704,7 +837,9 @@ async function runSubtitleSyncFix() {
   if (win.isConnected) showSubWindow('자막 싱크 자동수정 중단', esc(msg), [{ id: 'ok', label: '확인' }]);
   if (sf) sf.textContent = '중단: ' + msg;
 }
+let aiTranslateBusy = false; // v1.8.3 중복 실행 가드
 async function runAiTranslate(file) {
+  if (aiTranslateBusy) { toast('이미 AI 번역이 진행 중이에요. 중단하거나 끝난 뒤 다시 눌러주세요.'); return; }
   const model = normalizeAiModel(state.settings.aiModel);
   if (model === 'whisper') return runWhisper(file);
   if (!state.lyrics || !state.lyrics.length) {
@@ -720,15 +855,20 @@ async function runAiTranslate(file) {
   if (!apiKey) { openAiDrawer(meta.label + ' 개인 API 키가 필요해요. 아래에 입력해 주세요. ' + meta.hint); return; }
   if (meta.key2 && !apiKey2) { openAiDrawer('Papago Client Secret도 입력해 주세요.'); return; }
   const win = subProgressWindow('AI 한국어 번역 중', meta.label + '로 자막을 번역하고 있어요. 0%', 'ai');
-  const r = await window.toda.translateSubtitle({ text: cuesToSrt(state.lyrics), model, apiKey, apiKey2 }).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  aiTranslateBusy = true; syncAiCancelBtn();
+  const r = await window.toda.translateSubtitle({ text: cuesToSrt(state.lyrics), model, apiKey, apiKey2,
+    context: collectAiContext(), options: collectAiOptions(), zhipuEndpoint: zhipuEndpointVal(), currentFile: file })
+    .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  aiTranslateBusy = false; syncAiCancelBtn();
   if (r && r.ok && r.text) {
     const cues = parseSrtCues(r.text);
     if (cues.length && state.current === file) {
       state.lyrics = cues; renderLyricsWindow._sig = null; refreshCue();
-      if (win.isConnected) showSubWindow('AI 한국어 번역 완성', '자막 ' + cues.length + '줄을 연결했어요.' + (r.file ? '<br><span class="save-line">저장 위치: ' + esc(r.file) + '</span>' : ''), [{ id: 'ok', label: '확인' }]);
+      if (win.isConnected) showSubWindow('AI 한국어 번역 완성', '자막 ' + cues.length + '줄을 연결했어요.' + (r.warning ? ' ' + esc(r.warning) : '') + (r.file ? '<br><span class="save-line">저장 위치: ' + esc(r.file) + '</span>' : ''), [{ id: 'ok', label: '확인' }]);
       toast('AI 한국어 자막 ' + cues.length + '줄 연결했어요.'); return;
     }
   }
+  if (r && r.cancelled) { if (win.isConnected) showSubWindow('AI 번역 중단', esc(r.error), [{ id: 'ok', label: '확인' }]); const st = $('aiStatus'); if (st) st.textContent = r.error; return; }
   if (win.isConnected) showSubWindow('AI 번역 실패', esc((r && r.error) || '응답을 자막으로 읽지 못했어요.'), [{ id: 'ok', label: '확인' }]);
   openAiDrawer('AI 번역 실패: ' + ((r && r.error) || '응답을 자막으로 읽지 못했어요.'));
 }
@@ -740,14 +880,69 @@ function askSubtitleChoice(file) {
     { id: 'off', label: '자막 끄기', run: () => { saveSettings({ subtitleMode: 'off' }); const sel = $('subtitleMode'); if (sel) sel.value = 'off'; state.lyrics = []; state.cue = null; hideSubs(); toast('자막을 껐어요.'); } }
   ]);
 }
-function loadSubtitlesFor(file, isAudio) {
+function assStripOn() { return state.settings.subtitleAssStrip !== false; }
+function subtitleUrl(file, extra) { return 'http://127.0.0.1:47821/subtitle?file=' + encodeURIComponent(file) + '&assStrip=' + (assStripOn() ? '1' : '0') + (extra || ''); }
+function setAssStrip(on) {
+  saveSettings({ subtitleAssStrip: Boolean(on) });
+  const chk = $('subtitleAssStripChk'); if (chk) chk.checked = Boolean(on);
+  if (subPanel) { const q = subPanel.querySelector('#qsAssStrip'); if (q) q.checked = Boolean(on); }
+  toast(on ? 'ASS 효과 없애기 켜짐 — 일반 자막으로 표시해요.' : 'ASS 효과 유지 — 굵기·기울임·색상·줄바꿈을 살려요.');
+  if (state.current && !ytMode()) loadSubtitlesFor(state.current, document.body.classList.contains('audio-mode'));
+}
+async function loadSubtitlesFor(file, isAudio) {
   const mode = state.settings.subtitleMode || 'existing';
   if (mode === 'off' && !isAudio) { state.lyrics = []; state.cue = null; hideSubs(); return; }
-  fetch('http://127.0.0.1:47821/subtitle?file=' + encodeURIComponent(file)).then((r) => r.json()).then((d) => {
+  /* v1.7.1 NAS 자막: 같은 이름 자막(짝 연결)을 먼저, 없으면 내장 자막 추출 */
+  if (isNasFile(file) && !isAudio) {
+    const sideUrl = nasSubtitleByUrl.get(file);
+    const target = sideUrl || file;
+    const slang = trackLangMemoryOn() ? (state.settings.prefSubtitleLang || '') : '';
+    try {
+      const d = await (await fetch(subtitleUrl(target, slang ? '&slang=' + encodeURIComponent(slang) : ''))).json();
+      if (state.current !== file) return;
+      state.lyrics = d.cues || []; renderLyricsWindow._sig = null; refreshCue();
+      if (state.lyrics.length) {
+        if (d.embeddedTrack != null) { state.subtitleTrack = d.embeddedTrack; updateTrackButtons(); }
+        toast(sideUrl ? 'NAS 같은 이름 자막 연동됨' : 'NAS 내장 자막 연동됨');
+        return;
+      }
+    } catch {}
+    if (state.current !== file) return;
+    if (mode === 'ask') askSubtitleChoice(file);
+    else if (mode === 'whisper') toast('NAS 자막이 없어요. 다운로드한 뒤 Whisper 생성을 써주세요.');
+    else if (mode === 'ai') toast('NAS 자막이 없어요. 자막 검색에서 받아주세요.');
+    return;
+  }
+  /* v1.7.1 기억한 자막 언어가 내장 트랙에 있으면 그 트랙을 먼저 연결한다. */
+  if (!isAudio && trackLangMemoryOn() && (state.settings.prefSubtitleLang || Number.isInteger(state.settings.prefSubtitleIndex)) && !isNasFile(file) && !/^https?:\/\//.test(file)) {
+    const tr = state.tracks || await Promise.race([fetchTracks(file), new Promise((r) => setTimeout(() => r(null), 1500))]);
+    if (state.current !== file) return;
+    if (tr && tr.subtitle && tr.subtitle.length) {
+      const idx = pickPreferredTrack(tr.subtitle, state.settings.prefSubtitleLang, state.settings.prefSubtitleIndex, true);
+      if (idx >= 0) {
+        const t = tr.subtitle[idx];
+        try {
+          const d = await (await fetch(subtitleUrl(file, '&strack=' + idx + '&scodec=' + encodeURIComponent(t.codec || '')))).json();
+          if (state.current !== file) return;
+          if (d.cues && d.cues.length) {
+            state.lyrics = d.cues; state.subtitleTrack = idx; updateTrackButtons();
+            renderLyricsWindow._sig = null; refreshCue();
+            toast('기억한 자막 언어 적용 · ' + trackLabel(t, idx, tr.subtitle.length));
+            return;
+          }
+        } catch {}
+      }
+    }
+  }
+  /* v1.7.1 Mornye 가사 짝: 목록 단계에서 짝지은 같은 이름 가사파일(.lrc 우선)을
+     검색 없이 바로 읽는다(EUC-KR 디코딩은 /subtitle 서버가 처리). */
+  const pairedLyrics = isAudio ? ((mornyeMeta.get(file) || {}).lyricsPath || '') : '';
+  fetch(subtitleUrl(pairedLyrics || file, (!isAudio && trackLangMemoryOn() && state.settings.prefSubtitleLang) ? '&slang=' + encodeURIComponent(state.settings.prefSubtitleLang) : '')).then((r) => r.json()).then((d) => {
     if (state.current !== file) return;
     state.lyrics = d.cues || []; renderLyricsWindow._sig = null; refreshCue();
     if (d.embeddedTrack != null) { state.subtitleTrack = d.embeddedTrack; updateTrackButtons(); toast('내장 자막 트랙 연동됨'); }
     else if (d.embedded) toast('내장 가사 연동됨');
+    else if (pairedLyrics) toast('Mornye 가사 연동됨 · ' + baseName(pairedLyrics));
     else if (d.side) toast(/\.lrc$/i.test(d.side) ? '같은 이름 가사 연동됨' : '같은 이름 자막 연동됨');
     if (isAudio) return;
     if (!state.lyrics.length) {
@@ -762,6 +957,11 @@ async function play(file) {
      임베디드 재생로 연결한다(전체 반복·다음 곡 진행이 즐겨찾기 목록에서 죽던 결함). */
   const ytKey = /^youtube:([^|]+)\|(.*)$/.exec(file);
   if (ytKey) return embedYoutube(ytKey[1], ytKey[2]);
+  /* v1.7.1 이북·웹툰·만화: 로컬·NAS 모두 뷰어로 연다 */
+  if (window.__todaBook && window.__todaBook.isBookFile(file)) {
+    const sibs = (state.files || []).filter((f) => window.__todaBook.isBookFile(f)).map((f) => ({ url: f, name: baseName(f) }));
+    return window.__todaBook.openBookViewer(file, baseName(file), sibs);
+  }
   closeYoutube();
   state.lyrics = []; state.cue = null; updateKaraoke();   // v1.3.3 [패치2] 곡 변경 시 이전 가사 하이라이트 잔상 즉시 초기화
   const _pi = playlist.indexOf(file); if (_pi >= 0) playIndex = _pi;
@@ -779,12 +979,20 @@ async function play(file) {
     window.toda.addRecent(file).then((r) => { if (Array.isArray(r)) state.recent = r; }).catch(() => {});
   }
   state.chapters = []; state.audioTrack = 0; state.subtitleTrack = -1; state.tracks = null; updateTrackButtons();
-  if (!isNasFile(file) && !/^https?:\/\//.test(file)) fetchTracks(file);
+  /* v1.7.1 기억한 오디오 언어를 스트림 시작 전에 골라 처음부터 그 음성으로 재생 */
+  if (!isAudio && trackLangMemoryOn() && (state.settings.prefAudioLang || Number.isInteger(state.settings.prefAudioIndex)) && !isNasFile(file) && !/^https?:\/\//.test(file)) {
+    const tr = await Promise.race([fetchTracks(file), new Promise((r) => setTimeout(() => r(null), 1500))]);
+    if (state.current !== file) return;
+    if (tr && tr.audio && tr.audio.length) {
+      const idx = pickPreferredTrack(tr.audio, state.settings.prefAudioLang, state.settings.prefAudioIndex, false);
+      if (idx > 0) { state.audioTrack = idx; updateTrackButtons(); setTimeout(() => { if (state.current === file) toast('기억한 오디오 언어 적용 · ' + trackLabel(tr.audio[idx], idx, tr.audio.length)); }, 600); }
+    }
+  } else if (!isNasFile(file) && !/^https?:\/\//.test(file)) fetchTracks(file);
   if (!isNasFile(file)) fetch('http://127.0.0.1:47821/chapters?file=' + encodeURIComponent(file)).then((r) => r.json()).then((d) => { if (state.current === file) state.chapters = d.chapters || []; }).catch(() => {});
   // v1.4.4 [패치2] 곡/영상 변경 시 이전 곡의 currentTime/duration 잔상 즉시 초기화
   // (이전 곡 길이가 그대로 남아 본 화면·PiP 시간바가 어긋나 보이는 원인 차단)
   state.position = 0; state.duration = 0; updateTime();
-  $('nowTitle').textContent = baseName(file); $('emptyState').style.display = 'none';
+  $('nowTitle').textContent = isAudio ? mornyeDisplayTitle(file) : baseName(file); $('emptyState').style.display = 'none';
   if (file && !playlist.includes(file)) { playlist.push(file); store.set('playlist', playlist.slice(-200)); }
   playIndex = playlist.indexOf(file);
   const pos = isAudio ? 0 : store.get('resume', {})[file];
@@ -843,6 +1051,7 @@ function setVolume(v) {
   v = Math.max(0, Math.min(150, Math.round(Number(v) || 0)));
   state.settings.volume = v; $('volume').value = v;
   fallback.volume = Math.min(1, v / 100);
+  if (v > 100 || audioAmpPct() > 100 || (state.settings.audioChannel && state.settings.audioChannel !== 'stereo')) { if (ensureAudioGraph() && ampGain) ampGain.gain.value = (audioAmpPct() / 100) * Math.max(1, v / 100); }
   if (ytMode()) { ytCmd('setVolume', [Math.min(100, v)]); if (v > 0 && state.muted) setMuted(false); }
   if (mpvMode() && window.toda) window.toda.command('volume', v);
   saveSettings({ volume: v });
@@ -941,6 +1150,7 @@ function quitApp() { toast('앱을 종료해요.'); setTimeout(() => { if (windo
 function nextChapter() { if (window.toda) window.toda.command('add', 'chapter', 1); toast('다음 챕터'); }
 /* EQ·야간모드: WebAudio로 실제 재생 경로에 적용 (mpv 부재 시에도 동작) */
 let audioCtx = null, eqFilters = [], eqGain = null, nightComp = null, normComp = null, normGain = null, audioDelayNode = null, normalizeOn = false;
+let ampGain = null, chanGains = null, balanceNode = null;   // v1.7.1 증폭·채널·밸런스
 function ensureAudioGraph() {
   if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return true; }
   try {
@@ -959,13 +1169,44 @@ function ensureAudioGraph() {
     normComp.threshold.value = 0; normComp.ratio.value = 1; normComp.knee.value = 20;
     normGain = audioCtx.createGain(); normGain.gain.value = 1;
     audioDelayNode = audioCtx.createDelay(2.5); audioDelayNode.delayTime.value = 0;
-    let node = src;
+    /* v1.7.1 증폭(최대 300%) → 채널 매트릭스(모노/좌만/우만/좌우교환) → 밸런스 → EQ */
+    ampGain = audioCtx.createGain(); ampGain.gain.value = 1;
+    const splitter = audioCtx.createChannelSplitter(2);
+    const merger = audioCtx.createChannelMerger(2);
+    chanGains = { ll: audioCtx.createGain(), lr: audioCtx.createGain(), rl: audioCtx.createGain(), rr: audioCtx.createGain() };
+    splitter.connect(chanGains.ll, 0); chanGains.ll.connect(merger, 0, 0);
+    splitter.connect(chanGains.rl, 1); chanGains.rl.connect(merger, 0, 0);
+    splitter.connect(chanGains.lr, 0); chanGains.lr.connect(merger, 0, 1);
+    splitter.connect(chanGains.rr, 1); chanGains.rr.connect(merger, 0, 1);
+    balanceNode = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : audioCtx.createGain();
+    src.connect(ampGain); ampGain.connect(splitter); merger.connect(balanceNode);
+    let node = balanceNode;
     eqFilters.forEach((b) => { node.connect(b); node = b; });
     node.connect(eqGain); eqGain.connect(audioDelayNode); audioDelayNode.connect(normComp); normComp.connect(normGain);
     normGain.connect(nightComp); nightComp.connect(audioCtx.destination);
     return true;
   } catch { return false; }
 }
+function audioAmpPct() { return Math.max(100, Math.min(300, Math.round(Number(state.settings.audioAmp ?? 100) / 5) * 5)); }
+function applyAudioAmpChannel() {
+  const amp = audioAmpPct(), ch = state.settings.audioChannel || 'stereo', bal = Math.max(-100, Math.min(100, Math.round(Number(state.settings.audioBalance ?? 0))));
+  const av = $('audioAmpVal'); if (av) av.textContent = amp + '%';
+  const as = $('audioAmp'); if (as && Number(as.value) !== amp) as.value = amp;
+  const cs = $('audioChannel'); if (cs && cs.value !== ch) cs.value = ch;
+  const bv = $('audioBalanceVal'); if (bv) bv.textContent = bal === 0 ? '중앙' : (bal < 0 ? '왼쪽 ' + (-bal) : '오른쪽 ' + bal);
+  const bs = $('audioBalance'); if (bs && Number(bs.value) !== bal) bs.value = bal;
+  if (amp === 100 && ch === 'stereo' && bal === 0 && !audioCtx) return;   // 기본값이면 그래프를 만들지 않음
+  if (!ensureAudioGraph()) return;
+  if (ampGain) ampGain.gain.value = (amp / 100) * Math.max(1, (Number(state.settings.volume ?? 80)) / 100);
+  if (chanGains) {
+    const m = { stereo: [1,0,0,1], mono: [0.5,0.5,0.5,0.5], left: [1,1,0,0], right: [0,0,1,1], swap: [0,1,1,0] }[ch] || [1,0,0,1];
+    chanGains.ll.gain.value = m[0]; chanGains.lr.gain.value = m[1]; chanGains.rl.gain.value = m[2]; chanGains.rr.gain.value = m[3];
+  }
+  if (balanceNode && balanceNode.pan) balanceNode.pan.value = bal / 100;
+}
+function setAudioAmp(v, silent) { state.settings.audioAmp = Math.max(100, Math.min(300, Math.round(Number(v) / 5) * 5)); saveSettings({ audioAmp: state.settings.audioAmp }); applyAudioAmpChannel(); if (!silent) toast('오디오 증폭 ' + audioAmpPct() + '%'); }
+function setAudioChannel(ch) { state.settings.audioChannel = ch; saveSettings({ audioChannel: ch }); applyAudioAmpChannel(); toast('오디오 채널 · ' + ({ stereo:'스테레오', mono:'모노', left:'왼쪽만', right:'오른쪽만', swap:'좌우 바꾸기' }[ch] || ch)); }
+function setAudioBalance(v, silent) { state.settings.audioBalance = Math.max(-100, Math.min(100, Math.round(Number(v) / 5) * 5)); saveSettings({ audioBalance: state.settings.audioBalance }); applyAudioAmpChannel(); if (!silent) toast('좌우 밸런스 ' + (state.settings.audioBalance === 0 ? '중앙' : state.settings.audioBalance)); }
 function toggleNight() {
   night = !night;
   if (ensureAudioGraph() && nightComp) {
@@ -1058,6 +1299,44 @@ function updateTrackButtons() {
   if (a) a.textContent = '오디오 트랙 전환' + (tr && tr.audio.length ? ' (' + (state.audioTrack + 1) + '/' + tr.audio.length + ')' : '');
   if (b) b.textContent = '자막 트랙 전환' + (tr && tr.subtitle.length ? ' (' + (state.subtitleTrack >= 0 ? (state.subtitleTrack + 1) : '-') + '/' + tr.subtitle.length + ')' : '');
 }
+/* v1.7.1 자막·오디오 언어 기억: 수동 전환한 언어를 저장해 다음 동영상에서
+   같은 언어 트랙을 자동으로 고른다(일본어 음성+한글 자막 등). */
+const LANG_NORM = { kor:'ko', ko:'ko', korean:'ko', jpn:'ja', ja:'ja', japanese:'ja', eng:'en', en:'en', english:'en', chi:'zh', zho:'zh', zh:'zh', chinese:'zh', spa:'es', es:'es', fra:'fr', fre:'fr', fr:'fr', deu:'de', ger:'de', de:'de', rus:'ru', ru:'ru', por:'pt', pt:'pt', ita:'it', it:'it', vie:'vi', vi:'vi', tha:'th', th:'th', ind:'id', id:'id', ara:'ar', ar:'ar', hin:'hi', hi:'hi', und:'' };
+const LANG_LABEL = { ko:'한국어', ja:'일본어', en:'영어', zh:'중국어', es:'스페인어', fr:'프랑스어', de:'독일어', ru:'러시아어', pt:'포르투갈어', it:'이탈리아어', vi:'베트남어', th:'태국어', id:'인도네시아어', ar:'아랍어', hi:'힌디어' };
+function normLang(v) { const k = String(v || '').trim().toLowerCase().split(/[-_]/)[0]; return LANG_NORM[k] ?? k; }
+/* v1.7.1 피드백4: 내장 자막은 language가 und/빈값이고 제목에만 '한글/Korean'이
+   적힌 경우가 많다. 제목에서도 언어를 읽어야 다음 화에서 자동 선택된다. */
+const TITLE_LANG = [[/한글|한국어|korean|\bkor?\b/i,'ko'],[/일본어|japanese|\bjpn?\b/i,'ja'],[/영어|english|\beng?\b/i,'en'],[/중국어|chinese|\bchi|zho\b/i,'zh'],[/스페인어|spanish/i,'es'],[/프랑스어|french/i,'fr'],[/독일어|german/i,'de'],[/러시아어|russian/i,'ru']];
+function trackLang(t) {
+  const byLang = normLang(t && t.language);
+  if (byLang) return byLang;
+  const title = String((t && t.title) || '');
+  for (const [re, code] of TITLE_LANG) if (re.test(title)) return code;
+  return '';
+}
+function langLabel(v) { const n = normLang(v); return LANG_LABEL[n] || v || ''; }
+function trackLangMemoryOn() { return state.settings.trackLangMemory !== false; }
+function syncTrackLangLabel() {
+  const el = $('trackLangMemoryLabel'); if (!el) return;
+  const a = state.settings.prefAudioLang, b = state.settings.prefSubtitleLang;
+  el.textContent = '기억한 언어: 오디오 ' + (a ? langLabel(a) : '없음') + ' · 자막 ' + (b ? langLabel(b) : '없음');
+}
+function rememberTrackLang(kind, track, idx) {
+  if (!trackLangMemoryOn()) return;
+  const lang = trackLang(track);
+  const patch = kind === 'audio'
+    ? { prefAudioLang: lang || state.settings.prefAudioLang || '', prefAudioIndex: idx }
+    : { prefSubtitleLang: lang || state.settings.prefSubtitleLang || '', prefSubtitleIndex: idx };
+  saveSettings(patch); syncTrackLangLabel();
+}
+function pickPreferredTrack(list, prefLang, prefIndex, isSubtitle) {
+  if (!list || !list.length) return -1;
+  const usable = (t) => !(isSubtitle && t.bitmap);
+  const want = normLang(prefLang);
+  if (want) { const i = list.findIndex((t) => usable(t) && trackLang(t) === want); if (i >= 0) return i; }
+  if (Number.isInteger(prefIndex) && prefIndex >= 0 && prefIndex < list.length && usable(list[prefIndex])) return prefIndex;
+  return -1;
+}
 async function fetchTracks(file) {
   try {
     const d = await (await fetch('http://127.0.0.1:47821/tracks?file=' + encodeURIComponent(file))).json();
@@ -1082,6 +1361,7 @@ async function cycleAudioTrack() {
   if (!tr.audio.length) { toast('오디오 트랙이 없어요.'); return; }
   if (tr.audio.length === 1) { toast('오디오 트랙이 1개예요 · ' + trackLabel(tr.audio[0], 0, 1)); return; }
   state.audioTrack = (state.audioTrack + 1) % tr.audio.length;
+  rememberTrackLang('audio', tr.audio[state.audioTrack], state.audioTrack);
   updateTrackButtons();
   captureFreeze();
   setStreamSrc(state.current, Math.max(0, state.position || 0), state.audioSync || 0, true);
@@ -1092,6 +1372,7 @@ async function cycleSubtitleTrack() {
   if (!tr.subtitle.length) { toast('내장 자막 트랙이 없어요. 같은 이름 자막 파일이 있으면 그걸 써요.'); return; }
   const file = state.current;
   state.subtitleTrack = (state.subtitleTrack + 1) % tr.subtitle.length;
+  rememberTrackLang('subtitle', tr.subtitle[state.subtitleTrack], state.subtitleTrack);
   const idx = state.subtitleTrack;
   const t = tr.subtitle[idx];
   updateTrackButtons();
@@ -1102,7 +1383,7 @@ async function cycleSubtitleTrack() {
   if (t.bitmap) { state.lyrics = []; state.cue = null; hideSubs(); toast('자막 트랙 ' + trackLabel(t, idx, tr.subtitle.length) + ' — 그림 자막이라 텍스트로 못 바꿔요.'); return; }
   toast('자막 트랙 ' + trackLabel(t, idx, tr.subtitle.length) + ' 불러오는 중…');
   try {
-    const d = await (await fetch('http://127.0.0.1:47821/subtitle?file=' + encodeURIComponent(file) + '&strack=' + idx)).json();
+    const d = await (await fetch(subtitleUrl(file, '&strack=' + idx + '&scodec=' + encodeURIComponent(t.codec || '')))).json();
     if (state.current !== file || state.subtitleTrack !== idx) return;
     state.lyrics = d.cues || []; renderLyricsWindow._sig = null; refreshCue();
     toast(state.lyrics.length
@@ -1111,7 +1392,16 @@ async function cycleSubtitleTrack() {
   } catch { toast('자막 트랙을 불러오지 못했어요.'); }
 }
 function toggleTrack() { trackFlip = !trackFlip; if (trackFlip) cycleAudioTrack(); else cycleSubtitleTrack(); }
-function applyTransform() { fallback.style.transform = 'rotate(' + rot + 'deg) scale(' + (1 + zoom) + ')'; }
+function aspectScale(which) { const v = which === 'x' ? state.settings.aspectScaleX : state.settings.aspectScaleY; return Math.max(50, Math.min(150, Math.round(Number(v ?? 100) || 100))); }
+function applyTransform() { fallback.style.transform = 'rotate(' + rot + 'deg) scale(' + ((1 + zoom) * aspectScale('x') / 100) + ',' + ((1 + zoom) * aspectScale('y') / 100) + ')'; }
+function setAspectScale(which, v, silent) {
+  const val = Math.max(50, Math.min(150, Math.round(Number(v) || 100)));
+  const key = which === 'x' ? 'aspectScaleX' : 'aspectScaleY';
+  state.settings[key] = val; saveSettings({ [key]: val });
+  const sl = $(key), lb = $(key + 'Val'); if (sl) sl.value = val; if (lb) lb.textContent = val + '%';
+  applyTransform();
+  if (!silent) toast('화면 ' + (which === 'x' ? '가로' : '세로') + ' 미세 조정 ' + val + '%');
+}
 function rotateVideo() { rot = (rot + 90) % 360; applyTransform(); toast('회전 ' + rot + '°'); }
 function cycleZoom() {
   setTimeout(() => { document.querySelectorAll('*').forEach((el) => { if (/줌 단계/.test(el.textContent) && el.textContent.trim().length < 20) { const t = '줌 단계' + (zoom ? ' ' + Math.round(zoom / 0.25) + '단계' : ' 원래대로'); if (el.children.length) el.childNodes.forEach((n) => { if (n.nodeType === 3 && /줌/.test(n.textContent)) n.textContent = t; }); else el.textContent = t; } }); }, 0); zoom = zoom >= 1 ? 0 : zoom + 0.25; applyTransform(); toast(zoom === 0 ? '줌 원래대로' : '줌 ' + Math.round(zoom / 0.25) + '단계 (' + Math.round((1 + zoom) * 100) + '%)'); }
@@ -1138,8 +1428,22 @@ function setBrightness(v, silent) {
   applyVideoFilter();
   if (!silent) toast('밝기 ' + state.settings.brightness + '%');
 }
+function videoColorVal(key, def, min, max) { return Math.max(min, Math.min(max, Math.round(Number(state.settings[key] ?? def)))); }
+function setVideoColor(key, v, silent) {
+  const ranges = { contrast: [50,150], saturation: [0,200], hue: [-180,180] };
+  const [mn, mx] = ranges[key]; const val = Math.max(mn, Math.min(mx, Math.round(Number(v) || 0)));
+  state.settings[key] = val; saveSettings({ [key]: val });
+  const sl = $(key), lb = $(key + 'Val'); if (sl) sl.value = val; if (lb) lb.textContent = val + (key === 'hue' ? '°' : '%');
+  applyVideoFilter();
+  if (!silent) toast({ contrast:'대비 ', saturation:'채도 ', hue:'색상 ' }[key] + val + (key === 'hue' ? '°' : '%'));
+}
 function applyVideoFilter() {
   const parts = [];
+  /* v1.7.1 명도(밝기)·대비·채도·색상(색조) */
+  const _ct = videoColorVal('contrast', 100, 50, 150), _st = videoColorVal('saturation', 100, 0, 200), _hu = videoColorVal('hue', 0, -180, 180);
+  if (_ct !== 100) parts.push('contrast(' + (_ct / 100).toFixed(2) + ')');
+  if (_st !== 100) parts.push('saturate(' + (_st / 100).toFixed(2) + ')');
+  if (_hu !== 0) parts.push('hue-rotate(' + _hu + 'deg)');
   /* v1.6.1 밝기: HDR/업스케일 보정과 곱해져 실제로 적용, 설정·더보기 공통 */
   if (brightnessPct() !== 100) parts.push('brightness(' + (brightnessPct() / 100).toFixed(2) + ')');
   if (state.settings.hdrOn && state.settings.hdrMode !== 'off') {
@@ -1197,6 +1501,7 @@ function openMoreMenu(anchor) {
   const items = [
     { label: '파일 열기…', action: () => $('openFiles').click() },
     { label: '영상 폴더 열기…', action: () => openFolderDialog() },
+    { label: '왼쪽 메뉴 숨기기', checked: Boolean(state.settings.sidebarHidden), toggle: true, keepOpen: true, action: () => setSidebarHidden(!state.settings.sidebarHidden) },
     { sep: true },
     { label: 'EQ', children: eqPresets.map((p, i) => ({ label: p[0], checked: eqI === i, radio: true, keepOpen: true, action: () => setEq(i) })) },
     { label: '자막 세부 설정', children: [
@@ -1208,6 +1513,11 @@ function openMoreMenu(anchor) {
       { label: '싱크 초기화', keepOpen: true, action: () => setSubSync(0) },
       { label: '자막 싱크 자동수정', action: () => runSubtitleSyncFix() },
       { label: '자막 트랙 전환', keepOpen: true, action: () => cycleSubtitleTrack() },
+      { label: '자막 위로', keepOpen: true, action: () => setSubPos(subPosPct() - 2) },
+      { label: '자막 아래로', keepOpen: true, action: () => setSubPos(subPosPct() + 2) },
+      { label: '자막 왼쪽으로', keepOpen: true, action: () => setSubPosX((Number(state.settings.subtitlePosX ?? 50)) - 5) },
+      { label: '자막 오른쪽으로', keepOpen: true, action: () => setSubPosX((Number(state.settings.subtitlePosX ?? 50)) + 5) },
+      { label: 'ASS 효과 없애기', checked: assStripOn(), toggle: true, keepOpen: true, action: () => setAssStrip(!assStripOn()) },
       { label: '색상·배경 설정…', action: () => { const r = anchor.getBoundingClientRect(); openSubSettings(r.left, r.top); } }
     ] },
     { label: '영상 보정', children: [
@@ -1217,6 +1527,17 @@ function openMoreMenu(anchor) {
       { label: '밝기 +10% · 현재 ' + brightnessPct() + '%', keepOpen: true, action: () => setBrightness(brightnessPct() + 10) },
       { label: '밝기 −10%', keepOpen: true, action: () => setBrightness(brightnessPct() - 10) },
       { label: '밝기 초기화 (100%)', keepOpen: true, action: () => setBrightness(100) },
+      { label: '대비 +10% · 현재 ' + videoColorVal('contrast',100,50,150) + '%', keepOpen: true, action: () => setVideoColor('contrast', videoColorVal('contrast',100,50,150) + 10) },
+      { label: '대비 −10%', keepOpen: true, action: () => setVideoColor('contrast', videoColorVal('contrast',100,50,150) - 10) },
+      { label: '채도 +10% · 현재 ' + videoColorVal('saturation',100,0,200) + '%', keepOpen: true, action: () => setVideoColor('saturation', videoColorVal('saturation',100,0,200) + 10) },
+      { label: '채도 −10%', keepOpen: true, action: () => setVideoColor('saturation', videoColorVal('saturation',100,0,200) - 10) },
+      { label: '색상 +10° · 현재 ' + videoColorVal('hue',0,-180,180) + '°', keepOpen: true, action: () => setVideoColor('hue', videoColorVal('hue',0,-180,180) + 10) },
+      { label: '색상 −10°', keepOpen: true, action: () => setVideoColor('hue', videoColorVal('hue',0,-180,180) - 10) },
+      { label: '영상 색상 초기화', keepOpen: true, action: () => { setBrightness(100,true); setVideoColor('contrast',100,true); setVideoColor('saturation',100,true); setVideoColor('hue',0,true); toast('영상 색상 초기화'); } },
+      { label: '가로 미세 +2% · 현재 ' + aspectScale('x') + '%', keepOpen: true, action: () => setAspectScale('x', aspectScale('x') + 2) },
+      { label: '가로 미세 −2%', keepOpen: true, action: () => setAspectScale('x', aspectScale('x') - 2) },
+      { label: '세로 미세 +2% · 현재 ' + aspectScale('y') + '%', keepOpen: true, action: () => setAspectScale('y', aspectScale('y') + 2) },
+      { label: '세로 미세 −2%', keepOpen: true, action: () => setAspectScale('y', aspectScale('y') - 2) },
       { label: 'HDR · ' + HDR_LABELS[hdrModeNow()].replace('HDR ', ''), children: Object.keys(HDR_LABELS).map((m) => ({ label: HDR_LABELS[m].replace('HDR ', ''), checked: hdrModeNow() === m, radio: true, keepOpen: true, action: () => setHdrMode(m, true) })) },
       { label: 'AI 업스케일링 · ' + UPSCALE_LABELS[upscaleModelNow()].replace('업스케일링 ', ''), children: Object.keys(UPSCALE_LABELS).map((m) => ({ label: UPSCALE_LABELS[m].replace('업스케일링 ', ''), checked: upscaleModelNow() === m, radio: true, keepOpen: true, action: () => setUpscaleModel(m, true) })) }
     ] },
@@ -1226,7 +1547,17 @@ function openMoreMenu(anchor) {
       { label: '오디오 싱크 +0.1s (늦게) · 현재 ' + (state.audioSync > 0 ? '+' : '') + (state.audioSync || 0).toFixed(1) + 's', keepOpen: true, action: () => setAudioSync((state.audioSync || 0) + 0.1) },
       { label: '오디오 싱크 −0.1s (빠르게)', keepOpen: true, action: () => setAudioSync((state.audioSync || 0) - 0.1) },
       { label: '오디오 싱크 초기화', keepOpen: true, action: () => setAudioSync(0) },
-      { label: '오디오 트랙 전환', keepOpen: true, action: () => cycleAudioTrack() }
+      { label: '오디오 트랙 전환', keepOpen: true, action: () => cycleAudioTrack() },
+      { label: '증폭 +25% · 현재 ' + audioAmpPct() + '%', keepOpen: true, action: () => setAudioAmp(audioAmpPct() + 25) },
+      { label: '증폭 −25%', keepOpen: true, action: () => setAudioAmp(audioAmpPct() - 25) },
+      { label: '채널 · 스테레오', checked: (state.settings.audioChannel || 'stereo') === 'stereo', radio: true, keepOpen: true, action: () => setAudioChannel('stereo') },
+      { label: '채널 · 모노', checked: state.settings.audioChannel === 'mono', radio: true, keepOpen: true, action: () => setAudioChannel('mono') },
+      { label: '채널 · 왼쪽만', checked: state.settings.audioChannel === 'left', radio: true, keepOpen: true, action: () => setAudioChannel('left') },
+      { label: '채널 · 오른쪽만', checked: state.settings.audioChannel === 'right', radio: true, keepOpen: true, action: () => setAudioChannel('right') },
+      { label: '채널 · 좌우 바꾸기', checked: state.settings.audioChannel === 'swap', radio: true, keepOpen: true, action: () => setAudioChannel('swap') },
+      { label: '밸런스 왼쪽', keepOpen: true, action: () => setAudioBalance((Number(state.settings.audioBalance ?? 0)) - 10) },
+      { label: '밸런스 오른쪽', keepOpen: true, action: () => setAudioBalance((Number(state.settings.audioBalance ?? 0)) + 10) },
+      { label: '밸런스 중앙', keepOpen: true, action: () => setAudioBalance(0) }
     ] },
     { sep: true },
     { label: '재생', children: [
@@ -1294,6 +1625,52 @@ function openStageContextMenu(x, y) {
 
 /* ============ 재생목록 / 이어보기 / 북마크 (로컬 저장) ============ */
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('toda-' + k)) ?? d; } catch { return d; } }, set(k, v) { localStorage.setItem('toda-' + k, JSON.stringify(v)); } };
+/* v1.8.3 NAS 비밀번호 안전 저장: localStorage에는 safeStorage 암호문(passEnc)만 남긴다.
+   읽을 때 평문 pass를 발견하면 암호화→왕복 검증 후에만 평문을 지운다(마이그레이션).
+   복호화 실패는 빈 비밀번호로 넘기지 않고 passDecryptFailed로 표시해 재입력을 안내한다. */
+function stripUrlUserinfo(u) { return String(u || '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, '$1'); }
+function nasServersGet() {
+  const list = store.get('nasServers', []);
+  if (!Array.isArray(list)) return [];
+  let migrated = false;
+  const out = list.map((sv) => {
+    const o = { ...sv };
+    if (o.pass) {
+      const enc = window.toda && window.toda.vaultEncrypt ? window.toda.vaultEncrypt(o.pass) : null;
+      const back = enc && window.toda.vaultDecrypt ? window.toda.vaultDecrypt(enc) : null;
+      if (enc && back === o.pass) { o.passEnc = enc; delete o.pass; migrated = true; }
+      // 암호화 불가 시 평문을 지우지 않는다(잃어버리면 안 됨) — 저장 시점에 경고한다
+    }
+    if (o.passEnc && o.pass == null) {
+      const dec = window.toda && window.toda.vaultDecrypt ? window.toda.vaultDecrypt(o.passEnc) : null;
+      if (dec == null) { o.pass = ''; o.passDecryptFailed = true; }
+      else o.pass = dec;
+    }
+    return o;
+  });
+  if (migrated) store.set('nasServers', out.map(({ pass, passDecryptFailed, ...rest }) => rest));
+  return out;
+}
+function nasServersSet(list) {
+  let plainKept = false;
+  const stored = (list || []).map((sv) => {
+    const o = { ...sv }; delete o.passDecryptFailed;
+    if (o.pass) {
+      const enc = window.toda && window.toda.vaultEncrypt ? window.toda.vaultEncrypt(o.pass) : null;
+      const back = enc && window.toda.vaultDecrypt ? window.toda.vaultDecrypt(enc) : null;
+      if (enc && back === o.pass) { o.passEnc = enc; delete o.pass; }
+      else plainKept = true;
+    } else if (!o.passEnc) delete o.pass;
+    else delete o.pass;
+    return o;
+  });
+  store.set('nasServers', stored);
+  if (plainKept) toast('이 PC에서는 안전 저장(safeStorage)을 쓸 수 없어 NAS 비밀번호가 암호화되지 않았어요. 공용 PC라면 저장하지 마세요.');
+  return stored;
+}
+function nasPassGuide(sv) {
+  return sv && sv.passDecryptFailed ? '저장된 비밀번호를 복호화하지 못했어요. 서버를 삭제하고 비밀번호를 다시 입력해 주세요.' : '';
+}
 let playlist = store.get('playlist', []); let playIndex = -1; let shuffle = store.get('shuffle', false) === true, repeatMode = 0;
 let shuffleBag = [], playHistory = [], shuffleRoundDone = false;   // v1.6.4 셔플 중복 방지 가방 + 이전 곡 히스토리
 setInterval(() => { if (state.current && state.position > 5) { const r = store.get('resume', {}); r[state.current] = Math.floor(state.position); store.set('resume', r); } }, 5000);
@@ -1336,9 +1713,9 @@ function onPlayerEvent(e) {
 async function init() {
   if (window.toda) {
     const s = await window.toda.getState();
-    state.settings = s.settings || {}; state.recent = s.recent || [];
+    state.settings = s.settings || {}; state.recent = s.recent || []; state.appVersion = s.version || '';
     window.toda.onPlayerEvent(onPlayerEvent);
-    window.toda.onOpenFile((file) => play(file));
+    window.toda.onOpenFile((file) => { state._openedViaFile = true; play(file); });
   }
   loadSubPrefs(); applySubtitleVars(); saveSubPrefs();
   // v1.3.3 [패치4] 저장된 반복 모드 복원 — 앱 재시작 후에도 버튼 표시와 실제 동작이 일치
@@ -1370,16 +1747,131 @@ async function init() {
   setSpeed(state.settings.speed ?? 1, true);
   applyAspect();
   renderList(state.recent, '최근 재생');
+  /* v1.7.1 새 설정 컨트롤 동기화 */
+  applySidebarHidden(); syncSortButtons(); syncTrackLangLabel();
+  setTimeout(() => checkForUpdate(false), 3000); /* v1.8.6 실행 시 업데이트 확인 (실패해도 조용히) */
+  const _rl = $('resumeLastChk'); if (_rl) _rl.checked = state.settings.resumeLastOnStart !== false;
+  const _tm = $('trackLangMemoryChk'); if (_tm) _tm.checked = trackLangMemoryOn();
+  const _as = $('subtitleAssStripChk'); if (_as) _as.checked = assStripOn();
+  ['contrast','saturation','hue'].forEach((k) => { const sl = $(k), lb = $(k + 'Val'); const v = videoColorVal(k, k === 'hue' ? 0 : 100, k === 'hue' ? -180 : (k === 'saturation' ? 0 : 50), k === 'hue' ? 180 : (k === 'saturation' ? 200 : 150)); if (sl) sl.value = v; if (lb) lb.textContent = v + (k === 'hue' ? '°' : '%'); });
+  ['aspectScaleX','aspectScaleY'].forEach((k) => { const sl = $(k), lb = $(k + 'Val'); const v = aspectScale(k === 'aspectScaleX' ? 'x' : 'y'); if (sl) sl.value = v; if (lb) lb.textContent = v + '%'; });
+  applyTransform(); applyAudioAmpChannel();
   syncControlsH(); sendBounds();
+  /* v1.7.1 시작하면 전에 재생한 동영상 바로 재생 (파일로 연 경우·음원은 제외, 이어보기 위치 복원) */
+  if (state.settings.resumeLastOnStart !== false && state.recent && state.recent.length) {
+    const last = state.recent.find((f) => /\.(mkv|mp4|avi|mov|wmv|ts|m2ts|webm|mpg|mpeg|flv|rmvb|vob|ogv|3gp)$/i.test(f) && !/^https?:\/\//.test(f) && !isNasFile(f));
+    if (last) setTimeout(() => { if (!state.current && !state._openedViaFile) { play(last); toast('전에 재생한 동영상을 이어서 재생해요.'); } }, 700);
+  }
   if (window.toda) saveSettings({ subSize: subSizePx(), subtitleColor: state.settings.subtitleColor || '#159B06', subtitleTextColor: state.settings.subtitleTextColor || '#ffffff', subtitleBgOpacity: state.settings.subtitleBgOpacity || 0 });
 }
 
 /* ============ 사이드바 ============ */
+/* v1.7.1 왼쪽 메뉴 보이기/숨기기 — 헤더 버튼·설정 체크박스 공통, 상태 저장
+   v1.8.6: 숨기면 칩·유튜브 열기 포함 왼쪽 메뉴 전체가 사라진다 (styles.css side-collapsed 규칙) */
+function applySidebarHidden() {
+  const hidden = Boolean(state.settings.sidebarHidden);
+  document.body.classList.toggle('side-collapsed', hidden);
+  const b = $('sideToggleBtn'); if (b) { b.textContent = hidden ? '☰ 왼쪽 메뉴 보이기' : '☰ 왼쪽 메뉴 숨기기'; b.title = '왼쪽 메뉴 전체 ' + (hidden ? '보이기' : '숨기기'); }
+  const chk = $('sidebarHiddenChk'); if (chk) chk.checked = hidden;
+  scheduleBounds();
+}
+/* ============ v1.8.6 GitHub 업데이트 확인 ============
+   ldw0403-netizen/ToDa-Player 최신 릴리스를 조회해 새 버전이면 배너+다운로드 버튼을 보여준다.
+   서명 문제로 자동 설치는 하지 않고, 사용자가 눌러 플랫폼에 맞는 자산을 받는다.
+   확인 실패(네트워크·API 제한 등)는 앱 사용을 막지 않는다: 자동 확인은 조용히 넘어간다. */
+const UPDATE_REPO = 'ldw0403-netizen/ToDa-Player';
+let ghUpdateInfo = null;
+function versionParts(v) { return String(v || '').replace(/^v/i, '').split(/[^0-9]+/).filter(Boolean).map(Number); }
+function isNewerVersion(latest, current) {
+  const a = versionParts(latest), b = versionParts(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
+  return false;
+}
+function pickUpdateAsset(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+  const patterns = isMac ? [/universal.*\.dmg$/i, /\.dmg$/i] : [/Setup.*\.exe$/i, /FullCodec.*\.exe$/i, /\.exe$/i];
+  for (const re of patterns) { const hit = list.find((a) => re.test(a.name || '')); if (hit) return hit; }
+  return null;
+}
+function openUpdateUrl(url) { if (!url) return; if (window.toda && window.toda.openExternal) window.toda.openExternal(url); else window.open(url, '_blank'); }
+async function checkForUpdate(manual) {
+  const status = $('updateStatus');
+  const current = state.appVersion || (document.title.match(/[0-9]+\.[0-9]+\.[0-9]+/) || [''])[0];
+  if (manual && status) status.textContent = '업데이트 확인 중…';
+  try {
+    const r = await fetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rel = await r.json();
+    const latest = String(rel.tag_name || '').replace(/^v/i, '');
+    if (!latest) throw new Error('릴리스 정보 없음');
+    if (isNewerVersion(latest, current)) {
+      const asset = pickUpdateAsset(rel.assets);
+      ghUpdateInfo = { latest, url: (asset && asset.browser_download_url) || rel.html_url, page: rel.html_url, assetName: asset ? asset.name : '' };
+      const banner = $('updateBanner');
+      if (banner) { $('updateBannerText').textContent = '새 버전 v' + latest + '이 나왔어요 (현재 v' + current + ')' + (ghUpdateInfo.assetName ? ' · ' + ghUpdateInfo.assetName : ''); banner.hidden = false; }
+      if (status) status.textContent = '새 버전 v' + latest + '이 있어요. 배너의 다운로드 버튼으로 받아주세요.';
+      toast('새 버전 v' + latest + '이 나왔어요.');
+    } else {
+      ghUpdateInfo = null;
+      if (manual && status) status.textContent = '최신 버전이에요 (현재 v' + current + ' · 최신 릴리스 v' + latest + ').';
+      if (manual) toast('최신 버전이에요.');
+    }
+  } catch (e) {
+    if (manual && status) status.textContent = '업데이트를 확인하지 못했어요. 네트워크를 확인하고 다시 눌러주세요.';
+    if (manual) toast('업데이트 확인 실패 — 네트워크를 확인해주세요.');
+  }
+}
+if ($('updateCheckBtn')) $('updateCheckBtn').onclick = () => checkForUpdate(true);
+let ghUpdateDownloading = false;
+if (window.toda && window.toda.onUpdateDownloadProgress) window.toda.onUpdateDownloadProgress((d) => {
+  const btn = $('updateDownloadBtn'), txt = $('updateBannerText');
+  if (!d.done) {
+    if (btn) { btn.disabled = true; btn.textContent = '받는 중 ' + (d.percent != null ? d.percent + '%' : Math.round((d.received || 0) / 1048576) + 'MB'); }
+    if (txt && ghUpdateInfo) txt.textContent = '새 버전 v' + ghUpdateInfo.latest + ' 다운로드 중… ' + (d.percent != null ? d.percent + '%' : '');
+    return;
+  }
+  ghUpdateDownloading = false;
+  if (btn) { btn.disabled = false; btn.textContent = '다운로드'; }
+  if (d.error) { if (txt) txt.textContent = '업데이트 다운로드 실패: ' + d.error; toast('업데이트 다운로드 실패'); }
+  else if (txt) txt.textContent = '다운로드 완료 — 설치 파일을 열었어요. 서명이 없어 Windows에서 알 수 없는 게시자 경고가 뜰 수 있어요 (추가 정보 → 실행).';
+});
+if ($('updateDownloadBtn')) $('updateDownloadBtn').onclick = async () => {
+  if (!ghUpdateInfo || ghUpdateDownloading) return;
+  if (!window.toda || !window.toda.downloadUpdate) return openUpdateUrl(ghUpdateInfo.url);
+  ghUpdateDownloading = true;
+  const btn = $('updateDownloadBtn'); if (btn) { btn.disabled = true; btn.textContent = '받는 중 0%'; }
+  const r = await window.toda.downloadUpdate({ url: ghUpdateInfo.url, name: ghUpdateInfo.assetName });
+  if (r && !r.ok && !ghUpdateDownloading) { /* 진행 이벤트가 이미 안내 */ }
+  else if (r && !r.ok) { ghUpdateDownloading = false; if (btn) { btn.disabled = false; btn.textContent = '다운로드'; } toast('업데이트 다운로드 실패: ' + (r.error || '')); }
+  else if (r && r.openError) toast('다운로드는 됐지만 파일을 열지 못했어요: ' + r.file);
+};
+if ($('updatePageBtn')) $('updatePageBtn').onclick = () => { if (ghUpdateInfo) openUpdateUrl(ghUpdateInfo.page); };
+if ($('updateBannerClose')) $('updateBannerClose').onclick = () => { $('updateBanner').hidden = true; };
+function setSidebarHidden(hidden, silent) { state.settings.sidebarHidden = Boolean(hidden); saveSettings({ sidebarHidden: Boolean(hidden) }); applySidebarHidden(); if (!silent) toast(hidden ? '왼쪽 메뉴를 숨겼어요. 헤더 버튼으로 다시 보여요.' : '왼쪽 메뉴를 보여요.'); }
+if ($('sideToggleBtn')) $('sideToggleBtn').onclick = () => setSidebarHidden(!state.settings.sidebarHidden);
 /* v1.5.7 목록(Mornye 등)이 이미 있으면 파일선택창을 띄우지 않고 첫 항목을 재생한다 */
 $('emptyState').onclick = () => { if (playlist && playlist.length) play(playlist[0]); else $('openFiles').click(); };
 $('openSubtitleSide').onclick = () => { closeSidePanels('none'); openSubtitleFile(); };
-$('openFiles').onclick = async () => { closeSidePanels('none'); const files = window.toda ? await window.toda.openFiles() : []; if (files.length) { renderList(files, '열어둔 파일'); play(files[0]); } };
+$('openFiles').onclick = async () => { closeSidePanels('none'); const files = window.toda ? await window.toda.openFiles() : []; if (files.length) { renderList(files, '열어둔 파일'); play(playlist[0]); } };
 async function openFolderDialog() { closeSidePanels('none'); const files = window.toda ? await window.toda.openFolder() : []; if (files.length) { renderList(files, '재생 리스트'); } else toast('폴더에서 동영상을 찾지 못했어요.'); }
+/* v1.8.6 만화 폴더 칩: 폴더 지정(기억됨) → 이북·만화 목록, 항목 클릭 시 기존 책·만화 뷰어로 연다 */
+async function openBookFolder() {
+  closeSidePanels('none');
+  if (!window.toda || !window.toda.openBookFolder) return toast('만화 폴더를 열 수 없어요.');
+  const r = await window.toda.openBookFolder();
+  if (!r) return;
+  if (r.files && r.files.length) { renderList(r.files, '만화 폴더'); toast('만화 폴더 · ' + r.files.length + '개 — 눌러서 뷰어로 열어요.'); }
+  else { renderList([], '만화 폴더'); toast('폴더에서 이북·만화 파일(PDF·EPUB·CBZ·ZIP·이미지 등)을 찾지 못했어요.'); }
+}
+/* v1.8.6 다운로드 폴더 칩: 유튜브·NAS 다운로드가 실제로 쌓이는 폴더를 탐색기로 연다 */
+async function openDownloadFolder() {
+  closeSidePanels('none');
+  if (!window.toda || !window.toda.openDownloadFolder) return toast('다운로드 폴더를 열 수 없어요.');
+  const r = await window.toda.openDownloadFolder();
+  if (r && r.ok) toast('다운로드 폴더를 열었어요 · ' + r.dir);
+  else toast('다운로드 폴더를 열지 못했어요' + (r && r.error ? ': ' + r.error : '.'));
+}
 document.querySelectorAll('.nav').forEach((b) => b.onclick = () => {
   $('drawer').hidden = true;
   document.querySelectorAll('.nav').forEach((x) => x.classList.remove('active')); b.classList.add('active');
@@ -1391,7 +1883,10 @@ document.querySelectorAll('.nav').forEach((b) => b.onclick = () => {
     const url = (state.settings.nasUrl || '').trim();
     renderList(url ? [url] : [], 'NAS');
     $('nasModal').hidden = false;
-  } else openFolderDialog();
+  } else if (b.dataset.view === 'subfolder') openSubtitleFolder();
+  else if (b.dataset.view === 'bookfolder') openBookFolder();
+  else if (b.dataset.view === 'downloadfolder') openDownloadFolder();
+  else openFolderDialog();
 });
 $('settingsBtn').onclick = () => { $('drawer').hidden = false; refreshInfoBox(); renderNasServers(); syncAiControls(); refreshWhisperStatus(); const ml = $('mornyeFolderLabel'); if (ml) ml.textContent = state.settings.mornyeFolder || '아직 지정 안 됨'; };
 /* v1.5.6 Mornye 폴더 변경은 설정에서만 */
@@ -1399,7 +1894,7 @@ if ($('mornyeFolderBtn')) $('mornyeFolderBtn').onclick = async () => {
   if (!window.toda || !window.toda.pickMornyeFolder) return toast('Mornye 폴더를 바꿀 수 없어요.');
   const r = await window.toda.pickMornyeFolder();
   if (r && r.lib) { state.settings.mornyeFolder = r.lib; const ml = $('mornyeFolderLabel'); if (ml) ml.textContent = r.lib; }
-  if (r && r.files && r.files.length) { playlist = r.files.slice(); renderList(playlist, 'Mornye 라이브러리'); toast('Mornye 폴더 변경 · ' + r.files.length + '곡'); }
+  if (r && r.files && r.files.length) { rememberMornyeItems(r); playlist = r.files.slice(); store.set('playlist', playlist.slice(-500)); renderList(playlist, 'Mornye 라이브러리'); toast('Mornye 폴더 변경 · ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : '')); }
   else if (r && r.canceled) toast('Mornye 폴더 변경을 취소했어요.');
   else toast('Mornye: ' + ((r && r.reason) || '곡을 찾지 못했어요.'));
 };
@@ -1586,7 +2081,7 @@ $('ytUrl') && $('ytUrl').addEventListener('keydown', (e) => { if (e.key === 'Ent
 $('audioOpen').onclick = async () => {
   closeSidePanels('none');   // v1.5.7 음원 열기 시 NAS·유튜브 패널 닫힘
   const files = window.toda && window.toda.openAudio ? await window.toda.openAudio() : [];
-  if (files.length) { playlist = files.slice(); renderList(files, '음원'); play(files[0]); }
+  if (files.length) { renderList(files, '음원'); play(playlist[0]); }
 };
 $('audioMerge').onclick = async () => {
   closeSidePanels('none');   // v1.5.7 음원 폴더 시 NAS·유튜브 패널 닫힘
@@ -1599,33 +2094,63 @@ $('audioMerge').onclick = async () => {
   // 사용자가 목록에서 항목을 직접 클릭할 때만 play(file) 경로가 실행된다.
   toast('음원 폴더 ' + audio.length + '곡 — 목록에서 눌러 재생');
 };
-$('musicToggle').onclick = async () => {
-  /* v1.5.1 결정 반영: ① 라이브러리 목록 먼저 왼쪽 바에 표시 ② 그다음 Mornye 앱 실행.
-     파일선택창 자동호출 없음. */
-  if (typeof closeSidePanels === 'function') closeSidePanels('mornye');
-  if (!window.toda || !window.toda.listMornye) return toast('Mornye를 열 수 없어요.');
+/* v1.7.1 Mornye 연동(APK와 맞춤): 라이브러리를 재생 리스트로 열고
+   메타데이터·가사를 가져온다. 메뉴 4개 — 재생 리스트로 열기/목록 보기/
+   앱 실행·설치/지정 폴더 변경. */
+async function loadMornyeLibrary() {
+  if (!window.toda || !window.toda.listMornye) { toast('Mornye를 열 수 없어요.'); return null; }
   toast('Mornye 라이브러리를 찾는 중이에요…');
   let r = await window.toda.listMornye();
-  /* v1.5.6 폴더가 한 번 기억된 뒤에는 선택창을 다시 띄우지 않는다(변경은 설정에서만).
+  /* 폴더가 한 번 기억된 뒤에는 선택창을 다시 띄우지 않는다(변경은 메뉴·설정에서만).
      기억된 경로가 아예 없을 때만 최초 1회 폴더선택을 받는다. */
   const mornyeRemembered = !!(state.settings.mornyeFolder || (r && (r.remembered || r.lib)));
-  if (!(r && r.files && r.files.length) && !mornyeRemembered && window.toda.pickMornyeFolder) {
-    // v1.5.2 자동 탐색 실패 시에만 폴더선택창(파일선택창 아님)으로 한 번 지정받아 기억한다.
+  if (!(r && r.files && r.files.length) && window.toda.pickMornyeFolder) {
     toast('Mornye 폴더를 찾지 못했어요. 다운로드·라이브러리 폴더를 지정해 주세요.');
     r = await window.toda.pickMornyeFolder();
   }
-  if (r && r.lib) state.settings.mornyeFolder = r.lib;   // v1.5.3 지정/탐색 경로를 렌더러 설정에도 반영
+  if (r && r.lib) state.settings.mornyeFolder = r.lib;
   if (r && r.files && r.files.length) {
+    rememberMornyeItems(r);
     playlist = r.files.slice(); store.set('playlist', playlist.slice(-500));
     renderList(playlist, 'Mornye 라이브러리');
-    toast('Mornye 라이브러리 ' + r.files.length + '곡 · ' + (r.via || r.lib || '') + ' — 목록에서 눌러 재생');
-  } else if (r && r.canceled) {
-    toast('Mornye 폴더 지정을 취소했어요. 목록은 그대로예요.');
-  } else {
-    toast('Mornye: ' + ((r && r.reason) || '라이브러리에서 곡을 찾지 못했어요.'));
+    return r;
   }
-  const launched = window.toda.launchMornye ? await window.toda.launchMornye() : null;
-  if (launched && !launched.ok && launched.reason) toast(launched.reason);
+  if (r && r.canceled) toast('Mornye 폴더 지정을 취소했어요. 목록은 그대로예요.');
+  else toast('Mornye: ' + ((r && r.reason) || '라이브러리에서 곡을 찾지 못했어요.'));
+  return null;
+}
+$('musicToggle').onclick = () => {
+  if (typeof closeSidePanels === 'function') closeSidePanels('mornye');
+  openMenu($('musicToggle'), [
+    { labelOnly: true, label: 'Mornye는 선택 기능이에요. 앱이 없으면 설치 페이지가 열리고, 안 써도 재생에는 문제없어요.' },
+    { label: 'Mornye 라이브러리를 재생 리스트로 열기', action: async () => {
+        const r = await loadMornyeLibrary();
+        if (!r) return;
+        toast('Mornye 라이브러리 ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : '') + ' — 재생 리스트로 열었어요.');
+        if (playlist.length) play(playlist[0]);
+      } },
+    { label: 'Mornye 라이브러리 목록 보기', action: async () => {
+        const r = await loadMornyeLibrary();
+        if (r) toast('Mornye 라이브러리 ' + r.files.length + '곡 · ' + (r.via || r.lib || '') + ' — 목록에서 눌러 재생');
+      } },
+    { label: 'Mornye 앱 실행 · 없으면 설치 페이지 열기', action: async () => {
+        const launched = window.toda && window.toda.launchMornye ? await window.toda.launchMornye() : null;
+        if (launched && !launched.ok && launched.reason) toast(launched.reason);
+        else if (launched && launched.ok) toast('Mornye 앱을 열었어요.');
+      } },
+    { label: '지정 폴더 변경', action: async () => {
+        if (!window.toda || !window.toda.pickMornyeFolder) return toast('Mornye 폴더를 바꿀 수 없어요.');
+        const r = await window.toda.pickMornyeFolder();
+        if (r && r.lib) state.settings.mornyeFolder = r.lib;
+        if (r && r.files && r.files.length) {
+          rememberMornyeItems(r);
+          playlist = r.files.slice(); store.set('playlist', playlist.slice(-500));
+          renderList(playlist, 'Mornye 라이브러리');
+          toast('Mornye 폴더 변경 · ' + r.files.length + '곡' + (r.lyricsCount ? ' · 가사 ' + r.lyricsCount + '곡' : ''));
+        } else if (r && r.canceled) toast('Mornye 폴더 변경을 취소했어요.');
+        else toast('Mornye: ' + ((r && r.reason) || '곡을 찾지 못했어요.'));
+      } }
+  ], 'Mornye');
 };
 
 // v1.3.3 [패치1] 기존 yt-search-item 이벤트 스트리밍 경로 제거 — 조회·추가수집 모두 IPC 응답으로 단일화
@@ -1782,7 +2307,45 @@ $('fullPageBtn').onclick = async () => {
     scheduleBounds();
   }
 };
-async function openSubtitleFile() { if (window.toda) { const f = await window.toda.openSubtitle(); if (f) { try { const d = await (await fetch('http://127.0.0.1:47821/subtitle?file=' + encodeURIComponent(f))).json(); if (d.cues && d.cues.length) { state.lyrics = d.cues; refreshCue(); toast('자막 ' + d.cues.length + '줄 불러왔어요.'); } else toast('자막을 읽지 못했어요.'); } catch { toast('자막을 읽지 못했어요.'); } } } }
+async function applySubtitlePath(f) {
+  try { const d = await (await fetch(subtitleUrl(f))).json();
+    if (d.cues && d.cues.length) { state.lyrics = d.cues; refreshCue(); toast('자막 ' + d.cues.length + '줄 불러왔어요.'); return true; }
+  } catch {}
+  toast('자막을 읽지 못했어요.'); return false;
+}
+async function openSubtitleFolder() {
+  closeSidePanels('none');
+  if (!window.toda || !window.toda.openSubtitleFolder) return toast('자막 폴더를 열 수 없어요.');
+  const r = await window.toda.openSubtitleFolder();
+  if (!r) return;
+  const modal = $('subFolderModal'), list = $('subFolderList');
+  $('subFolderTitle').textContent = '자막 폴더 (' + r.items.length + '개 · 짝 ' + r.pairedCount + '개)';
+  $('subFolderPath').textContent = r.dir;
+  list.innerHTML = '';
+  if (!r.items.length) $('subFolderStatus').textContent = '폴더에서 자막 파일(smi·srt·ass·vtt·lrc)을 찾지 못했어요.';
+  else $('subFolderStatus').textContent = '자막을 누르면 짝 영상 재생·현재 재생 적용·미리보기를 고를 수 있어요.';
+  for (const it of r.items) {
+    const row = document.createElement('div'); row.className = 'subfolder-row';
+    row.innerHTML = '<span class="subfolder-icon">💬</span><span class="subfolder-texts"><strong></strong><small></small></span><span class="subfolder-badge ' + (it.paired ? 'ok' : 'none') + '">' + (it.paired ? '✓ 짝 있음' : '짝 없음') + '</span>';
+    row.querySelector('strong').textContent = it.name;
+    row.querySelector('small').textContent = (it.paired ? it.videoName : '같은 이름 영상 없음') + ' · ' + it.ext;
+    row.onclick = async () => {
+      const actions = [];
+      if (it.paired) actions.push({ label: '짝 영상 재생 (자막 함께)', action: async () => { modal.hidden = true; await play(it.videoPath); setTimeout(() => applySubtitlePath(it.path), 600); } });
+      if (state.current) actions.push({ label: '현재 재생에 자막 적용', action: async () => { modal.hidden = true; await applySubtitlePath(it.path); } });
+      actions.push({ label: '미리보기', action: async () => {
+        const lines = window.toda.subtitlePreview ? await window.toda.subtitlePreview(it.path) : [];
+        $('subFolderStatus').textContent = lines.length ? lines.join(' / ') : '미리볼 자막 줄을 찾지 못했어요.';
+      } });
+      const rect = row.getBoundingClientRect();
+      openMenuAt(rect.left, rect.bottom, actions);
+    };
+    list.appendChild(row);
+  }
+  modal.hidden = false;
+}
+$('subFolderClose').onclick = () => { $('subFolderModal').hidden = true; };
+async function openSubtitleFile() { if (window.toda) { const f = await window.toda.openSubtitle(); if (f) { try { const d = await (await fetch(subtitleUrl(f))).json(); if (d.cues && d.cues.length) { state.lyrics = d.cues; refreshCue(); toast('자막 ' + d.cues.length + '줄 불러왔어요.'); } else toast('자막을 읽지 못했어요.'); } catch { toast('자막을 읽지 못했어요.'); } } } }
 $('aspectBtn').onclick = () => { if (activePopup && activePopup._owner === $('aspectBtn')) return closePopup(); openAspectMenu($('aspectBtn')); };
 $('moreBtn').onclick = () => { if (activePopup && activePopup._owner === $('moreBtn')) return closePopup(); openMoreMenu($('moreBtn')); };
 $('fullscreenBtn').onclick = () => setFullscreen(!state.fs);
@@ -1816,7 +2379,8 @@ fallback.ontimeupdate = () => {
   refreshCue();
 };
 fallback.onloadedmetadata = () => { state.srcSwitching = false; if (isNasFile(state.current) && isFinite(fallback.duration) && fallback.duration > 0) { state.realDuration = fallback.duration; state.duration = fallback.duration; updateTime(); } };   // v1.4.7 [패치 4-2] 새 스트림 메타데이터 도착 = 교체 완료
-fallback.onplay = () => { state.paused = false; setPlayIcon(false); refreshCue(); };
+fallback.onplay = () => { state.paused = false; setPlayIcon(false); refreshCue(); if (window.toda && window.toda.powerBlock) window.toda.powerBlock(true); };
+fallback.onpause = () => { if (window.toda && window.toda.powerBlock) window.toda.powerBlock(false); };
 fallback.onplaying = () => { hideFreeze(); };   // v1.3.3 [패치2] 재생 전환 시 하이라이트 즉시 재동기화
 fallback.onpause = () => { state.paused = true; setPlayIcon(true); refreshCue(); };   // v1.3.3 [패치2] 일시정지 시 잔상 없이 현재 위치로 재동기화
 
@@ -1848,6 +2412,19 @@ function restartStreamForSettings(label) {
 });
 $('brightness').oninput = (e) => setBrightness(e.target.value, true);
 $('brightness').onchange = (e) => setBrightness(e.target.value);
+['contrast','saturation','hue'].forEach((k) => { const el = $(k); if (el) { el.oninput = (e) => setVideoColor(k, e.target.value, true); el.onchange = (e) => setVideoColor(k, e.target.value); } });
+if ($('colorResetBtn')) $('colorResetBtn').onclick = () => { setBrightness(100, true); setVideoColor('contrast', 100, true); setVideoColor('saturation', 100, true); setVideoColor('hue', 0, true); toast('영상 색상을 초기화했어요.'); };
+['aspectScaleX','aspectScaleY'].forEach((k) => { const el = $(k); if (el) { el.oninput = (e) => setAspectScale(k === 'aspectScaleX' ? 'x' : 'y', e.target.value, true); el.onchange = (e) => setAspectScale(k === 'aspectScaleX' ? 'x' : 'y', e.target.value); } });
+if ($('aspectScaleResetBtn')) $('aspectScaleResetBtn').onclick = () => { setAspectScale('x', 100, true); setAspectScale('y', 100, true); toast('비율 미세 조정을 초기화했어요.'); };
+if ($('sidebarHiddenChk')) $('sidebarHiddenChk').onchange = (e) => setSidebarHidden(e.target.checked);
+if ($('resumeLastChk')) $('resumeLastChk').onchange = (e) => { saveSettings({ resumeLastOnStart: e.target.checked }); toast(e.target.checked ? '시작하면 전에 재생한 동영상을 바로 재생해요.' : '시작 시 자동 재생을 껐어요.'); };
+if ($('trackLangMemoryChk')) $('trackLangMemoryChk').onchange = (e) => { saveSettings({ trackLangMemory: e.target.checked }); toast(e.target.checked ? '자막·오디오 언어를 기억해요.' : '언어 기억을 껐어요.'); };
+if ($('trackLangResetBtn')) $('trackLangResetBtn').onclick = () => { saveSettings({ prefAudioLang: '', prefSubtitleLang: '', prefAudioIndex: null, prefSubtitleIndex: null }); syncTrackLangLabel(); toast('기억한 언어를 초기화했어요.'); };
+if ($('audioAmp')) { $('audioAmp').oninput = (e) => setAudioAmp(e.target.value, true); $('audioAmp').onchange = (e) => setAudioAmp(e.target.value); }
+if ($('audioChannel')) $('audioChannel').onchange = (e) => setAudioChannel(e.target.value);
+if ($('audioBalance')) { $('audioBalance').oninput = (e) => setAudioBalance(e.target.value, true); $('audioBalance').onchange = (e) => setAudioBalance(e.target.value); }
+if ($('subtitlePosX')) $('subtitlePosX').oninput = (e) => setSubPosX(e.target.value);
+if ($('subtitleAssStripChk')) $('subtitleAssStripChk').onchange = (e) => setAssStrip(e.target.checked);
 $('upscaleModel').onchange = (e) => setUpscaleModel(e.target.value, true);
 $('upscaleStrength').oninput = (e) => { const patch = { upscaleStrength: Number(e.target.value) }; if (!state.settings.upscaleOn) { patch.upscaleOn = true; patch.upscaleModel = state.settings.upscaleLastModel || state.settings.upscaleModel || 'sharp'; } saveSettings(patch); syncHdrUpscaleControls(); applyVideoFilter(); };
 $('upscaleStrength').onchange = () => restartStreamForSettings('업스케일링 강도 ' + $('upscaleStrength').value);
@@ -1882,7 +2459,7 @@ function setNasPanelOpen(open) {
 function renderNasAccordion() {
   const srvEl = $('nasAccordionServers');
   if (!srvEl) return;
-  const servers = store.get('nasServers', []);
+  const servers = nasServersGet();
   srvEl.innerHTML = '';
   if (!servers.length) {
     const p = document.createElement('p'); p.className = 'nas-acc-empty'; p.textContent = '저장된 NAS 서버가 없어요. 아래에서 연결해 주세요.'; srvEl.appendChild(p);
@@ -1891,9 +2468,9 @@ function renderNasAccordion() {
     const b = document.createElement('button'); b.className = 'nas-acc-server';
     b.textContent = '🔌 ' + (sv.name || sv.host) + ' · ' + String(sv.proto || '').toUpperCase();
     b.title = sv.host + (sv.path || '');
-    b.onclick = async () => { await nasBrowse({ proto: sv.proto, host: sv.host, port: sv.port, user: sv.user, pass: sv.pass, path: sv.path }); };
+    b.onclick = async () => { await nasBrowse({ proto: sv.proto, host: sv.host, port: sv.port, user: sv.user, pass: sv.pass, passDecryptFailed: sv.passDecryptFailed, path: sv.path }); };
     const del = document.createElement('button'); del.className = 'nas-acc-del'; del.textContent = '✕'; del.title = '저장 서버 삭제';
-    del.onclick = () => { const l = store.get('nasServers', []); l.splice(i, 1); store.set('nasServers', l); renderNasAccordion(); renderNasServers(); };
+    del.onclick = () => { const l = nasServersGet(); l.splice(i, 1); nasServersSet(l); renderNasAccordion(); renderNasServers(); };
     row.appendChild(b); row.appendChild(del); srvEl.appendChild(row);
   });
 }
@@ -1927,6 +2504,8 @@ function nasFolderLabel(b64) { const c = nasFolderCfg(b64); return c && c.__name
    파일 클릭 → 현재 폴더 파일들로 재생 리스트를 잡고 팝업을 닫으며 재생.
    다운로드 버튼은 팝업을 닫지 않고 진행 상태를 팝업 하단에 보여준다. */
 let nasPopup = { cfg: null, items: [], history: [], label: '', shown: 200, filter: '' };
+const nasSubtitleByUrl = new Map();   // v1.7.1 NAS 미디어 url → 같은 이름 자막 url
+function nasNameCmp(a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ko', { numeric: true, sensitivity: 'base' }); }
 /* v1.6.5 뒤로가기: 왼쪽 바 목록으로 들어와 history가 비어도 현재 경로에서
    부모 폴더를 계산해 돌아간다(기존에는 버튼이 비활성이라 못 돌아갔다). */
 function nasParentCfg(cfg) {
@@ -1938,17 +2517,23 @@ function nasParentCfg(cfg) {
   const parentSegs = segs.slice(0, -1);
   let parentPath;
   if (cfg.proto === 'smb') parentPath = '\\\\' + parentSegs.join('\\');
-  else if (cfg.proto === 'ftp' || cfg.proto === 'ftps') parentPath = parentSegs.join('/');
+  else if (cfg.proto === 'ftp' || cfg.proto === 'ftps' || cfg.proto === 'sftp') parentPath = '/' + parentSegs.join('/');
   else parentPath = '/' + parentSegs.join('/');
   if (parentPath === raw) return null;
   return { ...cfg, path: parentPath, __name: parentSegs.length ? parentSegs[parentSegs.length - 1] : (cfg.host || 'NAS') };
 }
 function closeNasBrowse() { const m = $('nasBrowseModal'); if (m) m.hidden = true; }
+function nasSortCmp(a, b) {
+  const mode = listSortMode();
+  if (mode === 'date') return ((b.mtime || 0) - (a.mtime || 0)) || nasNameCmp(a, b);
+  if (mode === 'size') return ((b.size || 0) - (a.size || 0)) || nasNameCmp(a, b);
+  return nasNameCmp(a, b);
+}
 function nasPopupStatus(t) { const el = $('nasBrowseStatus'); if (el) el.textContent = t || ''; }
 function renderNasPopup() {
   const listEl = $('nasBrowseList'); if (!listEl) return;
   const q = nasPopup.filter.trim().toLowerCase();
-  const items = q ? nasPopup.items.filter((it) => it.name.toLowerCase().includes(q)) : nasPopup.items;
+  const items = (q ? nasPopup.items.filter((it) => it.name.toLowerCase().includes(q)) : [...nasPopup.items]).sort((a, b) => (Number(Boolean(b.isDir)) - Number(Boolean(a.isDir))) || nasSortCmp(a, b));
   $('nasBrowseTitle').textContent = nasPopup.label || 'NAS 탐색';
   $('nasBrowsePath').textContent = (nasPopup.cfg && nasPopup.cfg.path) || '/';
   $('nasBrowseBack').disabled = !nasPopup.history.length && !nasParentCfg(nasPopup.cfg);
@@ -1961,16 +2546,41 @@ function renderNasPopup() {
   items.slice(0, nasPopup.shown).forEach((it) => {
     const row = document.createElement('div'); row.className = 'nas-browse-row';
     const b = document.createElement('button'); b.className = 'nas-browse-item' + (it.url && it.url === state.current ? ' active' : '');
-    b.textContent = (it.isDir ? '📁 ' : '▶ ') + it.name; b.title = it.name;
+    b.textContent = (it.isDir ? '📁 ' : it.isSubtitle ? '💬 ' : it.isBook ? '📖 ' : '▶ ') + it.name; b.title = it.name;
     b.onclick = () => {
       if (it.isDir) { nasPopup.history.push(nasPopup.cfg); nasBrowse(it.cfg, true); return; }
-      const files = nasPopup.items.filter((x) => !x.isDir && x.url).map((x) => x.url);
+      if (it.isBook && window.__todaBook) {
+        const sibs = nasPopup.items.filter((x) => x.isBook && x.url).map((x) => ({ url: x.url, name: x.name }));
+        closeNasBrowse();
+        window.__todaBook.openBookViewer(it.url, it.name, sibs);
+        return;
+      }
+      if (it.isSubtitle) {
+        const media = nasPopup.items.find((x) => !x.isDir && !x.isSubtitle && x.subtitleName === it.name);
+        if (!media) { toast('짝 영상이 없는 자막 파일이에요. 다운로드 버튼으로 받을 수 있어요.'); return; }
+        const files2 = nasPopup.items.filter((x) => !x.isDir && !x.isSubtitle && !x.isBook && x.url).sort(nasSortCmp).map((x) => x.url);
+        renderList(files2.length ? files2 : [media.url], '재생 리스트');
+        closeNasBrowse(); const dr2 = $('drawer'); if (dr2) dr2.hidden = true;
+        play(media.url); return;
+      }
+      const files = nasPopup.items.filter((x) => !x.isDir && !x.isSubtitle && !x.isBook && x.url).sort(nasSortCmp).map((x) => x.url);
       renderList(files.length ? files : [it.url], '재생 리스트');
       closeNasBrowse();
       const dr = $('drawer'); if (dr) dr.hidden = true;
       play(it.url);
     };
     row.appendChild(b);
+    if (!it.isDir) {
+      const badge = document.createElement('span');
+      badge.className = 'nas-sub-badge' + (it.isSubtitle ? ' sidecar' : it.subtitleName ? ' sidecar' : it.embeddedLabel ? ' embedded' : ' none');
+      badge.dataset.badgeUrl = it.url || '';
+      badge.textContent = it.isBook ? ('이북·만화 · ' + (it.name.match(/\.(\w+)$/) || [])[1]?.toUpperCase()) : it.isSubtitle
+        ? ('자막 파일' + (it.pairedName ? ' · 짝: ' + it.pairedName : ' · 짝 영상 없음'))
+        : it.subtitleName ? ('같은 이름 자막 · ' + it.subtitleName)
+        : (it.embeddedLabel || '자막 파일 없음 · 내장 확인 중');
+      badge.title = badge.textContent;
+      row.appendChild(badge);
+    }
     if (!it.isDir && it.url) {
       const dl = document.createElement('button'); dl.className = 'file-download'; dl.textContent = '⬇'; dl.title = '다운로드';
       dl.dataset.downloadUrl = it.url;
@@ -1986,10 +2596,44 @@ function renderNasPopup() {
   }
   const dirs = nasPopup.items.filter((x) => x.isDir).length;
   const files = nasPopup.items.length - dirs;
-  nasPopupStatus('폴더 ' + dirs + '개 · 파일 ' + files + '개 — 파일을 누르면 재생 리스트를 잡고 재생해요');
+  const subCount = nasPopup.items.filter((x) => x.isSubtitle).length;
+  nasPopupStatus('폴더 ' + dirs + '개 · 파일 ' + (files - subCount) + '개 · 자막 파일 ' + subCount + '개 — 파일을 누르면 재생 리스트를 잡고 재생해요');
+}
+
+/* v1.7.1 NAS 내장 자막 판별: 같은 이름 자막이 없는 영상만 ffprobe로 확인해
+   배지를 '내장 자막 있음(언어)' / '자막 없음'으로 바꾼다. 동시 3개, 최대 60개. */
+const nasEmbeddedCache = new Map();
+async function probeNasEmbeddedSubs(files) {
+  const targets = (files || []).filter((f) => !f.subtitleName && f.url && /\.(mkv|mp4|avi|mov|webm|ts|m2ts|wmv|m4v|mpg|mpeg|vob|ogv|divx|mts)$/i.test(f.name)).slice(0, 60);
+  let i = 0;
+  const worker = async () => {
+    while (i < targets.length) {
+      const f = targets[i++];
+      let label = nasEmbeddedCache.get(f.url);
+      if (!label) {
+        try {
+          const d = await (await fetch('http://127.0.0.1:47821/tracks?file=' + encodeURIComponent(f.url))).json();
+          const subs = (d && d.subtitle) || [];
+          if (subs.length) {
+            const langs = [...new Set(subs.map((t) => langLabel(trackLang(t))).filter(Boolean))];
+            label = '내장 자막 있음' + (langs.length ? ' · ' + langs.join('/') : ' · ' + subs.length + '개');
+          } else label = '자막 없음';
+        } catch { label = '자막 파일 없음 · 내장 확인 실패'; }
+        nasEmbeddedCache.set(f.url, label);
+      }
+      f.embeddedLabel = label;
+      const item = nasPopup.items.find((x) => x.url === f.url);
+      if (item) item.embeddedLabel = label;
+      document.querySelectorAll('[data-badge-url]').forEach((el) => {
+        if (el.dataset.badgeUrl === f.url) { el.textContent = label; el.title = label; el.className = 'nas-sub-badge ' + (label.startsWith('내장') ? 'embedded' : 'none'); }
+      });
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
 }
 async function nasBrowse(cfg, keepHistory) {
   if (!window.toda || !window.toda.nasConnect) return toast('NAS 연결을 쓸 수 없어요.');
+  if (cfg && cfg.passDecryptFailed) return toast(nasPassGuide(cfg));
   if (!cfg) return;
   if (!keepHistory) nasPopup.history = [];
   nasPopup.cfg = cfg; nasPopup.shown = 200; nasPopup.filter = '';
@@ -2010,19 +2654,31 @@ async function nasBrowse(cfg, keepHistory) {
   if (r.usedProto && (r.usedProto !== cfg.proto || String(r.usedPort || '') !== String(cfg.port || ''))) {
     cfg = { ...cfg, proto: r.usedProto, port: r.usedPort || '' };
     nasPopup.cfg = cfg;
-    const svs = store.get('nasServers', []);
+    const svs = nasServersGet();
     let changed = false;
     svs.forEach((sv) => { if (sv.host === cfg.host && (sv.user || '') === (cfg.user || '')) { sv.proto = cfg.proto; sv.port = cfg.port; changed = true; } });
-    if (changed) { store.set('nasServers', svs); renderNasServers(); renderNasAccordion(); }
+    if (changed) { nasServersSet(svs); renderNasServers(); renderNasAccordion(); }
     toast('NAS 연결됨 · ' + cfg.proto.toUpperCase() + (cfg.port ? ' 포트 ' + cfg.port : ''));
   }
-  const folders = [], files = [];
-  (r.items || []).forEach((it) => (it.isDir ? folders : files).push(it));
+  const folders = [], files = [], subs = [];
+  (r.items || []).forEach((it) => {
+    if (it.isSubtitle) { subs.push(it); return; }   // v1.7.1 자막 파일도 목록에 표시
+    (it.isDir ? folders : files).push(it);
+    if (!it.isDir && it.url && it.subtitleUrl) nasSubtitleByUrl.set(it.url, it.subtitleUrl);
+    if (!it.isDir && it.url) listMeta.set(it.url, { size: it.size || 0, mtime: it.mtime || 0 });
+  });
+  folders.sort(nasNameCmp); files.sort(nasNameCmp); subs.sort(nasNameCmp);   // v1.7.1 이름순 정렬
+  /* 자막 파일 ↔ 짝 영상 연결 표시용 */
+  const pairedMedia = new Map();
+  files.forEach((f) => { if (f.subtitleName) pairedMedia.set(f.subtitleName, f.name); });
+  subs.forEach((x) => { x.pairedName = pairedMedia.get(x.name) || ''; });
   nasPopup.label = cfg.__name || r.label || 'NAS 탐색';
   nasPopup.items = [
     ...folders.map((f) => ({ ...f, isDir: true, cfg: { ...cfg, handle: r.handle, path: f.path, __name: f.name } })),
-    ...files.map((f) => ({ ...f, isDir: false }))
+    ...files.map((f) => ({ ...f, isDir: false })),
+    ...subs.map((x) => ({ ...x, isDir: false }))
   ];
+  probeNasEmbeddedSubs(files);
   renderNasPopup();
   $('nasModal').hidden = true;
 }
@@ -2034,22 +2690,32 @@ function nasFormCfg() {
 $('nasConnect').onclick = async () => {
   const cfg = nasFormCfg();
   if (!cfg.host) return toast('NAS 서버 주소를 입력하세요.');
-  const svs = store.get('nasServers', []); svs.push({ name: cfg.host, proto: cfg.proto, host: cfg.host, port: cfg.port, user: cfg.user, pass: cfg.pass, path: cfg.path }); store.set('nasServers', svs); renderNasServers();
+  const svs = nasServersGet(); svs.push({ name: cfg.host, proto: cfg.proto, host: cfg.host, port: cfg.port, user: cfg.user, pass: cfg.pass, path: cfg.path }); nasServersSet(svs); renderNasServers();
   await saveSettings({ nasUrl: nasCfgToUrl(cfg) });
   await nasBrowse(cfg);
 };
 function nasCfgToUrl(cfg) {
-  if (cfg.proto === 'quickconnect') return cfg.host;
-  const auth = cfg.user ? encodeURIComponent(cfg.user) + (cfg.pass ? ':' + encodeURIComponent(cfg.pass) : '') + '@' : '';
-  return cfg.proto + '://' + auth + cfg.host + (cfg.port ? ':' + cfg.port : '') + (cfg.path ? (cfg.path.startsWith('/') ? cfg.path : '/' + cfg.path) : '');
+  // v1.8.3 설정(nasUrl)에 아이디·비밀번호를 복제해 저장하지 않는다
+  if (cfg.proto === 'quickconnect') return stripUrlUserinfo(cfg.host);
+  return cfg.proto + '://' + cfg.host + (cfg.port ? ':' + cfg.port : '') + (cfg.path ? (cfg.path.startsWith('/') ? cfg.path : '/' + cfg.path) : '');
 }
 /* v1.6.4 설정 NAS 파일 열기: 주소 종류를 해석해 실제 탐색/재생으로 연결한다.
    QuickConnect 공유 링크·SMB·WebDAV·FTP 주소는 팝업 탐색, 미디어 파일
    주소는 바로 재생. (기존에는 openNas로 넘겨 목록이 안 떴다) */
 function parseNasAddress(url) {
   const u = String(url || '').trim();
-  if (/quickconnect\.to\/sharing\//i.test(u)) return { proto: 'quickconnect', host: u, port: '', user: '', pass: '', path: '' };
-  const m = /^(smb|ftp|ftps|https?):\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([^/:]+)(?::(\d+))?(\/.*)?$/i.exec(u);
+  /* v1.8.2 QuickConnect(시놀로지 전용) 기본 주소·공유 링크 모두 판별:
+     https://아이디.quickconnect.to/ , .../sharing/코드, quickconnect.to/아이디[/코드].
+     주소에 아이디:비밀번호@가 있으면 DSM 로그인 정보로 넘긴다. */
+  if (/^quickconnect:\/\//i.test(u) || /(^|[\/@.])quickconnect\.(to|cn)([/:?#]|$)/i.test(u)) {
+    let user = '', pass = '';
+    try {
+      const parsed = new URL(/^quickconnect:\/\//i.test(u) ? 'https://' + u.replace(/^quickconnect:\/\//i, '') : (/^https?:\/\//i.test(u) ? u : 'https://' + u));
+      user = decodeURIComponent(parsed.username || ''); pass = decodeURIComponent(parsed.password || '');
+    } catch {}
+    return { proto: 'quickconnect', host: u, port: '', user, pass, path: '' };
+  }
+  const m = /^(smb|ftp|ftps|sftp|https?):\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([^/:]+)(?::(\d+))?(\/.*)?$/i.exec(u);
   if (!m) return null;
   let proto = m[1].toLowerCase();
   let path = m[6] || '/';
@@ -2060,16 +2726,16 @@ function parseNasAddress(url) {
 $('nasOpenBtn').onclick = async () => {
   const url = $('nasUrl').value.trim();
   if (!url) return toast('NAS 주소를 입력하세요.');
-  await saveSettings({ nasUrl: url });
+  await saveSettings({ nasUrl: stripUrlUserinfo(url) });
   const cfg = parseNasAddress(url);
-  if (!cfg) return toast('주소 형식을 확인해 주세요. (smb:// · https:// · ftp:// · QuickConnect 링크)');
+  if (!cfg) return toast('주소 형식을 확인해 주세요. (smb:// · https:// · ftp:// · sftp:// · QuickConnect 링크)');
   if (cfg.proto !== 'quickconnect' && /\.(mkv|mp4|avi|mov|wmv|ts|m4v|webm|mp3|flac|wav|m4a|aac|ogg|opus)$/i.test(cfg.path)) {
     if (cfg.proto === 'smb') { play('\\\\' + cfg.host + cfg.path.replace(/\//g, '\\')); return; }
     play(url); return;
   }
   await nasBrowse(cfg);
 };
-$('nasExampleBtn').onclick = () => { $('nasUrl').value = 'smb://192.168.0.10/video/movie.mkv'; toast('SMB/WebDAV/FTP 주소나 QuickConnect 링크를 넣어주세요.'); };
+$('nasExampleBtn').onclick = () => { $('nasUrl').value = 'smb://192.168.0.10/video/movie.mkv'; toast('SMB/WebDAV/FTP/SFTP 주소나 QuickConnect 링크를 넣어주세요.'); };
 /* v1.6.5 번역 모델 10종: 모델별 개인 API 키를 따로 저장한다.
    Whisper만 무료(모델 다운로드), 나머지는 유료 개인 키. Papago는 ID+Secret. */
 const AI_MODELS = {
@@ -2082,7 +2748,7 @@ const AI_MODELS = {
   'claude': { label: 'Claude', keyLabel: 'Anthropic API 키', hint: '유료예요. Anthropic 개인 API 키를 넣어주세요.' },
   'gemini': { label: 'Gemini', keyLabel: 'Google AI API 키', hint: '유료예요. Google AI Studio에서 발급받은 키를 넣어주세요.' },
   'grok': { label: 'Grok', keyLabel: 'xAI API 키', hint: '유료예요. xAI 개인 API 키를 넣어주세요.' },
-  'perplexity': { label: 'Perplexity', keyLabel: 'Perplexity API 키', hint: '유료예요. Perplexity 개인 API 키를 넣어주세요.' }
+  'zhipu': { label: 'Zhipu (GLM)', keyLabel: 'Zhipu API 키', hint: 'Zhipu 개인 API 키를 넣어주세요. GLM-4-Flash 모델로 번역해요.' }
 };
 function normalizeAiModel(v) {
   if (v === 'muse-ember-1.1') return 'muse-ember';
@@ -2111,6 +2777,7 @@ function syncAiControls() {
   $('apiKey2').value = aiKeys().papagoSecret || '';
   $('aiKeyHint').textContent = meta.hint || '';
   $('aiTranslateBtn').textContent = meta.free ? 'Whisper 자막 생성' : 'AI 한국어 번역';
+  loadAiContext(); syncAiContextControls();
 }
 function saveAiKeys(patch) {
   const keys = { ...aiKeys(), ...patch };
@@ -2120,6 +2787,65 @@ function saveAiKeys(patch) {
 }
 $('apiKey').onchange = (e) => { const m = aiModelId(); if (!AI_MODELS[m].free) saveAiKeys({ [m]: e.target.value.trim() }); };
 $('apiKey2').onchange = (e) => saveAiKeys({ papagoSecret: e.target.value.trim() });
+/* v1.8.3 맥락 번역: 작품 정보는 재생 파일 경로 키잉으로 저장한다(전역 설정에 본문 저장 금지).
+   LLM 계열만 맥락 적용, Papago·DeepL은 칸 비활성+안내(제외 규칙은 메인에서 적용). */
+function isLlmModelId(m) { return ['muse-ember', 'muse-spark', 'gpt', 'claude', 'gemini', 'grok', 'zhipu'].includes(m); }
+function zhipuEndpointVal() { return state.settings.zhipuEndpoint === 'intl' ? 'intl' : 'cn'; }
+function aiContextKey() { return state.current ? 'aiContext:' + state.current : ''; }
+const AI_CTX_FIELDS = [['aiCtxTitle', 'title'], ['aiCtxGenre', 'genre'], ['aiCtxSynopsis', 'synopsis'], ['aiCtxCharacters', 'characters'], ['aiCtxGlossary', 'glossary'], ['aiCtxRules', 'rules']];
+function collectAiContext() {
+  const c = {};
+  for (const [id, key] of AI_CTX_FIELDS) { const el = $(id); if (el && el.value.trim()) c[key] = el.value.trim(); }
+  return c;
+}
+function collectAiOptions() { const el = $('aiTranslateLyricsChk'); return { translateLyrics: !el || el.checked }; }
+function saveAiContext() {
+  const key = aiContextKey(); if (!key) return;
+  const c = collectAiContext();
+  if (Object.keys(c).length) store.set(key, c); else { try { localStorage.removeItem('toda-' + key); } catch {} }
+}
+function loadAiContext() {
+  const key = aiContextKey();
+  const c = key ? (store.get(key, {}) || {}) : {};
+  for (const [id, k] of AI_CTX_FIELDS) { const el = $(id); if (el) el.value = c[k] || ''; }
+}
+function syncAiContextControls() {
+  const model = aiModelId(); const llm = isLlmModelId(model);
+  const det = $('aiContextDetails'); if (!det) return;
+  det.querySelectorAll('input, textarea, button').forEach((el) => { el.disabled = !llm; });
+  const hint = $('aiContextHint');
+  if (hint) hint.textContent = llm
+    ? '장르·줄거리·등장인물·용어를 알려주면 LLM 번역이 맥락에 맞게 번역해요. 작품 정보는 재생 파일별로 저장돼요.'
+    : '작품 정보(맥락)는 LLM 모델(Muse·GPT·Claude·Gemini·Grok·Zhipu)에서만 적용돼요. 지금 모델은 효과음·한국어 줄 제외 규칙만 적용해요.';
+  const ze = $('zhipuEndpointLabel'); if (ze) ze.hidden = model !== 'zhipu';
+  const zs = $('zhipuEndpoint'); if (zs) zs.value = zhipuEndpointVal();
+  const tk = $('tmdbKey'); if (tk && document.activeElement !== tk) tk.value = state.settings.tmdbKey || '';
+  const lc = $('aiTranslateLyricsChk'); if (lc) lc.checked = state.settings.aiTranslateLyrics !== false;
+}
+function syncAiCancelBtn() { const b = $('aiTranslateCancelBtn'); if (b) b.hidden = !aiTranslateBusy; }
+for (const [id] of AI_CTX_FIELDS) { const el = $(id); if (el) el.onchange = saveAiContext; }
+if ($('zhipuEndpoint')) $('zhipuEndpoint').onchange = (e) => saveSettings({ zhipuEndpoint: e.target.value === 'intl' ? 'intl' : 'cn' });
+if ($('tmdbKey')) $('tmdbKey').onchange = (e) => saveSettings({ tmdbKey: e.target.value.trim() });
+if ($('aiTranslateLyricsChk')) $('aiTranslateLyricsChk').onchange = (e) => saveSettings({ aiTranslateLyrics: !!e.target.checked });
+if ($('aiTranslateCancelBtn')) $('aiTranslateCancelBtn').onclick = async () => {
+  if (window.toda && window.toda.cancelTranslate) await window.toda.cancelTranslate().catch(() => {});
+  const st = $('aiStatus'); if (st) st.textContent = '번역 중단 중…';
+};
+if ($('tmdbFillBtn')) $('tmdbFillBtn').onclick = async () => {
+  const st = $('tmdbStatus');
+  const fileName = state.current ? baseName(state.current) : '';
+  if (!fileName) { if (st) st.textContent = '먼저 영상을 재생하면 파일명으로 작품을 찾아 채워요. 직접 입력해도 돼요.'; return; }
+  const key = ($('tmdbKey').value || '').trim() || state.settings.tmdbKey || '';
+  if (!key) { if (st) st.textContent = 'TMDB 개인 키를 입력하면 자동으로 채울 수 있어요. 키 없이 직접 입력해도 돼요.'; return; }
+  saveSettings({ tmdbKey: key });
+  if (st) st.textContent = 'TMDB에서 작품 정보를 찾는 중…';
+  const r = window.toda && window.toda.tmdbFill ? await window.toda.tmdbFill({ tmdbKey: key, fileName }).catch((e) => ({ ok: false, error: String(e && e.message || e) })) : { ok: false, error: '자동 채움을 쓸 수 없어요.' };
+  if (!r || !r.ok) { if (st) st.textContent = (r && r.error) || '자동 채움에 실패했어요. 직접 입력해 주세요.'; return; }
+  const set = (id, v) => { const el = $(id); if (el && v) el.value = v; };
+  set('aiCtxTitle', r.title); set('aiCtxGenre', r.genre); set('aiCtxSynopsis', r.synopsis); set('aiCtxCharacters', r.characters);
+  saveAiContext();
+  if (st) st.textContent = '채웠어요: ' + r.title + (r.year ? ' (' + r.year + ')' : '') + ' — 맞는지 확인하고 필요하면 고치세요.';
+};
 
 /* v1.6.7 저장 위치 개별 설정: Whisper/AI/OpenSubtitles 각자 폴더 선택·기본 위치 */
 function renderSaveDirs(saveDirs, st) {
@@ -2182,6 +2908,7 @@ async function whisperDownloadRun(force) {
 $('whisperDownloadBtn').onclick = () => whisperDownloadRun(false);
 $('whisperForceBtn').onclick = () => whisperDownloadRun(true);
 $('aiTranslateBtn').onclick = async () => {
+  if (aiTranslateBusy) { $('aiStatus').textContent = '이미 번역이 진행 중이에요. 중단하거나 끝난 뒤 다시 눌러주세요.'; return; }
   const model = aiModelId(); const meta = AI_MODELS[model];
   if (meta.free) {
     if (!state.current) { $('aiStatus').textContent = 'Whisper는 재생 중인 영상의 음성으로 자막을 만들어요. 먼저 영상을 재생해 주세요.'; return; }
@@ -2198,12 +2925,19 @@ $('aiTranslateBtn').onclick = async () => {
   else { $('aiStatus').textContent = '번역할 자막 파일을 선택하거나, 자막이 있는 영상을 재생해 주세요.'; return; }
   $('aiStatus').textContent = meta.label + ' 번역 중이에요… 0%';
   const win = subProgressWindow('AI 한국어 번역 중', meta.label + '로 자막을 번역하고 있어요. 0%', 'ai');
-  const r = await window.toda.translateSubtitle({ text, model, apiKey, apiKey2 }).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  aiTranslateBusy = true; syncAiCancelBtn();
+  const r = await window.toda.translateSubtitle({ text, model, apiKey, apiKey2,
+    context: collectAiContext(), options: collectAiOptions(), zhipuEndpoint: zhipuEndpointVal(), currentFile: state.current || '' })
+    .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  aiTranslateBusy = false; syncAiCancelBtn();
   if (r && r.ok && r.text) {
     const cues = parseSrtCues(r.text);
     if (cues.length && state.current) { state.lyrics = cues; renderLyricsWindow._sig = null; refreshCue(); }
-    $('aiStatus').textContent = '한국어 자막 ' + cues.length + '줄을 만들어 현재 영상에 연결했어요. 100%' + (r.file ? ' 저장 위치: ' + r.file : '');
-    if (win.isConnected) showSubWindow('AI 한국어 번역 완성', '자막 ' + cues.length + '줄을 연결했어요. 100%' + (r.file ? '<br><span class="save-line">저장 위치: ' + esc(r.file) + '</span>' : ''), [{ id: 'ok', label: '확인' }]);
+    $('aiStatus').textContent = '한국어 자막 ' + cues.length + '줄을 만들어 현재 영상에 연결했어요. 100%' + (r.warning ? ' ' + r.warning : '') + (r.file ? ' 저장 위치: ' + r.file : '');
+    if (win.isConnected) showSubWindow('AI 한국어 번역 완성', '자막 ' + cues.length + '줄을 연결했어요. 100%' + (r.warning ? ' ' + esc(r.warning) : '') + (r.file ? '<br><span class="save-line">저장 위치: ' + esc(r.file) + '</span>' : ''), [{ id: 'ok', label: '확인' }]);
+  } else if (r && r.cancelled) {
+    $('aiStatus').textContent = r.error;
+    if (win.isConnected) showSubWindow('AI 번역 중단', esc(r.error), [{ id: 'ok', label: '확인' }]);
   } else {
     $('aiStatus').textContent = '실패: ' + ((r && r.error) || '응답을 자막으로 읽지 못했어요.');
     if (win.isConnected) showSubWindow('AI 번역 실패', esc((r && r.error) || '응답을 자막으로 읽지 못했어요.'), [{ id: 'ok', label: '확인' }]);
@@ -2363,7 +3097,7 @@ document.addEventListener('drop', async (e) => {
     return;
   }
   renderList(paths, '열어둔 파일');
-  play(paths[0]);
+  play(playlist[0]);
 });
 document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('input,select,textarea,[contenteditable]')) return;
@@ -2399,33 +3133,33 @@ if ($('nasBrowseModal')) $('nasBrowseModal').addEventListener('click', (e) => { 
 // v1.4.8지푸 [수정2] nasConnect 본체는 상단 NAS 섹션의 nasBrowse 경로로 교체됨(중복 바인딩 제거)
 
 function renderNasServers() {
-  const _list = store.get('nasServers', []);
+  const _list = nasServersGet();
   const _el = $('nasServersSettings');
   if (_el) {
     _el.innerHTML = _list.length ? _list.map((sv, i) => '<details><summary>' + esc(sv.name || sv.host) + ' · ' + esc(String(sv.proto || '').toUpperCase()) + '</summary><div>' + esc(sv.host) + (sv.port ? ':' + esc(sv.port) : '') + esc(sv.path || '') + '</div><div class="nas-item-actions"><button data-nas-settings-connect="' + i + '">연결·탐색</button><button data-nas-settings-del="' + i + '">삭제</button></div></details>').join('') : '<p>저장된 NAS 서버가 없어요.</p>';
     _el.querySelectorAll('[data-nas-settings-connect]').forEach((b) => b.onclick = async () => {
-      const sv = store.get('nasServers', [])[Number(b.dataset.nasSettingsConnect)];
-      if (sv) await nasBrowse({ proto: sv.proto, host: sv.host, port: sv.port, user: sv.user, pass: sv.pass, path: sv.path });
+      const sv = nasServersGet()[Number(b.dataset.nasSettingsConnect)];
+      if (sv) await nasBrowse({ proto: sv.proto, host: sv.host, port: sv.port, user: sv.user, pass: sv.pass, passDecryptFailed: sv.passDecryptFailed, path: sv.path });
     });
     _el.querySelectorAll('[data-nas-settings-del]').forEach((b) => b.onclick = () => {
-      const l = store.get('nasServers', []); l.splice(Number(b.dataset.nasSettingsDel), 1); store.set('nasServers', l); renderNasServers(); renderNasAccordion();
+      const l = nasServersGet(); l.splice(Number(b.dataset.nasSettingsDel), 1); nasServersSet(l); renderNasServers(); renderNasAccordion();
     });
   }
-  const list = store.get('nasServers', []);
+  const list = nasServersGet();
   $('nasServers').innerHTML = list.length ? list.map((sv, i) =>
     '<details><summary>' + esc(sv.name || sv.host) + ' · ' + esc(sv.proto.toUpperCase()) + '</summary>' +
     '<div>' + esc(sv.host) + (sv.port ? ':' + esc(sv.port) : '') + esc(sv.path || '') + '</div>' +
     '<div class="nas-item-actions"><button data-nas-connect="' + i + '">연결</button><button data-nas-del="' + i + '">삭제</button></div></details>').join('')
     : '<p>저장된 NAS 서버가 없어요.</p>';
   document.querySelectorAll('[data-nas-connect]').forEach((b) => b.onclick = async () => {
-    const sv = store.get('nasServers', [])[Number(b.dataset.nasConnect)];
+    const sv = nasServersGet()[Number(b.dataset.nasConnect)];
     if (!sv) return;
     /* v1.4.8지푸 [수정2] 저장된 NAS 서버 '연결'도 신규(파일 1개 URL 직접 재생)이 아니라
        목록→항목 클릭 재생 경로로 통일한다. */
-    await nasBrowse({ proto: sv.proto, host: sv.host, port: sv.port, user: sv.user, pass: sv.pass, path: sv.path });
+    await nasBrowse({ proto: sv.proto, host: sv.host, port: sv.port, user: sv.user, pass: sv.pass, passDecryptFailed: sv.passDecryptFailed, path: sv.path });
   });
   document.querySelectorAll('[data-nas-del]').forEach((b) => b.onclick = () => {
-    const list2 = store.get('nasServers', []); list2.splice(Number(b.dataset.nasDel), 1); store.set('nasServers', list2); renderNasServers(); renderNasAccordion();
+    const list2 = nasServersGet(); list2.splice(Number(b.dataset.nasDel), 1); nasServersSet(list2); renderNasServers(); renderNasAccordion();
   });
 }
 const _nasNav = document.querySelector('[data-view="nas"]');

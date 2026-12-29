@@ -142,7 +142,7 @@ body.audio-mode #subLayer{bottom:38%;font-size:calc(var(--sub-size) + 8px)}
 /* ---------- 설정 드로어 ---------- */
 #drawer{position:fixed;top:0;right:0;width:360px;max-width:92vw;height:100vh;background:var(--panel);z-index:900;box-shadow:-18px 0 50px rgba(0,0,0,.22);padding:20px;overflow-y:auto}
 #drawer label{display:grid;gap:7px;margin:14px 0;font-size:13px;font-weight:700;color:var(--muted)}
-#drawer select,#drawer input{border:1px solid var(--border);border-radius:9px;padding:8px;background:var(--input-bg);color:var(--text);width:100%}
+#drawer select,#drawer input,#drawer textarea{border:1px solid var(--border);border-radius:9px;padding:8px;background:var(--input-bg);color:var(--text);width:100%}
 .drawer-head{display:flex;justify-content:space-between;align-items:center}
 .drawer-head h2{margin:0;font-size:18px}
 .drawer-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0}
@@ -267,7 +267,7 @@ body.audio-mode #fallback{opacity:0}
 .set-group{padding:16px 14px;margin:16px 0}
 .set-group label{display:block;margin-top:16px}
 .set-group label:first-of-type{margin-top:12px}
-#drawer select,#drawer input{margin-top:6px;padding:10px 12px}
+#drawer select,#drawer input,#drawer textarea{margin-top:6px;padding:10px 12px}
 
 .audio-row{display:flex;gap:6px}
 .audio-row .audio-banner{flex:1}
@@ -747,13 +747,15 @@ body[data-theme="black"] .search-tab.active,body[data-theme="oled"] .search-tab.
 /* v1.6.6 NAS 주소 넘침 / AI 버튼 / Whisper 2열 / 검색 옵션 합본 */
 #drawer{box-sizing:border-box}
 #drawer *,#nasModal *,#nasBrowseModal *,#opensubModal *{box-sizing:border-box;min-width:0}
-#drawer select,#drawer input{box-sizing:border-box;max-width:100%}
+#drawer select,#drawer input,#drawer textarea{box-sizing:border-box;max-width:100%}
 #nasServersSettings,#nasServers{max-width:100%;overflow:hidden}
 #nasServersSettings details,#nasServers details{max-width:100%;overflow:hidden;overflow-wrap:anywhere;word-break:break-all}
 #nasServersSettings summary,#nasServers summary{overflow-wrap:anywhere;word-break:break-all;line-height:1.45}
 #nasServersSettings details>div,#nasServers details>div{overflow-wrap:anywhere;word-break:break-all;line-height:1.45;margin-top:6px}
 .nas-acc-server{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .drawer-actions.ai-actions{grid-template-columns:1fr}
+#aiTranslateCancelBtn{width:100%;padding:11px 16px;font-size:14px;font-weight:800;border-radius:10px;cursor:pointer}
+#aiContextDetails textarea{resize:vertical;font:inherit}
 #aiTranslateBtn{width:100%;padding:13px 16px;font-size:15px;font-weight:900;color:var(--text);border:1.5px solid var(--accent,#159B06);border-radius:10px;cursor:pointer;background:rgba(21,155,6,.10)}
 #aiTranslateBtn:hover{background:rgba(21,155,6,.20)}
 .whisper-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
@@ -791,3 +793,61 @@ body[data-theme="black"] .search-tab.active,body[data-theme="oled"] .search-tab.
 .sub-ask .sub-progress{display:block;height:9px;margin:12px 0 7px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden}
 .sub-ask .sub-progress-bar{display:block;height:100%;width:0;border-radius:inherit;background:#2ee66b;transition:width .25s ease}
 .sub-ask .sub-progress-pct{display:block;text-align:right;font-size:13px;font-weight:800;color:#e5e7eb}
+
+.subfolder-row{display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:8px;border-radius:16px;background:var(--card,#fff);border:1px solid var(--border,#e2e8f0);cursor:pointer}
+.subfolder-row:hover{border-color:#159B06}
+.subfolder-icon{width:50px;height:50px;display:flex;align-items:center;justify-content:center;font-size:20px;border-radius:12px;background:#e9f8ea;flex:none}
+.subfolder-texts{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.subfolder-texts strong{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.subfolder-texts small{font-size:12px;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.subfolder-badge{flex:none;font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px}
+.subfolder-badge.ok{background:#e9f8ea;color:#0F7304}
+.subfolder-badge.none{background:rgba(248,113,113,.14);color:#dc2626}
+
+/* v1.7.1 피드백: 왼쪽 메뉴 숨기기 + 자막 가로 위치 + 체크박스 라벨
+   v1.8.6: 숨기면 칩·유튜브 열기까지 왼쪽 메뉴 전체(#sidebar)가 사라지고 본 화면이 넓어진다 */
+#sideBelowYt{display:flex;flex-direction:column;gap:12px;flex:1 1 auto;min-height:0}
+body.side-collapsed #sidebar{display:none}
+/* v1.8.6 GitHub 업데이트 알림 배너 */
+#updateBanner{display:flex;align-items:center;gap:8px;padding:8px 14px;background:#e9f8ea;border-bottom:1px solid var(--border);font-size:13px;font-weight:700;color:#0F7304}
+#updateBanner[hidden]{display:none}
+#updateBanner span{flex:1 1 auto;min-width:0}
+#updateBanner button{padding:6px 12px}
+#drawer label.check-label{display:flex;align-items:center;gap:9px;font-weight:700}
+#drawer label.check-label input{width:auto;flex:none;accent-color:var(--accent)}
+#subLayer{transform:translateX(var(--sub-x,0%))}
+#subLayer .ass-line{display:block}
+
+/* v1.7.1 목록 정렬 버튼 */
+.list-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.list-sort{display:flex;gap:3px;flex:none}
+.list-sort button{font-size:10.5px;padding:2px 7px;border-radius:999px;border:1px solid var(--border,#444);background:transparent;color:inherit;opacity:.65;cursor:pointer}
+.list-sort button.on{opacity:1;font-weight:700;border-color:currentColor}
+.nas-sort{justify-content:flex-end;margin:4px 0 2px}
+
+/* v1.7.1 피드백4: 자막 드래그 + 100% 하단 밀착 */
+#subLayer{pointer-events:auto;cursor:grab;line-height:1.2;padding-bottom:0;margin-bottom:0;user-select:none;-webkit-user-select:none}
+#subLayer.dragging{cursor:grabbing;transition:none;outline:1px dashed rgba(255,255,255,.45);outline-offset:2px}
+#subLayer.has-bg{padding:2px 10px 0}
+
+/* v1.7.1 NAS 자막 배지: 같은 이름 자막 파일 / 내장 자막 / 없음 구분 */
+.nas-sub-badge{flex:0 1 auto;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(148,163,184,.18);color:#94a3b8}
+.nas-sub-badge.sidecar{background:rgba(21,155,6,.18);color:#4ade80}
+.nas-sub-badge.embedded{background:rgba(59,130,246,.18);color:#60a5fa}
+
+/* v1.7.1 이북·웹툰·만화 뷰어 */
+#bookViewer{position:fixed;inset:0;z-index:3000;background:#111318;color:#e5e7eb;display:flex;flex-direction:column}
+#bookViewer[hidden]{display:none}
+.book-head{display:flex;align-items:center;gap:8px;padding:10px 14px;background:rgba(24,24,28,.98);border-bottom:1px solid #2f2f36}
+.book-head button{padding:7px 12px;border-radius:8px;border:1px solid #2f2f36;background:rgba(255,255,255,.08);color:#fff;font-weight:700;cursor:pointer}
+.book-title{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.book-body{flex:1 1 auto;overflow-y:auto;overflow-x:auto;text-align:center;padding:16px}
+.book-img{display:block;margin:0 auto 12px;max-width:none;height:auto}
+.book-pdf{width:100%;height:100%;border:0;background:#fff}
+.book-text{max-width:760px;margin:0 auto;text-align:left;line-height:1.75;white-space:pre-wrap;word-break:keep-all}
+.book-text img{max-width:100%;height:auto}
+.book-loading{color:#94a3b8;margin-top:60px}
+
+/* v1.7.1 Mornye 목록 행: 제목 + 아티스트·앨범·가사 */
+.file-item .fi-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-item .fi-sub{display:block;margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

@@ -6,10 +6,17 @@ contextBridge.exposeInMainWorld('toda', {
   clearRecent: () => ipcRenderer.invoke('recent:clear'),
   addRecent: (file) => ipcRenderer.invoke('recent:add', file),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  saveSettingsSync: (settings) => { try { return ipcRenderer.sendSync('settings:saveSync', settings); } catch { return false; } },
   openAudio: () => ipcRenderer.invoke('dialog:openAudio'),
   openFiles: () => ipcRenderer.invoke('dialog:openFiles'),
   openFolder: () => ipcRenderer.invoke('dialog:openFolder'),
   openSubtitle: () => ipcRenderer.invoke('dialog:openSubtitle'),
+  openSubtitleFolder: () => ipcRenderer.invoke('dialog:openSubtitleFolder'),
+  openBookFolder: () => ipcRenderer.invoke('dialog:openBookFolder'),
+  openDownloadFolder: () => ipcRenderer.invoke('app:openDownloadFolder'),
+  downloadUpdate: (payload) => ipcRenderer.invoke('update:download', payload),
+  onUpdateDownloadProgress: (callback) => ipcRenderer.on('update:download-progress', (_event, data) => callback(data)),
+  subtitlePreview: (file) => ipcRenderer.invoke('subtitle:preview', file),
   play: (file) => ipcRenderer.invoke('player:play', file),
   // command(command, value, value2): 범용 mpv 속성 제어(set/add/mult/cycleProp) 지원
   command: (command, value, value2) => ipcRenderer.invoke('player:command', command, value, value2),
@@ -38,8 +45,15 @@ contextBridge.exposeInMainWorld('toda', {
   // v1.4.7 [패치 4-1] 드래그&드롭: 폴더 판별·폴더 스캔·실제 파일 경로(Electron 45 File.path 대체)
   isDir: (p) => ipcRenderer.invoke('fs:isDir', p),
   scanFolder: (dir) => ipcRenderer.invoke('fs:scanFolder', dir),
+  fileMeta: (paths) => ipcRenderer.invoke('fs:meta', paths),
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
   translateSubtitle: (payload) => ipcRenderer.invoke('ai:translate', payload),
+  cancelTranslate: () => ipcRenderer.invoke('ai:translateCancel'),
+  tmdbFill: (payload) => ipcRenderer.invoke('ai:tmdbFill', payload),
+  // v1.8.3 NAS 비밀번호 safeStorage 동기 IPC (렌더러 store 동기 구조 유지)
+  vaultAvailable: () => { try { return ipcRenderer.sendSync('vault:available'); } catch { return false; } },
+  vaultEncrypt: (plain) => { try { return ipcRenderer.sendSync('vault:encrypt', plain); } catch { return null; } },
+  vaultDecrypt: (enc) => { try { return ipcRenderer.sendSync('vault:decrypt', enc); } catch { return null; } },
   whisperStatus: () => ipcRenderer.invoke('ai:whisperStatus'),
   whisperGenerate: (file) => ipcRenderer.invoke('ai:whisperGenerate', file),
   subtitleSyncFix: (payload) => ipcRenderer.invoke('ai:subtitleSyncFix', payload),
@@ -55,6 +69,7 @@ contextBridge.exposeInMainWorld('toda', {
   opensubDownload: (payload) => ipcRenderer.invoke('opensub:download', payload),
   // 앱 종료 (이슈 6: 종료 버튼)
   saveScreenshot: (name, bytes) => ipcRenderer.invoke('screenshot:save', name, bytes),
+  powerBlock: (on) => ipcRenderer.invoke('power:block', !!on),
   quit: () => ipcRenderer.send('app:quit'),
   onPlayerEvent: (callback) => ipcRenderer.on('player:event', (_event, data) => callback(data)),
   onOpenFile: (callback) => ipcRenderer.on('app:openFile', (_event, file) => callback(file))
