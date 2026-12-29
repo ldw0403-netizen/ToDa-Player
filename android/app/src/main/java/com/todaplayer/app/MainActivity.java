@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.8.8";
+    private static final String VERSION = "1.8.9";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
@@ -4568,8 +4568,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
     }
     private void showAbout() {
-        String msg = "ToDa Player\n제작자 기쁜날의왈츠\n이메일: ldw0403@gmail.com\n텔레그램: @ldw0403\n버전 v" + VERSION + " (Windows와 동일 버전)\n엔진: libmpv + FFmpeg 풀코덱 내장 (arm64)\n유튜브 엔진: yt-dlp " + ytDlpVersion + " (첫 유튜브 사용 때만 준비)\n설정·로그는 앱 내부 저장소에 쌓여요.";
-        String[] items = {"업데이트 확인 (GitHub)", "Muse 초대코드 9URTOM 복사", "로그 내보내기", "유튜브 엔진(yt-dlp) 업데이트", "오픈소스 고지", "이메일 보내기", "텔레그램 열기"};
+        String msg = "ToDa Player\n제작자 기쁜날의왈츠\n이메일: ldw0403@gmail.com\n텔레그램: @ldw0403\n버전 v" + VERSION + " (Windows와 동일 버전)\n엔진: libmpv + FFmpeg 풀코덱 내장 (arm64, 앱 업데이트로 갱신)\n엔진 일괄 업데이트는 yt-dlp만 받아요 (libmpv·FFmpeg는 앱 내장이라 따로 못 바꿔요).\n유튜브 엔진: yt-dlp " + ytDlpVersion + " (첫 유튜브 사용 때만 준비)\n설정·로그는 앱 내부 저장소에 쌓여요.";
+        String[] items = {"업데이트 확인 (GitHub)", "Muse 초대코드 9URTOM 복사", "로그 내보내기", "엔진 일괄 업데이트 (yt-dlp)", "오픈소스 고지", "이메일 보내기", "텔레그램 열기"};
         pretty().setTitle("정보").setMessage(msg).setItems(items, (d, w) -> {
             if (w == 0) checkForUpdate(true);
             else if (w == 1) { ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Muse invite code", "9URTOM"));

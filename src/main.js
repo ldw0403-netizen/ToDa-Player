@@ -159,9 +159,15 @@ function engineDir() {
   ];
   return candidates.find((d) => d && fs.existsSync(d)) || candidates[1];
 }
-function binExt(){return process.platform==='win32'?'.exe':'';} function ytDlpPath() { const f = path.join(engineDir(), 'yt-dlp'+binExt()); return fs.existsSync(f) ? f : null; }
-function resolveBinaryPath(name){if(process.platform==='darwin'){const a=path.join(engineDir(),name+'-'+process.arch);if(fs.existsSync(a))return a;}const f=path.join(engineDir(),name+binExt());return fs.existsSync(f)?f:name+binExt();} function ffmpegPath(){return resolveBinaryPath('ffmpeg');}
+function binExt(){return process.platform==='win32'?'.exe':'';}
+/* v1.8.9 엔진 일괄 업데이트: 받은 엔진은 userData/engine에 두고 내장본보다 먼저 쓴다.
+   설치 폴더를 건드리지 않아 권한 문제 없이 교체되고, 앱 업데이트와도 충돌하지 않는다. */
+function userEngineDir(){try{return path.join(app.getPath('userData'),'engine');}catch{return '';}}
+function userEngineFile(name){const d=userEngineDir();if(!d)return null;const f=path.join(d,name);return fs.existsSync(f)?f:null;}
+function ytDlpPath() { const u=userEngineFile('yt-dlp'+binExt()); if(u)return u; const f = path.join(engineDir(), 'yt-dlp'+binExt()); return fs.existsSync(f) ? f : null; }
+function resolveBinaryPath(name){const u=userEngineFile(name+binExt())||(process.platform==='darwin'?userEngineFile(name+'-'+process.arch):null);if(u)return u;if(process.platform==='darwin'){const a=path.join(engineDir(),name+'-'+process.arch);if(fs.existsSync(a))return a;}const f=path.join(engineDir(),name+binExt());return fs.existsSync(f)?f:name+binExt();} function ffmpegPath(){return resolveBinaryPath('ffmpeg');}
 function enginePath() {
+  const u=userEngineFile('mpv.exe'); if(u) return u;
   const candidates = [
     path.join(process.resourcesPath || '', 'engine', 'mpv.exe'),
     path.join(__dirname, '..', 'engine', 'mpv.exe'),
@@ -445,7 +451,7 @@ function hwnd() {
 function mpvArgs() {
   const args = [
     `--wid=${hwnd()}`, '--force-window=no', '--input-ipc-server=\\\\.\\pipe\\toda-player-mpv', '--idle=yes',
-    '--no-osc', '--keep-open=yes', '--ytdl=yes', `--script-opts=ytdl_hook-ytdl_path=${path.join(engineDir(), 'yt-dlp'+binExt())}`, '--ytdl-format=bestvideo[height<=2160]+bestaudio/best',
+    '--no-osc', '--keep-open=yes', '--ytdl=yes', `--script-opts=ytdl_hook-ytdl_path=${ytDlpPath() || path.join(engineDir(), 'yt-dlp'+binExt())}`, '--ytdl-format=bestvideo[height<=2160]+bestaudio/best',
     // v1.3.3 [패치1] mpv의 ytdl_hook(yt-dlp) 요청에도 동일 UA 고정
     `--ytdl-raw-options=user-agent=${YT_USER_AGENT}`,
     '--vo=gpu', '--gpu-api=opengl', '--scale=ewa_lanczossharp', '--cscale=ewa_lanczossharp', '--demuxer-max-bytes=512MiB', '--demuxer-max-back-bytes=128MiB', '--cache=yes', '--msg-level=all=v', `--hwdec=${settings.hwdec === 'software' ? 'no' : settings.hwdec === 'hardware' ? 'yes' : 'auto-safe'}`,   /* v1.4.7 [섹션2] auto(폴백 허용)/hw(강제)/sw(강제) 3단 모드 */
@@ -2535,7 +2541,7 @@ ipcMain.handle('youtube:download', async (_e, url) => {
     ['-f', 'best[vcodec!=none][acodec!=none]/best']
   ];
   const run = (i) => {
-    const args = ['--no-playlist', '--newline', '--no-warnings', '--ffmpeg-location', engineDir(),
+    const args = ['--no-playlist', '--newline', '--no-warnings', '--ffmpeg-location', path.dirname(ffmpegPath()),
       '--user-agent', YT_USER_AGENT, '--add-header', 'Accept-Language:' + YT_ACCEPT_LANGUAGE,   // v1.3.3 [패치1] UA 통일
       '-o', path.join(outDir, '%(title)s.%(ext)s'), ...attempts[i], url];
     const proc = spawn(exe, args, { windowsHide: true });
@@ -3020,7 +3026,7 @@ function whisperCleanExisting(dir) {
     } } } catch {}
   return removed;
 }
-ipcMain.handle('ai:whisperDownload', async (e, force) => {
+async function downloadWhisperEngine(e, force) {
   const dir = path.join(app.getPath('userData'), 'whisper');
   fs.mkdirSync(dir, { recursive: true });
   const send = (msg) => { try { e.sender.send('ai:whisperProgress', { message: msg }); } catch {} };
@@ -3089,6 +3095,141 @@ ipcMain.handle('ai:whisperDownload', async (e, force) => {
     send('Whisper 다운로드 실패');
     return { ok: false, error: String(err && err.message || err), ...whisperStatusInfo() };
   }
+}
+ipcMain.handle('ai:whisperDownload', async (e, force) => downloadWhisperEngine(e, force));
+/* v1.8.9 엔진 일괄 업데이트: 정보 화면 버튼 하나로 yt-dlp·FFmpeg·Whisper를
+   확인·다운로드·설치한다. 받은 파일은 userData/engine에 두고 내장본보다 먼저 쓴다.
+   mpv는 현재 패키지에 내장돼 있지 않고(FFmpeg 재생 사용) 설치하면 재생 경로가
+   바뀌므로, 상태만 알리고 앱 업데이트로만 제공한다. 맥 FFmpeg는 아키텍처별
+   내장본을 유지한다(외부 빌드가 인텔 전용이라 arm64에서 오히려 나빠진다). */
+function runCapture(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let out = '', settled = false;
+    const finish = (r) => { if (settled) return; settled = true; clearTimeout(killer); resolve(r); };
+    let proc;
+    try { proc = spawn(cmd, args, { windowsHide: true }); } catch (e) { return resolve({ code: -1, out: '', err: String(e && e.message || e) }); }
+    const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} finish({ code: -1, out, err: '시간 초과' }); }, timeoutMs || 20000);
+    proc.stdout.on('data', (d) => { out = (out + d).slice(-2000); });
+    proc.stderr.on('data', (d) => { out = (out + d).slice(-2000); });
+    proc.on('error', (e) => finish({ code: -1, out, err: String(e && e.message || e) }));
+    proc.on('close', (code) => finish({ code, out, err: '' }));
+  });
+}
+async function ghLatestRelease(repo) {
+  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.8.9', Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error('릴리스 조회 실패(' + r.status + ')');
+  return r.json();
+}
+function extractZip(zip, destDir) {
+  fs.rmSync(destDir, { recursive: true, force: true }); fs.mkdirSync(destDir, { recursive: true });
+  const cmd = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Expand-Archive -LiteralPath '" + zip.replace(/'/g, "''") + "' -DestinationPath '" + destDir.replace(/'/g, "''") + "' -Force"]]
+    : ['/usr/bin/ditto', ['-x', '-k', zip, destDir]];
+  return new Promise((resolve, reject) => {
+    const ps = spawn(cmd[0], cmd[1], { windowsHide: true });
+    let err = ''; ps.stderr.on('data', (d) => { err += d; });
+    ps.on('error', reject); ps.on('close', (code) => code === 0 ? resolve() : reject(new Error('압축 해제 실패: ' + err.slice(-200))));
+  });
+}
+function findFileDeep(dir, name, depth) {
+  if (depth < 0 || !fs.existsSync(dir)) return null;
+  for (const en of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, en.name);
+    if (en.isFile() && en.name.toLowerCase() === name.toLowerCase()) return p;
+    if (en.isDirectory()) { const hit = findFileDeep(p, name, depth - 1); if (hit) return hit; }
+  }
+  return null;
+}
+let engineUpdating = false;
+ipcMain.handle('engine:updateAll', async (e) => {
+  if (engineUpdating) return { ok: false, error: '이미 엔진 업데이트 중이에요.' };
+  engineUpdating = true;
+  const send = (msg) => { try { e.sender.send('engine:update-progress', { message: msg }); } catch {} todaLogLine('[engine-update] ' + msg); };
+  const results = [];
+  const dir = userEngineDir();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  const pct = (label) => (r, t) => send(label + ' 받는 중… ' + (t ? Math.round(r / t * 100) + '%' : Math.round(r / 1048576) + 'MB'));
+  try {
+    /* yt-dlp (Windows·맥 공통) */
+    try {
+      send('yt-dlp 확인 중…');
+      const cur = ytDlpPath() ? (await runCapture(ytDlpPath(), ['--version'], 15000)).out.trim().split(/\r?\n/)[0] : '';
+      const rel = await ghLatestRelease('yt-dlp/yt-dlp');
+      const latest = String(rel.tag_name || '').trim();
+      const assetName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_macos';
+      const asset = (rel.assets || []).find((a) => a.name === assetName);
+      if (!asset) throw new Error(assetName + ' 자산을 찾지 못했어요.');
+      if (cur && latest && cur === latest) { results.push({ name: 'yt-dlp', status: '최신 (' + cur + ')' }); send('yt-dlp 최신이에요 (' + cur + ')'); }
+      else {
+        const dest = path.join(dir, 'yt-dlp' + binExt());
+        await downloadToFile(asset.browser_download_url, dest, pct('yt-dlp ' + latest));
+        if (process.platform !== 'win32') { try { fs.chmodSync(dest, 0o755); } catch {} }
+        const chk = await runCapture(dest, ['--version'], 20000);
+        if (chk.code !== 0) { try { fs.unlinkSync(dest); } catch {} throw new Error('받은 yt-dlp 실행 확인 실패'); }
+        results.push({ name: 'yt-dlp', status: (cur || '없음') + ' → ' + chk.out.trim().split(/\r?\n/)[0] });
+        send('yt-dlp 업데이트 완료 (' + chk.out.trim().split(/\r?\n/)[0] + ')');
+      }
+    } catch (err) { results.push({ name: 'yt-dlp', status: '실패: ' + String(err && err.message || err) }); send('yt-dlp 실패: ' + String(err && err.message || err)); }
+
+    /* FFmpeg·ffprobe (Windows: BtbN GPL 빌드 / 맥: 내장본 유지 안내) */
+    try {
+      if (process.platform !== 'win32') {
+        results.push({ name: 'FFmpeg', status: '맥은 아키텍처별 내장본 유지 (앱 업데이트로 갱신)' });
+        send('FFmpeg: 맥은 내장본을 유지해요.');
+      } else {
+        send('FFmpeg 확인 중…');
+        const rel = await ghLatestRelease('BtbN/FFmpeg-Builds');
+        const asset = (rel.assets || []).find((a) => a.name === 'ffmpeg-master-latest-win64-gpl.zip');
+        if (!asset) throw new Error('ffmpeg-master-latest-win64-gpl.zip 자산을 찾지 못했어요.');
+        const marker = path.join(dir, '.ffmpeg-asset');
+        const stamp = asset.name + '|' + (asset.updated_at || '') + '|' + (asset.size || '');
+        let prev = ''; try { prev = fs.readFileSync(marker, 'utf8').trim(); } catch {}
+        if (prev === stamp && userEngineFile('ffmpeg.exe')) {
+          results.push({ name: 'FFmpeg', status: '최신 (받은 빌드 유지)' }); send('FFmpeg 최신이에요.');
+        } else {
+          const zip = path.join(dir, 'ffmpeg-update.zip');
+          await downloadToFile(asset.browser_download_url, zip, pct('FFmpeg'));
+          send('FFmpeg 압축 푸는 중…');
+          const ex = path.join(dir, '_ffmpeg');
+          await extractZip(zip, ex);
+          for (const name of ['ffmpeg.exe', 'ffprobe.exe']) {
+            const srcFile = findFileDeep(ex, name, 3);
+            if (!srcFile) throw new Error('압축 안에 ' + name + '이 없어요.');
+            fs.copyFileSync(srcFile, path.join(dir, name));
+          }
+          fs.rmSync(ex, { recursive: true, force: true }); try { fs.unlinkSync(zip); } catch {}
+          const chk = await runCapture(path.join(dir, 'ffmpeg.exe'), ['-version'], 20000);
+          if (chk.code !== 0) throw new Error('받은 FFmpeg 실행 확인 실패');
+          fs.writeFileSync(marker, stamp, 'utf8');
+          const ver = (chk.out.match(/ffmpeg version \S+/) || ['ffmpeg'])[0];
+          results.push({ name: 'FFmpeg', status: '업데이트 완료 (' + ver + ')' });
+          send('FFmpeg 업데이트 완료 (' + ver + ')');
+        }
+      }
+    } catch (err) { results.push({ name: 'FFmpeg', status: '실패: ' + String(err && err.message || err) }); send('FFmpeg 실패: ' + String(err && err.message || err)); }
+
+    /* Whisper (Windows만 엔진 존재) */
+    try {
+      if (process.platform !== 'win32') {
+        results.push({ name: 'Whisper', status: '맥 엔진 없음 (Windows 전용)' });
+        send('Whisper: 맥 엔진은 없어요.');
+      } else {
+        const st = whisperStatusInfo();
+        if (st.engine && st.model) { results.push({ name: 'Whisper', status: '준비됨 (엔진·모델 있음)' }); send('Whisper 준비돼 있어요.'); }
+        else {
+          send('Whisper 받는 중…');
+          const r = await downloadWhisperEngine({ sender: { send: (_ch, d) => send(d && d.message ? d.message : 'Whisper 받는 중…') } }, false);
+          results.push({ name: 'Whisper', status: r && r.ok ? '다운로드 완료' : '실패: ' + ((r && r.error) || '알 수 없음') });
+        }
+      }
+    } catch (err) { results.push({ name: 'Whisper', status: '실패: ' + String(err && err.message || err) }); }
+
+    /* mpv 상태 안내 (설치하면 재생 경로가 바뀌어 일괄 업데이트에서 받지 않는다) */
+    const mpv = enginePath();
+    results.push({ name: 'mpv', status: mpv ? '있음 (' + mpv + ')' : '미내장 — FFmpeg 재생 사용, 앱 업데이트로만 제공' });
+    send('엔진 일괄 업데이트 끝났어요.');
+    return { ok: true, results };
+  } finally { engineUpdating = false; }
 });
 /* Whisper 실제 생성: ffmpeg로 16kHz wav 추출(0~10%) → whisper-cli 인식(10~98%).
    whisper.cpp -pp 진행률과 구간 타임스탬프를 읽어 실제 %를 렌더러에 보낸다. */

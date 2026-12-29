@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('toda', {
   openBookFolder: () => ipcRenderer.invoke('dialog:openBookFolder'),
   openDownloadFolder: () => ipcRenderer.invoke('app:openDownloadFolder'),
   downloadUpdate: (payload) => ipcRenderer.invoke('update:download', payload),
+  engineUpdateAll: () => ipcRenderer.invoke('engine:updateAll'),
+  onEngineUpdateProgress: (callback) => ipcRenderer.on('engine:update-progress', (_event, data) => callback(data)),
   onUpdateDownloadProgress: (callback) => ipcRenderer.on('update:download-progress', (_event, data) => callback(data)),
   subtitlePreview: (file) => ipcRenderer.invoke('subtitle:preview', file),
   play: (file) => ipcRenderer.invoke('player:play', file),

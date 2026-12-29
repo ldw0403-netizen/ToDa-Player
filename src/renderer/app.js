@@ -1843,6 +1843,26 @@ async function checkForUpdate(manual) {
 }
 if ($('updateCheckBtn')) $('updateCheckBtn').onclick = () => checkForUpdate(true);
 if ($('githubBtn')) $('githubBtn').onclick = () => openUpdateUrl('https://github.com/' + UPDATE_REPO);
+/* v1.8.9 엔진 일괄 업데이트: 버튼 하나로 yt-dlp·FFmpeg·Whisper 확인·다운로드·설치, 진행 표시 */
+let engineUpdatingUi = false;
+if (window.toda && window.toda.onEngineUpdateProgress) window.toda.onEngineUpdateProgress((d) => {
+  const st = $('engineUpdateStatus'); if (st && d && d.message) st.textContent = d.message;
+});
+if ($('engineUpdateBtn')) $('engineUpdateBtn').onclick = async () => {
+  if (engineUpdatingUi) return;
+  const btn = $('engineUpdateBtn'), st = $('engineUpdateStatus');
+  if (!window.toda || !window.toda.engineUpdateAll) { toast('엔진 업데이트를 쓸 수 없어요.'); return; }
+  engineUpdatingUi = true; btn.disabled = true; btn.textContent = '엔진 업데이트 중…';
+  if (st) st.textContent = '엔진 확인 중…';
+  try {
+    const r = await window.toda.engineUpdateAll();
+    if (r && r.ok && Array.isArray(r.results)) {
+      if (st) st.textContent = r.results.map((x) => x.name + ': ' + x.status).join(' · ');
+      toast('엔진 일괄 업데이트 끝났어요.');
+    } else { if (st) st.textContent = '엔진 업데이트 실패: ' + ((r && r.error) || '알 수 없음'); toast('엔진 업데이트 실패'); }
+  } catch (err) { if (st) st.textContent = '엔진 업데이트 실패: ' + String(err && err.message || err); }
+  engineUpdatingUi = false; btn.disabled = false; btn.textContent = '엔진 일괄 업데이트';
+};
 let ghUpdateDownloading = false;
 if (window.toda && window.toda.onUpdateDownloadProgress) window.toda.onUpdateDownloadProgress((d) => {
   const btn = $('updateDownloadBtn'), txt = $('updateBannerText');
