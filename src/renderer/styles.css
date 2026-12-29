@@ -574,6 +574,7 @@ body[data-theme="black"] .nas-acc-file.active,body[data-theme="oled"] .nas-acc-f
 .file-row .file-item{flex:1 1 auto;min-width:0}
 .file-download{flex:0 0 auto;min-width:38px;padding:8px 6px;font-weight:800;font-size:12px}
 .file-download:disabled{opacity:.75;cursor:wait}
+.file-mv{color:#f43f5e;border-color:rgba(244,63,94,.45)}
 .menu-label{padding:7px 10px 3px;font-size:11px;font-weight:800;color:#94a3b8;letter-spacing:.02em}
 
 
@@ -864,7 +865,7 @@ body.side-collapsed #sidebar{display:none}
 
 /* v1.8.7 칩 적응형(기본화면 레이아웃 유지) + Mornye 버튼 글자 잘림 + 정보 버튼 높이 맞춤 */
 @media (max-width:960px){nav .nav{font-size:11px;padding:8px 1px}}
-.mornye-banner{line-height:1.45;display:flex;align-items:center;justify-content:center;overflow:visible}
+.mornye-banner{line-height:1.45;display:flex;align-items:center;justify-content:center;overflow:visible;flex:0 0 42px;min-height:42px}
 .info .drawer-actions{grid-auto-rows:1fr;align-items:stretch}
 .info .drawer-actions button{height:100%;min-height:48px;display:flex;align-items:center;justify-content:center;line-height:1.4}
 

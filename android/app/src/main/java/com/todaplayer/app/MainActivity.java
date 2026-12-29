@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.9.0";
+    private static final String VERSION = "1.9.1";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
@@ -171,6 +171,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private Dialog progressDlg; private TextView progressText; private ProgressBar progressBar; private Button progressCancelBtn;
     private volatile boolean aiCancel = false; private volatile boolean aiRunning = false; // v1.8.3 번역 중단·중복 가드
     private String ytQuery = "", ytApiKey = "", ytToken = null;
+    private volatile boolean ytAutoPlayFirst = false;
+    private volatile long ytRelay403At = 0; // 릴레이 403 감지 시각(빠른 경로 즉시 전환용) // v1.9.1 뮤직비디오: 검색 첫 결과 바로 재생
     private final Set<String> ytSeen = new HashSet<>();
     private final List<String[]> ytResults = new ArrayList<>();
     private Button ytMoreBtn; private LinearLayout ytBox; private Dialog ytDlg;
@@ -1421,7 +1423,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ref[0] = pretty().setTitle(audio ? "기기 음악 폴더" : "기기 동영상 폴더").setView(box)
             .setNegativeButton("닫기", null).show();
     }
-    private View folderRow(String icon, String title, String sub, View.OnClickListener l) {
+    private View folderRow(String icon, String title, String sub, View.OnClickListener l) { return folderRow(icon, title, sub, l, null); }
+    private View folderRow(String icon, String title, String sub, View.OnClickListener l, View.OnClickListener mvListener) {
         LinearLayout rowL = new LinearLayout(this); rowL.setGravity(Gravity.CENTER_VERTICAL);
         rowL.setPadding(dp(12), dp(10), dp(12), dp(10));
         rowL.setBackground(rounded(darkTheme() ? Color.argb(34,255,255,255) : Color.WHITE, 16,
@@ -1440,6 +1443,15 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         t2.setEllipsize(android.text.TextUtils.TruncateAt.END); t2.setPadding(0, dp(3), 0, 0);
         texts.addView(t2);
         rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+        if (mvListener != null) {
+            Button mv = new Button(this); mv.setText("뮤직비디오"); mv.setTextSize(12);
+            mv.setTypeface(Typeface.DEFAULT_BOLD); mv.setTextColor(Color.rgb(0xF4,0x3F,0x5E));
+            mv.setBackground(rounded(Color.argb(30,244,63,94), 999, Color.argb(90,244,63,94)));
+            mv.setPadding(dp(10), 0, dp(10), 0);
+            mv.setOnClickListener(mvListener);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, dp(38));
+            mlp.leftMargin = dp(6); rowL.addView(mv, mlp);
+        }
         TextView arrow = new TextView(this); arrow.setText("›"); arrow.setTextSize(22);
         arrow.setTextColor(mutedColor()); rowL.addView(arrow);
         rowL.setOnClickListener(l);
@@ -1481,7 +1493,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         playlist = media; playIndex = at;
                         shuffleBag.clear(); shuffleRoundDone = false; history.clear(); playItem(it);
                     }
-                }));
+                }, isAudio ? v -> { if (ref[0] != null) ref[0].dismiss(); openMusicVideo(it); } : null));
         }
         ref[0] = pretty().setTitle(folderName + " (" + items.size() + ")").setView(box)
             .setNegativeButton("닫기", null).show();
@@ -1858,7 +1870,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             hc.setHostnameVerifier((host, sess) -> true);
         }
         conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
+        conn.setConnectTimeout(15000); conn.setReadTimeout(20000);
         // 스트림을 발급받은 클라이언트와 같은 UA로 요청해야 한다.
         // iOS 스트림을 Android UA로 받으면 중간에 403이 나는 복불복이 생겼다.
         conn.setRequestProperty("User-Agent", ua != null && !ua.isEmpty() ? ua
@@ -2000,15 +2012,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                             // 일시적 403/429/5xx 한 번에 스트림을 끊지 않는다.
                             // 같은 위치를 백오프 뒤 다시 요청한다.
                             log("relay chunked -> " + cc + " at " + cur + " retry " + fails);
+                            if (cc == 403 && fails >= 2) ytRelay403At = System.currentTimeMillis();
                             conn.disconnect(); conn = null;
-                            if (++fails > 5) break;
+                            if (++fails > 40) break;
                             Thread.sleep(Math.min(3000L, 300L * fails));
                             continue;
                         }
                     } catch (Exception e) {
                         log("relay chunked open fail at " + cur + " " + e + " retry " + fails);
                         if (conn != null) { conn.disconnect(); conn = null; }
-                        if (++fails > 5) break;
+                        if (++fails > 40) break;
                         Thread.sleep(Math.min(3000L, 300L * fails));
                         continue;
                     }
@@ -2031,7 +2044,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 if (upstreamFail && cur <= realEnd) {
                     // 중간에 끊긴 구간은 받은 위치부터 다시 요청해 이어 붙인다.
                     log("relay chunked resume at " + cur + " retry " + fails);
-                    if (++fails > 5) break;
+                    if (++fails > 40) break;
                     Thread.sleep(Math.min(3000L, 300L * fails));
                 }
             }
@@ -2884,11 +2897,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         MPVLib.INSTANCE.setOptionString("audio-set-media-role", "yes");
         // 유튜브 끊김 대책: 앞버퍼를 크게 잡고, 언더런 때는 잘게 끊기지 않게
         // 몇 초 분량을 다시 채운 뒤 이어 재생한다.
-        MPVLib.INSTANCE.setOptionString("demuxer-max-bytes", String.valueOf(192 * 1024 * 1024));
+        MPVLib.INSTANCE.setOptionString("demuxer-max-bytes", String.valueOf(96 * 1024 * 1024));
         MPVLib.INSTANCE.setOptionString("demuxer-max-back-bytes", String.valueOf(32 * 1024 * 1024));
         MPVLib.INSTANCE.setOptionString("cache", "yes");
-        MPVLib.INSTANCE.setOptionString("cache-secs", "120");
-        MPVLib.INSTANCE.setOptionString("demuxer-readahead-secs", "60");
+        MPVLib.INSTANCE.setOptionString("cache-secs", "60");
+        MPVLib.INSTANCE.setOptionString("demuxer-readahead-secs", "20");
         MPVLib.INSTANCE.setOptionString("cache-pause", "yes");
         MPVLib.INSTANCE.setOptionString("cache-pause-wait", "4");
         MPVLib.INSTANCE.setOptionString("network-timeout", "60");
@@ -2941,6 +2954,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if ("eof-reached".equals(p) && v) { runOnUiThread(() -> {
             // keep-open=yes에서는 위치가 끝 직전에서 멈출 수 있어 EOF 이벤트로 다음 곡을 넘긴다.
             if (homeVisible || !wantPlay || currentPath == null || currentPath.isEmpty()) return;
+            if (ytRecoverEarlyEof()) return;
             String key = currentPath + "|eof|" + durationMs;
             if (!key.equals(endedKey)) { endedKey = key; log("eof-reached -> next " + currentTitle); onEnded(); }
         }); return; }
@@ -2985,7 +2999,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             ytStallPos = positionMs; ytStallSince = now; return;
         }
         if (now - ytStallSince < 9000 || positionMs >= durationMs - 3000
-                || ytStallSwitches >= 3 || now - ytLastSwitchAt < 25000) return;
+                || now - ytLastSwitchAt < 20000) return;
         ytStallSwitches++; ytLastSwitchAt = now; ytStallSince = now;
         String videoId = currentYtId, label = currentTitle;
         int attempt = ytAttemptCur, sess = ytSession;
@@ -3003,9 +3017,47 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             ytPlayAttempt(videoId, label, 0, sess);
         } else if (attempt >= 0 && attempt < YT_CLIENTS.length - 1) {
             ytPlayAttempt(videoId, label, attempt + 1, sess);
+        } else {
+            // 마지막 클라이언트까지 막히면 yt-dlp HLS 재추출로 순환한다.
+            // 예전에는 여기서 전환이 멈춰 1분쯤 뒤 그대로 튕겼다.
+            ytInfoInvalidate(videoId);
+            ytPlayAttempt(videoId, label, 100, sess);
         }
     }
+    // 유튜브 스트림이 중간에 끊겨 EOF가 오면 끝난 것으로 보지 않고
+    // 같은 위치에서 재추출해 이어 재생한다 (1분 넘어 튕김 복구).
+    private boolean ytRecoverEarlyEof() {
+        if (currentPath == null || !currentPath.contains("youtube.com/watch")
+                || currentYtId == null || currentYtId.isEmpty()
+                || durationMs <= 0 || positionMs >= durationMs - 10000
+                || !wantPlay) return false;
+        long now = System.currentTimeMillis();
+        if (now - ytLastSwitchAt < 15000) return true;
+        ytLastSwitchAt = now; ytStallSwitches++;
+        log("yt early eof recover pos=" + positionMs + " dur=" + durationMs
+            + " attempt=" + ytAttemptCur + " " + currentYtId);
+        toast("유튜브가 끊겨 이어 재생해요.");
+        ytSwitchResumeMs = Math.max(positionMs, 1);
+        ytFastCache.remove(currentYtId);
+        ytInfoInvalidate(currentYtId);
+        ytPlayAttempt(currentYtId, currentTitle, 100, ytSession);
+        return true;
+    }
     private void update() {
+        // 빠른 경로 adaptive는 1MB 뒤 403으로 끊겨 버퍼만큼(약 1분) 재생되다
+        // EOF로 튕겼다(실기기 로그 2026-12-30). 403을 감지하면 버퍼가 끝나기
+        // 전에 yt-dlp HLS로 같은 위치에서 전환한다.
+        if (ytRelay403At > 0 && ytAttemptCur == -3 && wantPlay && !paused
+                && currentPath != null && currentPath.contains("youtube.com/watch")
+                && currentYtId != null && !currentYtId.isEmpty()
+                && System.currentTimeMillis() - ytLastSwitchAt > 15000) {
+            ytRelay403At = 0; ytLastSwitchAt = System.currentTimeMillis();
+            log("yt relay 403 switch to HLS pos=" + positionMs + " " + currentYtId);
+            toast("유튜브 경로를 바꿔 이어 재생해요.");
+            ytSwitchResumeMs = Math.max(positionMs, 1);
+            ytFastCache.remove(currentYtId);
+            ytPlayAttempt(currentYtId, currentTitle, 100, ytSession);
+        }
         ytStallCheck();
         if (++tickCount % 5 == 0) updateDownloadChip();
         if (++tickCount % 10 == 0 && !paused) saveResume(); // 2초마다 이어보기 위치 저장
@@ -6240,6 +6292,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ytToken = (next == null || next.equals(ytToken)) ? "" : next;
         return ytResults.size() > before;
     }
+    // v1.9.1 뮤직비디오 연동: Mornye 메타(아티스트·곡명) 우선, 없으면 파일명 정리해 유튜브 검색 첫 결과 재생
+    private void openMusicVideo(Item it) {
+        String q = "";
+        String t = it.metaTitle != null && !it.metaTitle.isEmpty() ? it.metaTitle : "";
+        if (!t.isEmpty() || (it.artist != null && !it.artist.isEmpty()))
+            q = ((it.artist == null ? "" : it.artist) + " " + t).trim();
+        if (q.isEmpty()) q = it.title.replaceFirst("(?i)\\.[^.]+$", "")
+            .replaceFirst("^\\s*\\d{1,3}[\\s._-]+", "").replace('_', ' ').trim();
+        if (q.isEmpty()) { toast("곡 정보를 찾지 못했어요."); return; }
+        toast("뮤직비디오 찾는 중: " + q);
+        ytAutoPlayFirst = true;
+        ytSearch(q + " 뮤직비디오");
+    }
     private void ytSearch(String q) {
         if (q.isEmpty()) return;
         Matcher lm = Pattern.compile("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{6,})").matcher(q);
@@ -6257,7 +6322,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             long t0 = System.currentTimeMillis();
             ytFetchPage();
             hideProgress();
-            if (ytResults.isEmpty()) { toast("유튜브 조회 결과가 없어요."); return; }
+            if (ytResults.isEmpty()) { ytAutoPlayFirst = false; toast("유튜브 조회 결과가 없어요."); return; }
+            if (ytAutoPlayFirst) { ytAutoPlayFirst = false;
+                String[] first = ytResults.get(0);
+                runOnUiThread(() -> ytPlay(first[0], first[1]));
+                return; }
             log("yt search " + q + " first=" + ytResults.size()
                 + " ms=" + (System.currentTimeMillis() - t0));
             runOnUiThread(this::showYouTubeResults);

@@ -2,31 +2,31 @@
 
 풀코덱 내장 동영상·음원 플레이어. 제작자 **기쁜날의왈츠**.
 
-현재 버전: **v1.9.0** (Windows & Android)
+현재 버전: **v1.9.1** (Windows & Android)
 
 ## 다운로드
 
-릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.0
+릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.1
 
 | 파일 | 용도 | 크기 |
 |---|---|---|
-| `ToDaPlayer-Windows-FullCodec-v1.9.0.exe` | Windows exe형 (포터블, 설치 없이 실행) | 184,985,293 B |
-| `ToDaPlayer-Setup-v1.9.0.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 232,360,626 B |
-| `ToDaPlayer-Windows-Folder-v1.9.0.zip` | Windows 폴더형 (압축 풀고 실행) | 296,309,984 B |
-| `ToDaPlayer-Android-FullCodec-v1.9.0.apk` | Android APK (arm64 전용) | 74,001,478 B |
-| `ToDaPlayer-macOS-universal-v1.9.0.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 369,553,253 B |
+| `ToDaPlayer-Windows-FullCodec-v1.9.1.exe` | Windows exe형 (포터블, 설치 없이 실행) | 214,815,477 B |
+| `ToDaPlayer-Setup-v1.9.1.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 224,841,794 B |
+| `ToDaPlayer-Windows-Folder-v1.9.1.zip` | Windows 폴더형 (압축 풀고 실행) | 296,392,269 B |
+| `ToDaPlayer-Android-FullCodec-v1.9.1.apk` | Android APK (arm64 전용) | 74,001,478 B |
+| `ToDaPlayer-macOS-universal-v1.9.1.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 369,544,504 B |
 
-Windows 세 가지 모두 같은 v1.9.0입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
+Windows 세 가지 모두 같은 v1.9.1입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
 
 앱 안에서도 업데이트할 수 있습니다. 실행할 때 자동으로, 또는 정보 화면의 업데이트 확인 버튼으로 이 저장소의 최신 릴리즈를 확인하고, 새 버전이 있으면 앱 안에서 다운로드(진행률 표시)한 뒤 설치·실행까지 이어집니다.
 
 SHA-256:
 
-- Windows exe형: `3d417a312e48a52a9a4616ed6898de086f41bc1e053bb8d2794a280b76f3d8f4`
-- Windows 설치형: `eda262effc747d2484607f96f2002d5b3bfcad715a51e40aa810994de7f9ea70`
-- Windows 폴더형: `f1b91f1d01e63ccd6bdabf6fecb97500ae91e815e7581ea5f2a88010bdfe2d26`
-- Android APK: `86699750cdb78454d611bd2e9e6059f6e793838c45ebb42c49e18489e70918a8`
-- macOS DMG: `a61cc2a98fdcac94ea4fcd216ba20bd068c6c7e639506ae1150de239a6c6eb1d`
+- Windows exe형: `1b9b596bcb2332d9f533053ff597f65061afc08701bd48045904f7921143b640`
+- Windows 설치형: `6a5e08070a179f2c2a5a720f3ffdbbaad1a75969c0ca5a0cb8f168839377f88c`
+- Windows 폴더형: `2d5b1709fb1cecdb93c5a231d84c3cb7a5c9510c2350126382480defb2a2ff4f`
+- Android APK: `74510f1a01fb0b6101ba0856d9e6fea8598840e3f49d9f10e6294fcd3bfca002`
+- macOS DMG: `b026cf9aa6728b53c58d533e2bb2bdd5a7a86654991913a0fc5f91702e4f55ba`
 
 ## 주요 기능
 
@@ -36,13 +36,19 @@ SHA-256:
 - **AI 자막·맥락 번역**: Whisper 로컬 자막 생성(Windows, 무료, 엔진·모델 다운로드, 진행률 표시), AI 번역 10종(개인 API 키 사용, 키는 앱에 포함하지 않고 기기에만 저장). 맥락 번역은 앞뒤 대사·작품 정보를 함께 넘겨 줄 단위 직역보다 자연스럽게 번역하고, 가사 짝짓기도 지원
 - **자막·토렌트 검색**: OpenSubtitles 자막 검색·다운로드, 토렌트 인덱서 36곳 검색(마그넷 열기·복사)
 - **NAS/SFTP**: QuickConnect 공유 링크, WebDAV, SMB, FTP/FTPS, SFTP 연결·탐색 팝업·스트리밍 재생·다운로드, 같은 이름 자막 연동, 이름순 정렬
-- **음원·Mornye**: FLAC·MP3 등 재생, 앨범아트, 가사(LRC) 카라오케, 셔플·반복·자동 다음 곡. Mornye 라이브러리를 재생 목록으로 불러와 메타데이터·가사와 짝지어 재생
+- **음원·Mornye**: FLAC·MP3 등 재생, 앨범아트, 가사(LRC) 카라오케, 셔플·반복·자동 다음 곡. Mornye 라이브러리를 재생 목록으로 불러와 메타데이터·가사와 짝지어 재생. 곡 옆 **뮤직비디오** 버튼을 누르면 아티스트+곡명으로 유튜브에서 뮤직비디오를 찾아 재생
 - **책·만화 뷰어**: PDF·EPUB·CBZ·ZIP·TXT·이미지 열람, 만화 세로 스크롤·가운데 정렬, 만화 폴더 지정·기억
 - **YouTube**: 검색·재생(영상 화면만, 자체 하단 바 제어), 다운로드(기본·720p·음원), yt-dlp 내장·엔진 일괄 업데이트
 - **업데이트**: GitHub 릴리즈 자동·수동 확인, 새 버전 알림, 앱 내 다운로드 진행률 표시 후 설치/실행
 - **화면**: 테마 6종, 화면 비율 12종, 풀페이지·전체화면 적응형 하단 UI, 왼쪽 메뉴 숨기기, HDR·업스케일링 보정, 밝기, PiP, 스크린샷, EQ 18종(Android 더보기)
 - **Android**: 제스처(오른쪽 음량·왼쪽 밝기·가로 시간 이동), 화면 잠금, 다운로드 진행 배지, 설정·더보기 체크박스 즉시 반영, 백그라운드 재생
 - 설정·로그는 앱 내부 저장소에 보관, 정보 화면에서 로그 내보내기
+
+## v1.9.1 변경 사항
+
+- Mornye·음악 리스트 곡 옆에 **뮤직비디오** 버튼이 생겼습니다. 누르면 아티스트+곡명으로 유튜브에서 뮤직비디오를 검색해 첫 결과를 바로 재생합니다. Windows·Android·macOS 공통입니다.
+- Windows: Mornye 라이브러리를 조회한 뒤 Mornye 열기 버튼이 오그라들던 문제를 고쳐 높이를 고정했습니다.
+- Android: 유튜브 재생이 1분쯤에서 튕기던 문제를 고쳤습니다. 빠른 경로 스트림이 중간에 차단되는 것을 감지하면 버퍼가 끝나기 전에 안정적인 경로로 같은 위치에서 이어 재생하고, 그래도 끊기면 자동으로 이어 재생합니다.
 
 ## v1.8.9 변경 사항
 

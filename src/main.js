@@ -3119,7 +3119,7 @@ function runCapture(cmd, args, timeoutMs) {
   });
 }
 async function ghLatestRelease(repo) {
-  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.9.0', Accept: 'application/vnd.github+json' } });
+  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.9.1', Accept: 'application/vnd.github+json' } });
   if (!r.ok) throw new Error('릴리스 조회 실패(' + r.status + ')');
   return r.json();
 }
@@ -3221,7 +3221,7 @@ ipcMain.handle('engine:updateAll', async (e) => {
         const st = whisperStatusInfo();
         let latestStamp = '', latestTag = '';
         try {
-          const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.9.0', Accept: 'application/vnd.github+json' } });
+          const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.9.1', Accept: 'application/vnd.github+json' } });
           if (relRes.ok) {
             for (const rel of await relRes.json()) {
               const a = (rel.assets || []).find((x) => x.name === 'whisper-bin-x64.zip');

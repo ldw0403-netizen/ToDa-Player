@@ -677,12 +677,23 @@ function renderList(files, title) {
       : (mm && mm.title ? mornyeDisplayTitle(file) + (mm.album ? ' · ' + mm.album : '') + '\n' + file : file);
     b.onclick = () => { if (nasDir) nasBrowse(nasFolderCfg(nasDir[1])); else if (ytFav) embedYoutube(ytFav[1], ytFav[2]); else play(file); };
     b.oncontextmenu = (e) => { e.preventDefault(); if ($('listTitle').textContent === '즐겨찾기') { store.set('favorites', favorites().filter((x) => x !== file)); renderList(favorites(), '즐겨찾기'); toast('즐겨찾기에서 뺐어요.'); } };
-    if (isNasFile(file)) {
+    const isAudioItem = !nasDir && !ytFav && /\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$/i.test(file);
+    if (isNasFile(file) || isAudioItem) {
       const row = document.createElement('div'); row.className = 'file-row';
-      const dl = document.createElement('button'); dl.className = 'file-download'; dl.textContent = '⬇'; dl.title = 'NAS 파일 다운로드';
-      dl.dataset.downloadUrl = file;
-      dl.onclick = (e) => { e.stopPropagation(); downloadNasFile({ url: file, name: baseName(file) }, dl); };
-      row.appendChild(b); row.appendChild(dl); list.appendChild(row);
+      row.appendChild(b);
+      if (isAudioItem) {
+        // v1.9.1 뮤직비디오: Mornye·음악 리스트 옆 버튼 → 유튜브에서 아티스트+곡명 검색해 재생
+        const mv = document.createElement('button'); mv.className = 'file-download file-mv'; mv.textContent = '뮤직비디오'; mv.title = '유튜브에서 뮤직비디오 찾아 재생';
+        mv.onclick = (e) => { e.stopPropagation(); openMusicVideo(file); };
+        row.appendChild(mv);
+      }
+      if (isNasFile(file)) {
+        const dl = document.createElement('button'); dl.className = 'file-download'; dl.textContent = '⬇'; dl.title = 'NAS 파일 다운로드';
+        dl.dataset.downloadUrl = file;
+        dl.onclick = (e) => { e.stopPropagation(); downloadNasFile({ url: file, name: baseName(file) }, dl); };
+        row.appendChild(dl);
+      }
+      list.appendChild(row);
     } else list.appendChild(b);
   });
 }
@@ -2082,10 +2093,33 @@ async function ytRunSearch(q, refresh) {
     if (ytSession) ytSetupMore(ytSession); else ytMoreDone = true;
     ytSetStatus(null);
     toast(shown + '개 찾았어요' + (r.cached ? ' (캐시)' : '') + '. 누르면 임베디드 재생, 우클릭하면 링크 선택.');
+    return shown;
   } catch (e) {
     ytShowError((e && e.message) ? e.message : String(e), q);
     toast('조회 실패: ' + ((e && e.message) || e));
+    return 0;
   }
+}
+/* v1.9.1 뮤직비디오 연동: Mornye 메타(아티스트·곡명) 우선, 없으면 파일명에서
+   확장자·트랙번호를 떼어 검색어를 만들고, 유튜브 첫 결과를 바로 재생한다. */
+function musicVideoQuery(file) {
+  const mm = mornyeMeta.get(file);
+  let q = '';
+  if (mm && (mm.title || mm.artist)) q = [mm.artist, mm.title].filter(Boolean).join(' ');
+  if (!q) q = baseName(file).replace(/\.[^.]+$/, '').replace(/^\s*\d{1,3}[\s._-]+/, '').replace(/[_]+/g, ' ').trim();
+  return (q + ' 뮤직비디오').trim();
+}
+async function openMusicVideo(file) {
+  const q = musicVideoQuery(file);
+  if (!q || q === '뮤직비디오') return toast('곡 정보를 찾지 못했어요.');
+  closeSidePanels('yt');
+  $('ytPanel').hidden = false; $('ytToggle').textContent = '유튜브 닫기';
+  $('ytUrl').value = q; state.ytQuery = q;
+  toast('뮤직비디오 찾는 중: ' + q);
+  const shown = await ytRunSearch(q, false);
+  if (!shown) return;
+  const first = document.querySelector('#ytResults .yt-item');
+  if (first) first.click();
 }
 if (ytPlayBtn) ytPlayBtn.onclick = async () => {
   const u = $('ytUrl').value.trim(); if (!u) return toast('검색어 또는 링크를 입력하세요.');
