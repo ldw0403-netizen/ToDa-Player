@@ -1,8 +1,8 @@
-# ToDa Player
+# ToDa Player (Windows & Android)
 
 풀코덱 내장 동영상·음원 플레이어. 제작자 **기쁜날의왈츠**.
 
-현재 버전: **v1.8.7** (Windows · Android · macOS)
+현재 버전: **v1.8.7** (Windows & Android)
 
 ## 다운로드
 
@@ -14,7 +14,7 @@
 | `ToDaPlayer-Setup-v1.8.7.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 194,997,160 B |
 | `ToDaPlayer-Windows-Folder-v1.8.7.zip` | Windows 폴더형 (압축 풀고 실행) | 256,583,181 B |
 | `ToDaPlayer-Android-FullCodec-v1.8.7.apk` | Android APK (arm64 전용) | 73,997,382 B |
-| `ToDaPlayer-macOS-universal-v1.8.7.dmg` | macOS 유니버설 (Intel + Apple Silicon, macOS 11 이상) | 367,888,005 B |
+| `ToDaPlayer-macOS-universal-v1.8.7.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 367,888,005 B |
 
 Windows 세 가지 모두 같은 v1.8.7입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
 
@@ -50,7 +50,7 @@ SHA-256:
 - 왼쪽 메뉴 숨기기 버그 수정: 숨기면 왼쪽 전체가 사라지고 본 화면이 넓어짐
 - GitHub 업데이트 확인: 실행 시 자동 확인 + 수동 버튼, 새 버전 알림
 - 앱 안 업데이트 다운로드: 진행률 % 표시, 완료 후 설치/실행, 서명 경고 안내 포함
-- 전 플랫폼 v1.8.7 (Windows 3종 · Android APK · macOS 유니버설 DMG)
+- v1.8.7 (Windows 3종 · Android APK, macOS DMG는 보조)
 - 같은 v1.8.7 재빌드: Windows exe형(포터블)에 실행 준비 진행 창 표시, 최초 1회만 압축 해제해 `%LOCALAPPDATA%\ToDaPlayer\portable-cache`에 캐시하고 두 번째 실행부터 재사용
 - Android NAS(WebDAV) 재생 인증 복원: 최근 재생·앱 재시작 뒤에도 저장된 NAS 자격증명을 릴레이/직접 재생에 붙이고, 자막 경로 SSL 호스트명 검증을 저장 NAS 한정으로 재생 경로와 동일하게 완화
 
