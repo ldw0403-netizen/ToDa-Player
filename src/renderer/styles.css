@@ -867,3 +867,8 @@ body.side-collapsed #sidebar{display:none}
 .mornye-banner{line-height:1.45;display:flex;align-items:center;justify-content:center;overflow:visible}
 .info .drawer-actions{grid-auto-rows:1fr;align-items:stretch}
 .info .drawer-actions button{height:100%;min-height:48px;display:flex;align-items:center;justify-content:center;line-height:1.4}
+
+/* v1.8.7/1.8.8 재빌드: 왼쪽 메뉴 숨김 시 하단 UI 가운데 공백 없이 고르게 펼침 */
+body.side-collapsed .control-row{justify-content:space-between}
+body.side-collapsed .group-left{flex:1 1 0;min-width:0;justify-content:space-evenly}
+body.side-collapsed .group-right{flex:1 1 0;min-width:0;justify-content:space-evenly;margin-left:0}

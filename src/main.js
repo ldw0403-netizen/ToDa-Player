@@ -1487,7 +1487,7 @@ ipcMain.handle('update:download', async (_e, payload) => {
     // (종료하지 않으면 설치가 파일 사용 중 오류로 실패한다. DMG 등 다른 플랫폼은 기존 동작 유지)
     if (process.platform === 'win32' && /\.exe$/i.test(result.file)) {
       todaLogLine('[update] 설치 프로그램 실행 — 업데이트 설치를 위해 앱 종료 ' + result.file);
-      setTimeout(() => { try { app.quit(); } catch {} }, 500);
+      setTimeout(() => { try { stopMpv(); } catch {} try { app.quit(); } catch {} setTimeout(() => { try { app.exit(0); } catch {} }, 1500); }, 500);
     }
   }
   return result;
