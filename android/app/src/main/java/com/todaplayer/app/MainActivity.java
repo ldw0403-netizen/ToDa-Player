@@ -127,6 +127,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
 
     private SurfaceView video; private ImageView albumArt; private View rotationCover;
     private boolean mpvReady = false, surfaceReady = false, paused = true, immersive = false, controlsVisible = true;
+    private int navInsetBottom = 0; // 홈바 높이(px). 팝업 하단 예약 계산에 쓴다.
     private long positionMs = 0, durationMs = 0, mpvCueStart = 0, mpvCueEnd = 0;
     private String pendingFile = null, mpvCueText = "", currentPath = "", currentTitle = "";
     private TextView title, subtitle, timeLabel, gestureLabel, speedLabel, subSyncLabel;
@@ -488,7 +489,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             int screenHdp = (int) (getResources().getDisplayMetrics().heightPixels / density);
             // 적응형: 상단 예약은 화면 높이에 비례(120~150dp), 하단은 버튼 높이+여백 고정.
             int topDp = Math.max(120, Math.min(150, Math.round(screenHdp * 0.155f)));
-            int availDp = screenHdp - topDp - 108;
+            int navDp = immersive ? 0 : Math.round(navInsetBottom / density);
+            int availDp = screenHdp - topDp - 108 - navDp;
             int popupYdp = topDp + (availDp > 720 ? (availDp - 720) / 2 : 0);
             int maxH;
             if (availDp >= 360) {
@@ -768,6 +770,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             : View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE); } catch (Exception ignored) {}
+        // 홈바가 UI를 가리지 않게 하단 inset만큼 root 패딩을 준다.
+        // 전체화면(immersive)에서는 홈바를 숨기므로 패딩을 없앤다.
+        if (root != null) root.requestApplyInsets();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) { super.onWindowFocusChanged(hasFocus); if (hasFocus) hideSystemBars(); }
     private void refreshSideList() {
@@ -1160,7 +1165,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         sidebar.addView(sideFooter);
         sidebar.setVisibility(View.GONE);
         root.addView(sidebar, new FrameLayout.LayoutParams(dp(290), -1, Gravity.START));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int bottom = insets.getSystemWindowInsetBottom();
+            if (bottom > 0) navInsetBottom = bottom;
+            v.setPadding(0, 0, 0, immersive ? 0 : bottom);
+            return insets;
+        });
         setContentView(root);
+        root.requestApplyInsets();
         applyTheme(); applyAdaptiveLayout(); applySubtitleStyle(); updateModeBtns(); setSubDelay(subDelay);
         setupGestures(); showControls();
         try { initMpv(); } catch (Throwable t) { mpvReady = false; log("mpv init fail " + t);
