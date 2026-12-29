@@ -164,6 +164,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private boolean shuffleRoundDone = false; // v1.8.3 반복 꺼짐+셔플 한 바퀴 후 멈춤(Windows와 일치)
     private String endedKey = "";
     private String nasAuthHeader = "", nasCookie = "";
+    // 저장 NAS 호스트별 인증 헤더 캐시(값은 로그에 남기지 않는다). 서버 저장 시 비운다.
+    private final Map<String, String> nasAuthCache = new ConcurrentHashMap<>();
     private Dialog progressDlg; private TextView progressText; private ProgressBar progressBar; private Button progressCancelBtn;
     private volatile boolean aiCancel = false; private volatile boolean aiRunning = false; // v1.8.3 번역 중단·중복 가드
     private String ytQuery = "", ytApiKey = "", ytToken = null;
@@ -1580,11 +1582,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             subtitle.bringToFront(); gestureLabel.bringToFront(); }
         applySubtitleStyle(); subtitle.bringToFront();
         if (isAudio) loadAlbumArt(it);
-        // NAS 인증 헤더
-        String headers = "";
-        if ("nas".equals(it.kind) && !nasAuthHeader.isEmpty()) headers += "Authorization: " + nasAuthHeader;
-        if ("nas".equals(it.kind) && !nasCookie.isEmpty()) headers += (headers.isEmpty() ? "" : ",") + "Cookie: " + nasCookie;
-        try { MPVLib.INSTANCE.setOptionString("http-header-fields", headers); } catch (Exception ignored) {}
+        // NAS 인증 헤더 (최근 재생 kind=local이어도 저장 서버 주소면 붙인다)
+        applyNasHeadersForUrl(it.path);
         if (!"yt".equals(it.kind)) {
             pendingAudioUrl = "";
             try { MPVLib.INSTANCE.setOptionString("audio-file", ""); } catch (Throwable ignored) {}
@@ -1667,7 +1666,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 if (sess != nasSession || durationMs > 0 || !ttl.equals(currentTitle)) return;
                 log("nas watchdog retry direct " + ttl);
                 toast("NAS 재생이 안 잡혀 직접 주소로 다시 시도해요.");
-                try { String dp2 = direct.startsWith("sftp://") ? relayUrl(direct, ttl) : direct;
+                try { applyNasHeadersForUrl(direct);
+                    String dp2 = direct.startsWith("sftp://") ? relayUrl(direct, ttl) : direct;
                     MPVLib.INSTANCE.command(new String[]{"loadfile", dp2, "replace"}); } catch (Throwable ignored) {}
                 handler.postDelayed(() -> {
                     if (sess == nasSession && durationMs == 0 && ttl.equals(currentTitle))
@@ -1721,13 +1721,91 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             return "com.google.ios.youtube/" + clientVer + " (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
         return "com.google.android.youtube/" + clientVer + " (Linux; U; Android 15) gzip";
     }
+
+    // v1.8.7 재빌드 NAS 인증 복원: nasAuthHeader는 WebDAV 탐색 세션에서만 채워져
+    // 최근 재생·앱 재시작 뒤 재생하면 비어 릴레이/직접 재생이 401이 됐다.
+    // 저장된 NAS 서버 중 URL 호스트와 맞는 서버의 자격증명으로 헤더를 다시 만든다.
+    // 자격증명은 저장 서버 호스트에만 붙이고, 값은 로그에 남기지 않는다.
+    private String cfgHostOnly(JSONObject cfg) {
+        String h = cfg.optString("host").trim().replaceAll("^\\w+://", "");
+        int slash = h.indexOf('/'); if (slash >= 0) h = h.substring(0, slash);
+        int at = h.lastIndexOf('@'); if (at >= 0) h = h.substring(at + 1);
+        Matcher pm = Pattern.compile("^(.+):(\\d+)$").matcher(h);
+        if (pm.find()) h = pm.group(1);
+        return h.toLowerCase(java.util.Locale.US);
+    }
+    private boolean isSavedNasUrl(String url) {
+        if (url == null) return false;
+        try {
+            String host = new URL(url).getHost();
+            if (host == null || host.isEmpty()) return false;
+            host = host.toLowerCase(java.util.Locale.US);
+            JSONArray servers = nasServers();
+            for (int i = 0; i < servers.length(); i++) {
+                JSONObject cfg = servers.optJSONObject(i); if (cfg == null) continue;
+                String proto = cfg.optString("proto");
+                String ch = cfgHostOnly(cfg);
+                if (ch.isEmpty()) continue;
+                if ("quickconnect".equals(proto)) {
+                    String id = ch.replaceAll("\\.quickconnect\\.to$", "");
+                    if (host.equals(ch) || host.equals(id + ".quickconnect.to")
+                            || host.startsWith(id + ".")) return true;
+                } else if (host.equals(ch)) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+    private String nasAuthForUrl(String url) {
+        if (url == null || url.contains("googlevideo")) return "";
+        try {
+            URL u = new URL(url);
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+            if (host.isEmpty()) return "";
+            String ui = u.getUserInfo();
+            if (ui != null && !ui.isEmpty()) {
+                String dec = java.net.URLDecoder.decode(ui, "UTF-8");
+                return "Basic " + Base64.encodeToString(dec.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            }
+            String cached = nasAuthCache.get(host + ":" + u.getPort());
+            if (cached != null) return cached;
+            String found = "";
+            JSONArray servers = nasServers();
+            for (int i = 0; i < servers.length(); i++) {
+                JSONObject cfg = servers.optJSONObject(i); if (cfg == null) continue;
+                String proto = cfg.optString("proto");
+                if (!"https".equals(proto) && !"http".equals(proto)) continue;
+                if (!host.equals(cfgHostOnly(cfg))) continue;
+                String cfgPort = cfg.optString("port").trim();
+                if (!cfgPort.isEmpty() && u.getPort() > 0
+                        && !cfgPort.equals(String.valueOf(u.getPort()))) continue;
+                String user = cfg.optString("user");
+                if (user.isEmpty()) continue;
+                found = "Basic " + Base64.encodeToString(
+                    (user + ":" + cfg.optString("pass")).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                break;
+            }
+            nasAuthCache.put(host + ":" + u.getPort(), found);
+            return found;
+        } catch (Exception ignored) { return ""; }
+    }
+    // mpv 직접 재생용 헤더: kind가 local로 남은 최근 재생 NAS도 주소 기준으로 붙인다.
+    private void applyNasHeadersForUrl(String path) {
+        String auth = nasAuthForUrl(path);
+        if (auth.isEmpty() && isSavedNasUrl(path)) auth = nasAuthHeader;
+        String headers = "";
+        if (!auth.isEmpty()) headers += "Authorization: " + auth;
+        if (!nasCookie.isEmpty() && isSavedNasUrl(path))
+            headers += (headers.isEmpty() ? "" : ",") + "Cookie: " + nasCookie;
+        try { MPVLib.INSTANCE.setOptionString("http-header-fields", headers); } catch (Exception ignored) {}
+        log("nas headers applied=" + (!headers.isEmpty()) + " savedNas=" + isSavedNasUrl(path));
+    }
     private HttpURLConnection relayOpen(String url, String range) throws Exception {
         return relayOpen(url, range, null);
     }
     private HttpURLConnection relayOpen(String url, String range, String ua) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        if (conn instanceof javax.net.ssl.HttpsURLConnection) {
-            // NAS 자체서명 인증서 허용 (사용자가 직접 지정한 서버/스트림만 릴레이한다)
+        if (conn instanceof javax.net.ssl.HttpsURLConnection && isSavedNasUrl(url)) {
+            // 저장해 둔 NAS 한정 자체서명·호스트명 불일치 허용 (그 외는 기본 검증)
             javax.net.ssl.HttpsURLConnection hc = (javax.net.ssl.HttpsURLConnection) conn;
             hc.setSSLSocketFactory(trustAllFactory());
             hc.setHostnameVerifier((host, sess) -> true);
@@ -1741,9 +1819,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             ? "com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip"
             : "ToDaPlayer/" + VERSION);
         if (range != null) conn.setRequestProperty("Range", range);
-        if (!nasAuthHeader.isEmpty() && !url.contains("googlevideo"))
-            conn.setRequestProperty("Authorization", nasAuthHeader);
-        if (!nasCookie.isEmpty() && !url.contains("googlevideo"))
+        String auth = nasAuthForUrl(url);
+        if (auth.isEmpty() && isSavedNasUrl(url)) auth = nasAuthHeader;
+        if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);
+        if (!nasCookie.isEmpty() && isSavedNasUrl(url))
             conn.setRequestProperty("Cookie", nasCookie);
         return conn;
     }
@@ -3096,8 +3175,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     if (!it.path.equals(currentPath)) return;
                     try {
                         Map<String, String> h = new HashMap<>();
-                        if (!nasAuthHeader.isEmpty()) h.put("Authorization", nasAuthHeader);
-                        if (!nasCookie.isEmpty()) h.put("Cookie", nasCookie);
+                        String subAuth = nasAuthForUrl(cand[0]);
+                        if (subAuth.isEmpty() && isSavedNasUrl(cand[0])) subAuth = nasAuthHeader;
+                        if (!subAuth.isEmpty()) h.put("Authorization", subAuth);
+                        if (!nasCookie.isEmpty() && isSavedNasUrl(cand[0])) h.put("Cookie", nasCookie);
                         Resp r = http("GET", cand[0], h, null, 8000);
                         String text = decodeSubtitleBytes(r.bytes);
                         log("nas subtitle try code=" + r.code + " hint=" + cand[1]
@@ -4944,6 +5025,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             } catch (Exception ignored) { stored.put(o); }
         }
         prefs.edit().putString("nasServers", stored.toString()).commit();
+        nasAuthCache.clear();
     }
     private void showNasMenu() {
         JSONArray servers = nasServers();
@@ -8525,6 +8607,17 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     // ---------- HTTP·진행 창 ----------
     private Resp http(String method, String url, Map<String, String> headers, String body, int timeoutMs) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        if (c instanceof javax.net.ssl.HttpsURLConnection && isSavedNasUrl(url)) {
+            // 자막 경로도 재생 릴레이와 동일하게: 저장 NAS 한정 호스트명 검증 완화.
+            // (인증서 호스트명이 DDNS 주소와 달라 SSLPeerUnverifiedException이 반복됐다)
+            javax.net.ssl.HttpsURLConnection hc = (javax.net.ssl.HttpsURLConnection) c;
+            hc.setSSLSocketFactory(trustAllFactory());
+            hc.setHostnameVerifier((host, sess) -> true);
+        }
+        if (!headers.containsKey("Authorization")) {
+            String auth = nasAuthForUrl(url);
+            if (!auth.isEmpty()) headers.put("Authorization", auth);
+        }
         c.setRequestMethod(method); c.setConnectTimeout(timeoutMs); c.setReadTimeout(timeoutMs);
         c.setInstanceFollowRedirects(true);
         for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());

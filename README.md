@@ -10,11 +10,11 @@
 
 | 파일 | 용도 | 크기 |
 |---|---|---|
-| `ToDaPlayer-Windows-FullCodec-v1.8.7.exe` | Windows exe형 (포터블, 설치 없이 실행) | 167,591,226 B |
-| `ToDaPlayer-Setup-v1.8.7.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 194,996,770 B |
-| `ToDaPlayer-Windows-Folder-v1.8.7.zip` | Windows 폴더형 (압축 풀고 실행) | 257,560,541 B |
+| `ToDaPlayer-Windows-FullCodec-v1.8.7.exe` | Windows exe형 (포터블, 설치 없이 실행) | 175,832,178 B |
+| `ToDaPlayer-Setup-v1.8.7.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 194,997,160 B |
+| `ToDaPlayer-Windows-Folder-v1.8.7.zip` | Windows 폴더형 (압축 풀고 실행) | 256,583,181 B |
 | `ToDaPlayer-Android-FullCodec-v1.8.7.apk` | Android APK (arm64 전용) | 73,997,382 B |
-| `ToDaPlayer-macOS-universal-v1.8.7.dmg` | macOS 유니버설 (Intel + Apple Silicon, macOS 11 이상) | 364,332,539 B |
+| `ToDaPlayer-macOS-universal-v1.8.7.dmg` | macOS 유니버설 (Intel + Apple Silicon, macOS 11 이상) | 367,888,005 B |
 
 Windows 세 가지 모두 같은 v1.8.7입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
 
@@ -22,11 +22,11 @@ Windows 세 가지 모두 같은 v1.8.7입니다. 코드 서명 인증서가 없
 
 SHA-256:
 
-- Windows exe형: `b8224f5734a3226e1a51a5e60621a3c293df7d65fdd72a37e1bbfd7def046f62`
-- Windows 설치형: `d1b754c7ac3efbc967f97c3f8fcd43734d8282b7fe2e44e351fcfc2ac675101a`
-- Windows 폴더형: `cdfcabc7127398edad4b58ae2593f7df6f6fa23d7255076fe393f89d5f8c887e`
-- Android APK: `d333d9ddd14dc4b100788f50783f46343595c258ded348dce91d28a6271cfb18`
-- macOS DMG: `581aa58e3423df0da42a278dd1a786051fe715448f8b78577823ba2d4a20c0b7`
+- Windows exe형: `4323e68d2adf7a7034cc1408c098a6c006711935bb5ae3582b9134b63fbfbf88`
+- Windows 설치형: `6e97feb8aafd1c0fcc1e5d1eabd7cbdbe45743f7a16fd51b9bea78ee201c97f2`
+- Windows 폴더형: `adb07699a98b898da10b332b8258b07aa9d8c4a9c4a1716f78df1d690971c510`
+- Android APK: `77cc53584c3e54f7e501f83715fc0b1fc9bef712676db2830f4adc13f37b0f2a`
+- macOS DMG: `b391c526fece8bad5476c7a6a8cd44c86a3d90f744bf5a5f26c0766361b217e7`
 
 ## 주요 기능
 
@@ -51,6 +51,8 @@ SHA-256:
 - GitHub 업데이트 확인: 실행 시 자동 확인 + 수동 버튼, 새 버전 알림
 - 앱 안 업데이트 다운로드: 진행률 % 표시, 완료 후 설치/실행, 서명 경고 안내 포함
 - 전 플랫폼 v1.8.7 (Windows 3종 · Android APK · macOS 유니버설 DMG)
+- 같은 v1.8.7 재빌드: Windows exe형(포터블)에 실행 준비 진행 창 표시, 최초 1회만 압축 해제해 `%LOCALAPPDATA%\ToDaPlayer\portable-cache`에 캐시하고 두 번째 실행부터 재사용
+- Android NAS(WebDAV) 재생 인증 복원: 최근 재생·앱 재시작 뒤에도 저장된 NAS 자격증명을 릴레이/직접 재생에 붙이고, 자막 경로 SSL 호스트명 검증을 저장 NAS 한정으로 재생 경로와 동일하게 완화
 
 ## 한계
 
@@ -66,7 +68,9 @@ SHA-256:
 - `android/` — Android 앱 소스 (MainActivity, PlaybackService, UpdateApkProvider, 매니페스트, 오픈소스 고지)
 - `assets/logo.svg` — 로고
 - `installer.nsi` — 설치형 NSIS 스크립트
-- `package.json` — electron-builder 설정
+- `portable.nsi` — 포터블 NSIS 스크립트 (진행 창 + 캐시 재사용)
+- `electron-builder.yml` — electron-builder 설정
+- `package.json` — 앱 메타데이터·의존성
 
 저장소에 넣지 않은 것: 빌드 바이너리(릴리즈 첨부), `engine/`의 FFmpeg·yt-dlp 실행 파일과 Android 네이티브 라이브러리·폰트·아이콘 일체(용량·라이선스 — FFmpeg는 BtbN GPL 빌드, 소스는 ffmpeg.org / github.com/BtbN/FFmpeg-Builds), Android 키스토어와 빌드 스크립트, 개인 API 키·NAS 비밀번호(앱에도 포함되지 않습니다).
 

@@ -1,0 +1,44 @@
+appId: com.todaplayer.app
+productName: ToDaPlayer
+electronVersion: 35.7.5
+npmRebuild: false
+directories:
+  output: release-187-rebuild
+files:
+  - src/**/*
+  - assets/**/*
+  - package.json
+  - node_modules/koffi/**/*
+  - node_modules/@koromix/**/*
+  - node_modules/ssh2/**/*
+  - node_modules/asn1/**/*
+  - node_modules/bcrypt-pbkdf/**/*
+  - node_modules/safer-buffer/**/*
+  - node_modules/tweetnacl/**/*
+  - node_modules/cpu-features/**/*
+  - node_modules/nan/**/*
+  - node_modules/buildcheck/**/*
+asarUnpack:
+  - "**/node_modules/@koromix/**/*"
+  - "**/node_modules/cpu-features/**/*"
+win:
+  target: dir
+  icon: assets/icon.ico
+  signAndEditExecutable: false
+  extraResources:
+    - from: engine
+      to: engine
+mac:
+  target: dmg
+  icon: assets/icon.icns
+  category: public.app-category.entertainment
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  extraResources:
+    - from: engine-mac
+      to: engine
+dmg:
+  format: UDZO
+  title: ToDaPlayer
+  artifactName: ToDaPlayer-macOS-universal-v${version}.dmg

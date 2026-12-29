@@ -1251,7 +1251,7 @@ app.whenReady().then(() => {
       cb({ requestHeaders: h });
     });
   } catch {}
-  Menu.setApplicationMenu(null); migratePortableData(); loadState(); todaLogLine('[start] ToDa Player v1.8.2 userData=' + app.getPath('userData') + ' portableDir=' + (portableDir || '(없음)') + ' hwdec=' + settings.hwdec + ' ffmpeg=' + ffmpegPath());
+  Menu.setApplicationMenu(null); migratePortableData(); loadState(); todaLogLine('[start] ToDa Player v'+app.getVersion()+' userData=' + app.getPath('userData') + ' portableDir=' + (portableDir || '(없음)') + ' hwdec=' + settings.hwdec + ' ffmpeg=' + ffmpegPath());
 });
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', stopMpv);

@@ -8,3 +8,5 @@
 - Mornye 열기 버튼 글자 잘림 수정
 
 제작자 기쁜날의왈츠. Windows SmartScreen·macOS Gatekeeper 경고가 뜰 수 있습니다(서명 없음).
+- 같은 v1.8.7 재빌드: Windows 포터블 실행 준비 진행 창 + 압축 해제 캐시 재사용(두 번째 실행부터 빠름)
+- Android NAS(WebDAV) 최근 재생·재시작 후 인증 헤더 복원(401 수정), 자막 SSL 호스트명 검증 완화(저장 NAS 한정)
