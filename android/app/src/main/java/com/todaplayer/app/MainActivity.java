@@ -490,8 +490,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             int screenHdp = (int) (getResources().getDisplayMetrics().heightPixels / density);
             // 적응형: 상단 예약은 화면 높이에 비례(120~150dp), 하단은 버튼 높이+여백 고정.
             int topDp = Math.max(120, Math.min(150, Math.round(screenHdp * 0.155f)))
-                + (immersive ? 0 : Math.round(statusInsetTop / density));
-            int navDp = immersive ? 0 : Math.round(navInsetBottom / density);
+                + (systemBarsHidden() ? 0 : Math.round(statusInsetTop / density));
+            int navDp = systemBarsHidden() ? 0 : Math.round(navInsetBottom / density);
             int availDp = screenHdp - topDp - 108 - navDp;
             int popupYdp = topDp + (availDp > 720 ? (availDp - 720) / 2 : 0);
             int maxH;
@@ -756,21 +756,28 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         return t.contains("-->") || up.contains("<SYNC") || t.contains("Dialogue:")
                 || Pattern.compile("(?m)^\\[\\d{1,3}:\\d{2}").matcher(t).find();
     }
-    // v1.9.0 시스템 바: 평소에는 상태표시줄만 숨기고 하단 홈바(내비게이션 바)는
-    // 보이게 둔다. 전체화면(immersive)에서만 홈바까지 가린다.
+    // v1.9.0 시스템 바: 세로 평소에는 상태표시줄과 하단 홈바를 항상 보이게 둔다.
+    // 전체화면(immersive)이거나 가로모드면 둘 다 가린다.
+    private boolean systemBarsHidden() {
+        return immersive || getResources().getConfiguration().orientation
+            == Configuration.ORIENTATION_LANDSCAPE;
+    }
     private void hideSystemBars() {
+        boolean hidden = systemBarsHidden();
         try { WindowInsetsController c = getWindow().getInsetsController();
             if (c != null) {
-                if (immersive) c.hide(WindowInsets.Type.systemBars());
-                else { c.hide(WindowInsets.Type.statusBars()); c.show(WindowInsets.Type.navigationBars()); }
-                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); } } catch (Exception ignored) {}
-        try { getWindow().getDecorView().setSystemUiVisibility(immersive
+                if (hidden) c.hide(WindowInsets.Type.systemBars());
+                else c.show(WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(hidden
+                    ? WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    : WindowInsetsController.BEHAVIOR_DEFAULT); } } catch (Exception ignored) {}
+        try { getWindow().getDecorView().setSystemUiVisibility(hidden
             ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            : View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            : View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE); } catch (Exception ignored) {}
         // 홈바가 UI를 가리지 않게 하단 inset만큼 root 패딩을 준다.
         // 전체화면(immersive)에서는 홈바를 숨기므로 패딩을 없앤다.
@@ -1170,8 +1177,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int bottom = insets.getSystemWindowInsetBottom();
             if (bottom > 0) navInsetBottom = bottom;
-            // 상태표시줄은 평소 숨겨 두지만 스와이프로 잠깐 나올 때 상단 UI를
-            // 가리지 않게, 그 높이만큼만 상단 UI를 내려 둔다.
+            // 상태표시줄이 평소 항상 보이므로 그 높이만큼 상단 UI를 내려
+            // 겹치지 않게 한다.
             int top = 0;
             try {
                 if (android.os.Build.VERSION.SDK_INT >= 30)
@@ -1182,7 +1189,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 if (resId > 0) top = getResources().getDimensionPixelSize(resId);
             }
             if (top > 0) statusInsetTop = top;
-            v.setPadding(0, immersive ? 0 : top, 0, immersive ? 0 : bottom);
+            v.setPadding(0, systemBarsHidden() ? 0 : top, 0, systemBarsHidden() ? 0 : bottom);
             return insets;
         });
         setContentView(root);
