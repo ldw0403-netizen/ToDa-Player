@@ -128,6 +128,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private SurfaceView video; private ImageView albumArt; private View rotationCover;
     private boolean mpvReady = false, surfaceReady = false, paused = true, immersive = false, controlsVisible = true;
     private int navInsetBottom = 0; // 홈바 높이(px). 팝업 하단 예약 계산에 쓴다.
+    private int statusInsetTop = 0; // 상태표시줄 높이(px). 상단 UI를 그만큼만 내리는 데 쓴다.
     private long positionMs = 0, durationMs = 0, mpvCueStart = 0, mpvCueEnd = 0;
     private String pendingFile = null, mpvCueText = "", currentPath = "", currentTitle = "";
     private TextView title, subtitle, timeLabel, gestureLabel, speedLabel, subSyncLabel;
@@ -488,7 +489,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             float density = getResources().getDisplayMetrics().density;
             int screenHdp = (int) (getResources().getDisplayMetrics().heightPixels / density);
             // 적응형: 상단 예약은 화면 높이에 비례(120~150dp), 하단은 버튼 높이+여백 고정.
-            int topDp = Math.max(120, Math.min(150, Math.round(screenHdp * 0.155f)));
+            int topDp = Math.max(120, Math.min(150, Math.round(screenHdp * 0.155f)))
+                + (immersive ? 0 : Math.round(statusInsetTop / density));
             int navDp = immersive ? 0 : Math.round(navInsetBottom / density);
             int availDp = screenHdp - topDp - 108 - navDp;
             int popupYdp = topDp + (availDp > 720 ? (availDp - 720) / 2 : 0);
@@ -1168,7 +1170,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int bottom = insets.getSystemWindowInsetBottom();
             if (bottom > 0) navInsetBottom = bottom;
-            v.setPadding(0, 0, 0, immersive ? 0 : bottom);
+            // 상태표시줄은 평소 숨겨 두지만 스와이프로 잠깐 나올 때 상단 UI를
+            // 가리지 않게, 그 높이만큼만 상단 UI를 내려 둔다.
+            int top = 0;
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 30)
+                    top = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top;
+            } catch (Exception ignored) {}
+            if (top <= 0) {
+                int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (resId > 0) top = getResources().getDimensionPixelSize(resId);
+            }
+            if (top > 0) statusInsetTop = top;
+            v.setPadding(0, immersive ? 0 : top, 0, immersive ? 0 : bottom);
             return insets;
         });
         setContentView(root);
