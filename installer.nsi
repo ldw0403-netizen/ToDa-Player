@@ -34,6 +34,9 @@ VIAddVersionKey "ProductVersion" "1.8.8"
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "Korean"
 Section "Install"
+  ; 실행 중인 ToDa Player가 있으면 먼저 종료한다 (업데이트 설치 시 파일 사용 중 오류 방지, 없으면 무시)
+  nsExec::ExecToLog 'taskkill /IM ToDaPlayer.exe /F'
+  Sleep 800
   SetOutPath "$INSTDIR"
   File /r "win-unpacked\*.*"
   File "/oname=ToDaPlayer.ico" "..\assets\icon.ico"
@@ -50,6 +53,9 @@ Section "Install"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ToDaPlayer" "DisplayIcon" "$INSTDIR\ToDaPlayer.ico"
 SectionEnd
 Section "Uninstall"
+  ; 실행 중인 ToDa Player가 있으면 먼저 종료한다 (업데이트 설치 시 파일 사용 중 오류 방지, 없으면 무시)
+  nsExec::ExecToLog 'taskkill /IM ToDaPlayer.exe /F'
+  Sleep 800
   RMDir /r "$INSTDIR"
   Delete "$DESKTOP\ToDa Player.lnk"
   RMDir /r "$SMPROGRAMS\ToDa Player"

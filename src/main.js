@@ -1483,6 +1483,12 @@ ipcMain.handle('update:download', async (_e, payload) => {
   if (result.ok) {
     const err = await shell.openPath(result.file);
     if (err) { todaLogLine('[update] 받은 파일 열기 실패 ' + result.file + ' · ' + err); return { ok: true, file: result.file, openError: err }; }
+    // Windows 설치 프로그램이 실행 중인 ToDaPlayer.exe를 덮어쓸 수 있도록 앱을 종료한다.
+    // (종료하지 않으면 설치가 파일 사용 중 오류로 실패한다. DMG 등 다른 플랫폼은 기존 동작 유지)
+    if (process.platform === 'win32' && /\.exe$/i.test(result.file)) {
+      todaLogLine('[update] 설치 프로그램 실행 — 업데이트 설치를 위해 앱 종료 ' + result.file);
+      setTimeout(() => { try { app.quit(); } catch {} }, 500);
+    }
   }
   return result;
 });

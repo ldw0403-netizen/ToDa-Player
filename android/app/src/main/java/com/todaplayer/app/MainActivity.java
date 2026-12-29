@@ -1286,6 +1286,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
 
     // ---------- 폴더 목록 (권한 부여 후 MediaStore 폴더 그룹) ----------
     private boolean pendingAudioFolders = false;
+    private Boolean pendingMornyePlayNow = null; // Mornye 권한 요청 뒤 이어갈 동작(null=없음)
     private void showMediaFolders(boolean audio) {
         pendingAudioFolders = audio;
         String perm = audio ? "android.permission.READ_MEDIA_AUDIO" : "android.permission.READ_MEDIA_VIDEO";
@@ -1301,7 +1302,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (req == 77) {
             boolean ok = false;
             for (int g : grants) if (g == android.content.pm.PackageManager.PERMISSION_GRANTED) ok = true;
-            if (ok) loadMediaFolders(pendingAudioFolders);
+            if (pendingMornyePlayNow != null) {
+                boolean playNow = pendingMornyePlayNow; pendingMornyePlayNow = null;
+                if (ok) loadMornyeDefaultLibrary(playNow);
+                else toast("음원 권한이 없어 Mornye 라이브러리를 읽지 못했어요. 폴더 지정을 이용해 주세요.");
+            }
+            else if (ok) loadMediaFolders(pendingAudioFolders);
             else { toast("권한이 없어 파일 선택으로 열어요.");
                 pick(pendingAudioFolders ? REQ_AUDIO : REQ_VIDEO, pendingAudioFolders ? "audio/*" : "video/*"); }
         }
@@ -2674,7 +2680,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         // 제목·아티스트·앨범 메타데이터와 같은 이름 가사파일(.lrc 등)까지 가져온다.
         if (checkSelfPermission("android.permission.READ_MEDIA_AUDIO")
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            pendingAudioFolders = true;
+            // 권한을 받은 뒤 Mornye 읽기를 이어간다 (예전에는 음악 폴더 목록이 열려 Mornye를 못 찾은 것처럼 보였다)
+            pendingMornyePlayNow = playNow;
             requestPermissions(new String[]{"android.permission.READ_MEDIA_AUDIO"}, 77); return;
         }
         showProgress("Mornye 라이브러리 읽는 중…", -1);
@@ -2686,7 +2693,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 try (android.database.Cursor c = getContentResolver().query(base,
                         new String[]{"_id", "_display_name", "relative_path", "duration", "date_modified", "_size",
                             "title", "artist", "album"},
-                        "relative_path LIKE ?", new String[]{"Music/Mornye%"},
+                        "relative_path LIKE ?", new String[]{"%Mornye%"},
                         "_display_name ASC")) {
                     while (c != null && c.moveToNext()) {
                         Item it = new Item(c.getString(1),
@@ -2707,7 +2714,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 try (android.database.Cursor c = getContentResolver().query(files,
                         new String[]{"_id", "_display_name", "relative_path", "_size"},
                         "relative_path LIKE ? AND (_display_name LIKE '%.lrc' OR _display_name LIKE '%.srt' OR _display_name LIKE '%.smi')",
-                        new String[]{"Music/Mornye%"}, null)) {
+                        new String[]{"%Mornye%"}, null)) {
                     while (c != null && c.moveToNext()) {
                         String name = c.getString(1);
                         if (name == null) continue;
@@ -2720,6 +2727,27 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     }
                 }
             } catch (Exception e) { log("mornye library fail " + e); }
+            // Audio 목록에 안 잡힌 형식(opus 등)이 있을 수 있어 비어 있으면 파일 목록에서 음원을 찾는다.
+            if (items.isEmpty()) {
+                try {
+                    Uri files = android.provider.MediaStore.Files.getContentUri("external");
+                    try (android.database.Cursor c = getContentResolver().query(files,
+                            new String[]{"_id", "_display_name", "relative_path", "_size", "date_modified"},
+                            "relative_path LIKE ?", new String[]{"%Mornye%"}, "_display_name ASC")) {
+                        while (c != null && c.moveToNext()) {
+                            String name = c.getString(1);
+                            if (name == null || !AUDIO_RE.matcher(name).find()) continue;
+                            Item it = new Item(name,
+                                Uri.withAppendedPath(files, String.valueOf(c.getLong(0))).toString(), "local");
+                            it.folder = c.getString(2);
+                            try { it.size = c.getLong(3); } catch (Exception ignored) {}
+                            try { it.dateMs = c.getLong(4) * 1000L; } catch (Exception ignored) {}
+                            items.add(it);
+                        }
+                    }
+                    log("mornye files fallback items=" + items.size());
+                } catch (Exception e) { log("mornye files fallback fail " + e); }
+            }
             pairMornyeLyrics(items, lyricFiles);
             hideProgress();
             openMornyePlaylist(items, playNow);
@@ -2748,6 +2776,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     if (dur != null) it.durMs = Long.parseLong(dur);
                     r.release();
                 } catch (Exception ignored) {}
+            }
+            if (items.isEmpty()) {
+                // 지정 폴더 권한이 풀렸거나 폴더가 비었으면 기본 라이브러리(Music/Mornye 등)로 폴백한다.
+                log("mornye tree empty, fallback to default library");
+                hideProgress();
+                toast("지정 폴더에서 곡을 찾지 못해 기본 Mornye 라이브러리를 읽어요.");
+                loadMornyeDefaultLibrary(playNow);
+                return;
             }
             pairMornyeLyrics(items, lyricFiles);
             hideProgress();
