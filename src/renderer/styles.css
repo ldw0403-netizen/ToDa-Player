@@ -553,7 +553,7 @@ body.minipip .icon-btn{padding:4px 5px;font-size:14px}
 
 /* v1.5.3 NAS 아코디언(유튜브·Mornye 아래) + 파일 다운로드 버튼 + 메뉴 라벨 */
 nav{grid-template-columns:1fr 1fr 1fr}
-nav .nav{padding:9px 4px;font-size:13px}
+nav .nav{padding:9px 2px;font-size:clamp(11px,1.05vw,12.5px);letter-spacing:-.04em;white-space:nowrap;overflow:visible;text-overflow:clip;min-width:0;line-height:1.35}
 .nas-box{display:flex;flex-direction:column;gap:8px}
 .nas-banner{width:100%;text-align:center;font-weight:800;color:#fff;border:0;padding:11px 12px;border-radius:10px;cursor:pointer;position:relative;overflow:hidden;background:linear-gradient(135deg,#0ea5e9,#2563eb 55%,#1d4ed8);text-shadow:0 1px 2px rgba(0,0,0,.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -10px 18px rgba(0,0,0,.18),0 5px 14px rgba(37,99,235,.28)}
 .nas-banner::after{content:"";position:absolute;left:0;right:0;top:0;height:48%;background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.04));pointer-events:none;border-radius:inherit}
@@ -851,3 +851,9 @@ body.side-collapsed #sidebar{display:none}
 /* v1.7.1 Mornye 목록 행: 제목 + 아티스트·앨범·가사 */
 .file-item .fi-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-item .fi-sub{display:block;margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* v1.8.7 칩 적응형(기본화면 레이아웃 유지) + Mornye 버튼 글자 잘림 + 정보 버튼 높이 맞춤 */
+@media (max-width:960px){nav .nav{font-size:11px;padding:8px 1px}}
+.mornye-banner{min-height:44px;line-height:1.45;display:flex;align-items:center;justify-content:center;overflow:visible}
+.info .drawer-actions{grid-auto-rows:1fr;align-items:stretch}
+.info .drawer-actions button{height:100%;min-height:48px;display:flex;align-items:center;justify-content:center;line-height:1.4}

@@ -962,6 +962,25 @@ async function play(file) {
     const sibs = (state.files || []).filter((f) => window.__todaBook.isBookFile(f)).map((f) => ({ url: f, name: baseName(f) }));
     return window.__todaBook.openBookViewer(file, baseName(file), sibs);
   }
+  /* v1.8.7 NAS 세션 만료 시 저장 서버로 재연결해 같은 파일 재생 */
+  if (isNasFile(file) && window.toda && window.toda.nasSessionAlive && !nasReconnecting.has(file)) {
+    let alive = true;
+    try { const a = await window.toda.nasSessionAlive(file); alive = !!(a && a.alive); } catch { alive = true; }
+    if (!alive) {
+      nasReconnecting.add(file);
+      toast('NAS 연결이 만료돼 다시 연결하는 중이에요…');
+      let fresh = null;
+      try { fresh = await reconnectNasFile(file); } catch {}
+      nasReconnecting.delete(file);
+      if (fresh && fresh !== file) {
+        state.recent = (state.recent || []).map((f) => (f === file ? fresh : f));
+        playlist = playlist.map((f) => (f === file ? fresh : f));
+        return play(fresh);
+      }
+      toast('NAS 파일을 다시 찾지 못했어요. 왼쪽 NAS에서 서버를 다시 연결해 주세요.');
+      return;
+    }
+  }
   closeYoutube();
   state.lyrics = []; state.cue = null; updateKaraoke();   // v1.3.3 [패치2] 곡 변경 시 이전 가사 하이라이트 잔상 즉시 초기화
   const _pi = playlist.indexOf(file); if (_pi >= 0) playIndex = _pi;
@@ -1823,6 +1842,7 @@ async function checkForUpdate(manual) {
   }
 }
 if ($('updateCheckBtn')) $('updateCheckBtn').onclick = () => checkForUpdate(true);
+if ($('githubBtn')) $('githubBtn').onclick = () => openUpdateUrl('https://github.com/' + UPDATE_REPO);
 let ghUpdateDownloading = false;
 if (window.toda && window.toda.onUpdateDownloadProgress) window.toda.onUpdateDownloadProgress((d) => {
   const btn = $('updateDownloadBtn'), txt = $('updateBannerText');
@@ -2505,6 +2525,56 @@ function nasFolderLabel(b64) { const c = nasFolderCfg(b64); return c && c.__name
    다운로드 버튼은 팝업을 닫지 않고 진행 상태를 팝업 하단에 보여준다. */
 let nasPopup = { cfg: null, items: [], history: [], label: '', shown: 200, filter: '' };
 const nasSubtitleByUrl = new Map();   // v1.7.1 NAS 미디어 url → 같은 이름 자막 url
+/* v1.8.7 NAS 최근 재생 재연결: 릴레이 URL의 세션 핸들은 앱 재시작·30분 만료로 죽는다.
+   탐색 때 파일 메타(이름·폴더·서버)를 기억해 두고, 죽은 URL을 누르면 저장된 서버로
+   다시 연결해 같은 파일을 찾아 새 URL로 재생한다. 메타가 없는 옛 최근 재생은
+   저장 서버들을 폴더 깊이 2까지 훑어 같은 이름 파일을 찾는다. */
+const nasReconnecting = new Set();
+function nasMetaAll() { try { return store.get('nasRecentMeta', {}); } catch { return {}; } }
+function nasMetaSave(url, meta) {
+  const all = nasMetaAll(); all[url] = meta; all['name:' + meta.name] = meta;
+  const keys = Object.keys(all); if (keys.length > 200) keys.slice(0, keys.length - 200).forEach((k) => delete all[k]);
+  store.set('nasRecentMeta', all);
+}
+async function nasFindInFolder(cfg, name, depth) {
+  const r = await window.toda.nasConnect(cfg);
+  if (!r || !r.ok) return null;
+  const items = r.items || [];
+  const hit = items.find((it) => !it.isDir && it.url && it.name === name);
+  if (hit) {
+    if (hit.subtitleUrl) nasSubtitleByUrl.set(hit.url, hit.subtitleUrl);
+    nasMetaSave(hit.url, { name: hit.name, dir: cfg.path || '', host: cfg.host, user: cfg.user || '', proto: cfg.proto });
+    return hit.url;
+  }
+  if (depth > 0) {
+    for (const d of items.filter((it) => it.isDir).slice(0, 24)) {
+      const found = await nasFindInFolder({ ...cfg, path: d.path }, name, depth - 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+async function reconnectNasFile(file) {
+  if (!window.toda || !window.toda.nasConnect) return null;
+  const name = baseName(file);
+  const all = nasMetaAll();
+  const meta = all[file] || all['name:' + name] || null;
+  const servers = nasServersGet();
+  if (meta) {
+    const sv = servers.find((s) => s.host === meta.host && (s.user || '') === (meta.user || '')) || servers[0];
+    if (sv && !sv.passDecryptFailed) {
+      const found = await nasFindInFolder({ ...sv, path: meta.dir || sv.path || '' }, meta.name, 0);
+      if (found) return found;
+    }
+  }
+  for (const sv of servers) {
+    if (sv.passDecryptFailed) continue;
+    const found = await nasFindInFolder({ ...sv }, name, 2);
+    if (found) return found;
+  }
+  return null;
+}
+
 function nasNameCmp(a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ko', { numeric: true, sensitivity: 'base' }); }
 /* v1.6.5 뒤로가기: 왼쪽 바 목록으로 들어와 history가 비어도 현재 경로에서
    부모 폴더를 계산해 돌아간다(기존에는 버튼이 비활성이라 못 돌아갔다). */
@@ -2666,6 +2736,7 @@ async function nasBrowse(cfg, keepHistory) {
     (it.isDir ? folders : files).push(it);
     if (!it.isDir && it.url && it.subtitleUrl) nasSubtitleByUrl.set(it.url, it.subtitleUrl);
     if (!it.isDir && it.url) listMeta.set(it.url, { size: it.size || 0, mtime: it.mtime || 0 });
+    if (!it.isDir && it.url) nasMetaSave(it.url, { name: it.name, dir: cfg.path || '', host: cfg.host, user: cfg.user || '', proto: cfg.proto });
   });
   folders.sort(nasNameCmp); files.sort(nasNameCmp); subs.sort(nasNameCmp);   // v1.7.1 이름순 정렬
   /* 자막 파일 ↔ 짝 영상 연결 표시용 */

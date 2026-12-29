@@ -2153,6 +2153,14 @@ ipcMain.handle('mornye:open', async () => {   // 구버전 호환 경로
    QuickConnect/SMB/WebDAV/FTP/FTPS 연결을 받아 원격 파일 리스트를 반환한다.
    렌더러는 이 리스트를 재생목록에 뿌리고, 항목 클릭 시 url로 바로 재생한다.
    SMB는 UNC 경로를 직접, 나머지는 /nasfile 릴레이 URL을 사용한다. */
+/* v1.8.7 NAS 최근 재생 재연결: 릴레이 세션이 살아 있는지 확인 */
+ipcMain.handle('nas:session-alive', (_e, url) => {
+  const m = /^http:\/\/127\.0\.0\.1:47821\/nasfile\/([^/]+)\/(.+)$/.exec(String(url || ''));
+  if (!m) return { alive: false };
+  const sess = nasSessionTouch(m[1]);
+  let name = ''; try { name = decodeURIComponent(m[2]); } catch { name = m[2]; }
+  return { alive: !!(sess && sess.files && sess.files.has(name)) };
+});
 ipcMain.handle('nas:connect', async (_e, cfg) => {
   const r = await nasConnect(cfg || {}, nasSessions);
   if (!r || !r.ok) { todaLogLine('[nas] 연결 실패 proto=' + (cfg && cfg.proto) + ' ' + ((r && r.error) || '알 수 없는 오류')); return r || { ok: false, error: '알 수 없는 오류' }; }

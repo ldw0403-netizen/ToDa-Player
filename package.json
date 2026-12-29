@@ -4,78 +4,9 @@
   "license": "UNLICENSED",
   "main": "src/main.js",
   "name": "toda-player",
-  "version": "1.8.6",
+  "version": "1.8.7",
   "dependencies": {
     "koffi": "^3.5.1",
     "ssh2": "^2.0.0"
-  },
-  "scripts": {
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/ai-context.js && node --check src/renderer/app.js && node --check src/renderer/book.js"
-  },
-  "build": {
-    "appId": "com.todaplayer.app",
-    "productName": "ToDaPlayer",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "src/**/*",
-      "assets/**/*",
-      "package.json",
-      "node_modules/koffi/**/*",
-      "node_modules/@koromix/**/*"
-    ],
-    "asarUnpack": [
-      "node_modules/koffi/**/*",
-      "node_modules/@koromix/**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "engine",
-        "to": "engine"
-      }
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "assets/icon.ico",
-      "signExecutable": false,
-      "legalTrademarks": "기쁜날의왈츠"
-    },
-    "portable": {
-      "artifactName": "ToDaPlayer-Windows-FullCodec-v${version}.exe"
-    },
-    "nsis": {
-      "artifactName": "ToDaPlayer-Setup-v${version}.exe",
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "universal"
-          ]
-        }
-      ],
-      "category": "public.app-category.entertainment",
-      "identity": null
-    },
-    "dmg": {
-      "artifactName": "ToDaPlayer-macOS-universal-v${version}.dmg"
-    }
   }
 }

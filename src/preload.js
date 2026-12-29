@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('toda', {
   openNas: (url) => ipcRenderer.invoke('nas:open', url),
   // v1.4.8지푸 [수정2] NAS 통합 목록·재생(QuickConnect/SMB/WebDAV/FTP/FTPS 동일 경로)
   nasConnect: (cfg) => ipcRenderer.invoke('nas:connect', cfg),
+  nasSessionAlive: (url) => ipcRenderer.invoke('nas:session-alive', url),
   downloadNas: (item) => ipcRenderer.invoke('nas:download', item),
   cancelNasDownload: (url) => ipcRenderer.invoke('nas:download-cancel', url),
   onNasDownloadProgress: (callback) => ipcRenderer.on('nas:download-progress', (_event, data) => callback(data)),
