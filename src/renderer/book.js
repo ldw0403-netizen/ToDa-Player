@@ -231,6 +231,8 @@ async function openBookViewer(file, name, siblings) {
   if (!el) return false;
   bookState.blobs.forEach((u) => { try { URL.revokeObjectURL(u); } catch {} });
   bookState = { pages: [], idx: 0, title, key: String(file), zoom: 1, mode: 'page', blobs: [] };
+  // v1.9.2 mpv 영상 창(네이티브 레이어)이 만화 뷰어 위에 흰 창으로 남지 않게 숨긴다.
+  if (window.toda && window.toda.hideVideo) window.toda.hideVideo();
   el.hidden = false;
   el.querySelector('.book-body').innerHTML = '<p class="book-loading">불러오는 중이에요…</p>';
   el.querySelector('.book-title').textContent = title;

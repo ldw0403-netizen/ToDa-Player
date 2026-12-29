@@ -244,6 +244,13 @@ function parseAssText(text, strip) {
 }
 
 /* v1.7.1 NAS 자막: 릴레이로 받은 자막 바이트를 확장자별로 파싱한다. */
+// v1.9.2 가사 구간 표시(v1:, [v2], Verse 1:, Chorus:)는 가사가 아니라 제거한다.
+function stripLyricsPrefix(t) {
+  return String(t || '')
+    .replace(/^\s*(?:\[\s*)?(?:v|verse|chorus|bridge|intro|outro|pre-chorus|hook)\s*\d*\s*(?:\]|[:：.)])\s*/i, '')
+    .replace(/\s+(?:v|verse)\d+\s*[:：]\s*/gi, ' ')
+    .trim();
+}
 function parseSubtitleBuffer(buf, name, assStrip) {
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('euc-kr').decode(buf); }
@@ -256,7 +263,7 @@ function parseSubtitleBuffer(buf, name, assStrip) {
   }
   if (/\.lrc$/i.test(name)) {
     const cues = [];
-    text.split(/\r?\n/).forEach((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); const txt = m ? m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim() : ''; if (m && txt) cues.push({ start: Number(m[1]) * 60 + Number(m[2]), end: 0, text: txt }); });
+    text.split(/\r?\n/).forEach((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); const txt = m ? stripLyricsPrefix(m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '')) : ''; if (m && txt) cues.push({ start: Number(m[1]) * 60 + Number(m[2]), end: 0, text: txt }); });
     cues.sort((a, b) => a.start - b.start); cues.forEach((c, i) => { c.end = cues[i + 1] ? cues[i + 1].start : c.start + 5; });
     return cues;
   }
@@ -367,7 +374,7 @@ function createWindows() {
   });
   // mpv 렌더링 창 위에서도 마우스/우클릭/더블클릭이 UI에 전달되도록 클릭 통과 처리 (이슈 2)
   videoWindow.setIgnoreMouseEvents(true);
-  videoWindow.loadURL('about:blank');
+  videoWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<!doctype html><style>html,body{margin:0;background:#000}</style>')); // v1.9.2 about:blank 흰 창 레이어 방지
   subtitleWindow = new BrowserWindow({ parent: mainWindow, frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, show: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, hasShadow: false, webPreferences: { contextIsolation: true, nodeIntegration: false } });
   subtitleWindow.setIgnoreMouseEvents(true);
   // 자막 오버레이: 줄 위치를 setBottom(컨트롤바+12px)로 제어, 이동에 transition 적용 (이슈 4)
@@ -519,7 +526,7 @@ function playFile(file) {
   try {
     const dir = path.dirname(file); const base = path.basename(file, path.extname(file));
     const lrc = path.join(dir, base + '.lrc');
-    if (fs.existsSync(lrc)) { const cues = fs.readFileSync(lrc, 'utf8').split(/\r?\n/).map((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); return m ? { start: Number(m[1]) * 60 + Number(m[2]), text: m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim() } : null; }).filter(Boolean); sendEvent({ type: 'lyrics', cues }); }
+    if (fs.existsSync(lrc)) { const cues = fs.readFileSync(lrc, 'utf8').split(/\r?\n/).map((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); return m ? { start: Number(m[1]) * 60 + Number(m[2]), text: stripLyricsPrefix(m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '')) } : null; }).filter(Boolean); sendEvent({ type: 'lyrics', cues }); }
     const exts = ['.smi', '.srt', '.ass', '.ssa', '.vtt'];
     const sidecar = exts.map((e) => path.join(dir, base + e)).find((f) => fs.existsSync(f));
     if (sidecar && settings.subtitleMode !== 'off') setTimeout(() => mpvCommand(['sub-add', sidecar, 'select']), 600);
@@ -995,7 +1002,7 @@ app.whenReady().then(() => {
           const timed = [];
           raw.split(/\r?\n/).forEach((l) => {
             const stamps = [...l.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
-            const txt = l.replace(/\[\d+:\d+(?:\.\d+)?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim();
+            const txt = stripLyricsPrefix(l.replace(/\[\d+:\d+(?:\.\d+)?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, ''));
             if (stamps.length && txt) stamps.forEach((m) => timed.push({ start: Number(m[1]) * 60 + Number(m[2]), end: 0, text: txt }));
           });
           if (timed.length) {
@@ -1003,7 +1010,7 @@ app.whenReady().then(() => {
             timed.forEach((c, i) => { c.end = timed[i + 1] ? timed[i + 1].start : (dur > c.start ? Math.min(dur, c.start + 5) : c.start + 5); });   // v1.5.6 마지막 줄은 곡 끝을 넘기지 않게
             return finish(timed);
           }
-          const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          const lines = raw.split(/\r?\n/).map((l) => stripLyricsPrefix(l)).filter(Boolean);
           if (!lines.length) return finish([]);
           const span = dur > 0 ? dur / lines.length : 4;
           finish(lines.map((text, i) => ({ start: i * span, end: (i + 1) * span, text })));
@@ -2504,7 +2511,7 @@ ipcMain.handle('youtube:searchMore', async (_e, sessionId) => {
     return { ok: true, items: fresh.map(ytMapItem), done: !!r.done && !fresh.length };
   } catch (e) { return { ok: false, error: '추가 수집 실패: ' + ((e && e.message) || e) }; }
 });
-ipcMain.on('player:hideVideo', () => { if (videoWindow) videoWindow.hide(); mpvCommand(['set_property', 'pause', true]); });
+ipcMain.on('player:hideVideo', () => { if (videoWindow) videoWindow.hide(); if (subtitleWindow) subtitleWindow.hide(); if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 0); } catch {} } mpvCommand(['set_property', 'pause', true]); });
 ipcMain.handle('link:resolve', async (_e, url) => {
   if (/buzzheavier\.com\/[\w-]+/.test(url || '')) {
     try {
@@ -3119,7 +3126,7 @@ function runCapture(cmd, args, timeoutMs) {
   });
 }
 async function ghLatestRelease(repo) {
-  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.9.1', Accept: 'application/vnd.github+json' } });
+  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { 'User-Agent': 'ToDaPlayer v1.9.2', Accept: 'application/vnd.github+json' } });
   if (!r.ok) throw new Error('릴리스 조회 실패(' + r.status + ')');
   return r.json();
 }
@@ -3221,7 +3228,7 @@ ipcMain.handle('engine:updateAll', async (e) => {
         const st = whisperStatusInfo();
         let latestStamp = '', latestTag = '';
         try {
-          const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.9.1', Accept: 'application/vnd.github+json' } });
+          const relRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=30', { headers: { 'User-Agent': 'ToDaPlayer v1.9.2', Accept: 'application/vnd.github+json' } });
           if (relRes.ok) {
             for (const rel of await relRes.json()) {
               const a = (rel.assets || []).find((x) => x.name === 'whisper-bin-x64.zip');

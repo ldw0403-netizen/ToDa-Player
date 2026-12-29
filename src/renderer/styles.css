@@ -881,3 +881,17 @@ body:not(.minipip) .control-row{justify-content:space-between}
 body:not(.minipip) .spacer{display:none}
 body:not(.minipip) .group-left{flex:1 1 0;min-width:0;justify-content:space-evenly}
 body:not(.minipip) .group-right{flex:1 1 0;min-width:0;justify-content:space-evenly;margin-left:0}
+
+/* v1.9.2 설정 화면 오른쪽 짤림 수정: 서랍 안쪽 스크롤 영역이 가로로 넘치지 않게
+   고정하고, 긴 선택지·버튼·경로가 오른쪽 경계를 밀어내지 않게 한다. */
+#drawer{width:min(380px,94vw);overflow-x:hidden}
+#drawer .drawer-scroll{overflow-x:hidden;overflow-y:auto;padding-right:8px;scrollbar-gutter:stable}
+#drawer .set-group,#drawer .info,#drawer label{min-width:0;max-width:100%}
+#drawer select,#drawer input,#drawer textarea{width:100%;max-width:100%;min-width:0;text-overflow:ellipsis}
+#drawer .drawer-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
+#drawer .drawer-actions button{min-width:0;white-space:normal;overflow-wrap:anywhere}
+#drawer label.check-label{align-items:flex-start}
+#drawer label.check-label input{margin-top:2px}
+#drawer .info pre{overflow-x:hidden;white-space:pre-wrap;word-break:break-all}
+#drawer .save-dir-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
+#drawer .whisper-grid{grid-template-columns:repeat(2,minmax(0,1fr))}

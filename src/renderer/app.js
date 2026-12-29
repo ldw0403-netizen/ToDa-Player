@@ -1779,7 +1779,7 @@ async function init() {
   renderList(state.recent, '최근 재생');
   /* v1.7.1 새 설정 컨트롤 동기화 */
   applySidebarHidden(); syncSortButtons(); syncTrackLangLabel();
-  setTimeout(() => checkForUpdate(false), 3000); /* v1.8.6 실행 시 업데이트 확인 (실패해도 조용히) */
+  setTimeout(() => checkForUpdate(false), 600 ); /* v1.9.2 실행 즉시 백그라운드 확인 (실패해도 조용히) */
   const _rl = $('resumeLastChk'); if (_rl) _rl.checked = state.settings.resumeLastOnStart !== false;
   const _tm = $('trackLangMemoryChk'); if (_tm) _tm.checked = trackLangMemoryOn();
   const _as = $('subtitleAssStripChk'); if (_as) _as.checked = assStripOn();

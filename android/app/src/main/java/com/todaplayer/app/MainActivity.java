@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.9.1";
+    private static final String VERSION = "1.9.2";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
@@ -169,6 +169,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     // 저장 NAS 호스트별 인증 헤더 캐시(값은 로그에 남기지 않는다). 서버 저장 시 비운다.
     private final Map<String, String> nasAuthCache = new ConcurrentHashMap<>();
     private Dialog progressDlg; private TextView progressText; private ProgressBar progressBar; private Button progressCancelBtn;
+    private volatile int progressEpoch = 0; // 닫힌 뒤 늦게 실행되는 표시 요청을 버리는 세대
     private volatile boolean aiCancel = false; private volatile boolean aiRunning = false; // v1.8.3 번역 중단·중복 가드
     private String ytQuery = "", ytApiKey = "", ytToken = null;
     private volatile boolean ytAutoPlayFirst = false;
@@ -1265,7 +1266,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         handler.post(tick);
         log("start v" + VERSION);
         // 실행 직후 화면을 막지 않게 늦춰서 조용히 확인한다. 새 버전일 때만 알린다.
-        handler.postDelayed(() -> checkForUpdate(false), 3000);
+        handler.postDelayed(() -> checkForUpdate(false), 600); // v1.9.2 켜자마자 백그라운드로 먼저 확인
     }
     private Runnable tick = new Runnable() { public void run() { update(); handler.postDelayed(this, 200); } };
 
@@ -1498,8 +1499,228 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ref[0] = pretty().setTitle(folderName + " (" + items.size() + ")").setView(box)
             .setNegativeButton("닫기", null).show();
     }
-    private void pick(int req, String type) { Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType(type); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION); startActivityForResult(i, req); }
-    private void pickTree(int req) { Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION); startActivityForResult(i, req); }
+    // ---------- v1.9.2 앱 내 파일·폴더 선택창 ----------
+    // 시스템 선택창(항목 없음으로 뜨던 문제) 대신 앱 안에서 예쁜 폴더 리스트로 고른다.
+    // 음원·영상·자막·만화·Mornye 지정·저장 폴더·로그 폴더 전부 이 창을 쓴다.
+    // 전체 폴더를 읽으려면 "모든 파일 접근" 허용이 한 번 필요하고, 허용하고
+    // 돌아오면 onResume에서 선택창을 이어서 연다.
+    private int pendingBrowserReq = -1; private boolean pendingBrowserFolder = false;
+    private void pick(int req, String type) { showFileBrowser(req, false); }
+    private void pickTree(int req) { showFileBrowser(req, true); }
+    private boolean allFilesAccess() {
+        return android.os.Build.VERSION.SDK_INT < 30
+            || android.os.Environment.isExternalStorageManager();
+    }
+    private void showFileBrowser(int req, boolean folderMode) {
+        if (!allFilesAccess()) {
+            pendingBrowserReq = req; pendingBrowserFolder = folderMode;
+            pretty().setTitle("폴더 접근 허용")
+                .setMessage("앱 안에서 폴더·파일 목록을 예쁘게 보여주려면 \"모든 파일 접근\" 허용이 한 번 필요해요.\n허용하고 돌아오면 선택창이 바로 열려요.")
+                .setPositiveButton("허용하러 가기", (d, w) -> {
+                    try {
+                        Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                    } catch (Exception e) {
+                        try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+                        catch (Exception e2) { toast("설정 화면을 열지 못했어요."); }
+                    }
+                })
+                .setNegativeButton("닫기", (d, w) -> { pendingBrowserReq = -1; })
+                .show();
+            return;
+        }
+        File start = null;
+        String last = prefs.getString("browserDir" + req, "");
+        if (!last.isEmpty()) { File f = new File(last); if (f.isDirectory()) start = f; }
+        if (start == null) start = android.os.Environment.getExternalStorageDirectory();
+        openBrowser(req, folderMode, start);
+    }
+    private List<File> storageRoots() {
+        List<File> roots = new ArrayList<>();
+        File internal = android.os.Environment.getExternalStorageDirectory();
+        if (internal != null) roots.add(internal);
+        try {
+            for (File ext : getExternalFilesDirs(null)) {
+                if (ext == null) continue;
+                File r = ext;
+                for (int i = 0; i < 4 && r != null; i++) r = r.getParentFile();
+                if (r != null && r.isDirectory()) {
+                    boolean dup = false;
+                    for (File x : roots) if (x.getAbsolutePath().equals(r.getAbsolutePath())) dup = true;
+                    if (!dup) roots.add(r);
+                }
+            }
+        } catch (Exception ignored) {}
+        return roots;
+    }
+    private String browserTitle(int req, boolean folderMode) {
+        switch (req) {
+            case REQ_VIDEO: return "동영상 파일 열기";
+            case REQ_AUDIO: return "음원 파일 열기";
+            case REQ_SUBTITLE: return "자막 파일 열기";
+            case REQ_BOOK: return "책·만화 파일 열기";
+            case REQ_MORNYE: return "Mornye 라이브러리 폴더";
+            case REQ_SUB_FOLDER: return "자막 폴더 선택";
+            case REQ_SAVE_AI: return "AI 번역 자막 저장 폴더";
+            case REQ_SAVE_OS: return "OpenSubtitles 자막 저장 폴더";
+            case REQ_LOG: return "로그 저장 폴더";
+            default: return folderMode ? "폴더 선택" : "파일 열기";
+        }
+    }
+    private boolean browserFileVisible(int req, boolean folderMode, String name) {
+        switch (req) {
+            case REQ_VIDEO: return VIDEO_RE2.matcher(name).find();
+            case REQ_AUDIO: return AUDIO_RE.matcher(name).find();
+            case REQ_SUBTITLE: return SUB_RE.matcher(name).find();
+            case REQ_BOOK: return BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find();
+            case REQ_MORNYE: return AUDIO_RE.matcher(name).find() || SUB_RE.matcher(name).find();
+            case REQ_SUB_FOLDER: return SUB_RE.matcher(name).find() || VIDEO_RE2.matcher(name).find() || AUDIO_RE.matcher(name).find();
+            case REQ_FOLDER: return MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find();
+            default: return true; // 저장 폴더·로그: 전부 보여줘 위치를 알아보기 쉽게
+        }
+    }
+    private String browserIcon(String name) {
+        if (AUDIO_RE.matcher(name).find()) return "🎵";
+        if (VIDEO_RE2.matcher(name).find()) return "🎬";
+        if (SUB_RE.matcher(name).find()) return "💬";
+        if (BOOK_RE.matcher(name).find()) return "📖";
+        if (IMAGE_RE.matcher(name).find()) return "🖼";
+        return "📄";
+    }
+    private void openBrowser(int req, boolean folderMode, File dir) {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        Dialog[] ref = new Dialog[1];
+        if (dir == null) {
+            // 저장소 루트 + 자주 쓰는 폴더 바로가기
+            List<File> roots = storageRoots();
+            for (int i = 0; i < roots.size(); i++) {
+                File r = roots.get(i);
+                box.addView(folderRow(i == 0 ? "📱" : "💾", i == 0 ? "내부 저장소" : "SD 카드",
+                    r.getAbsolutePath(), v -> {
+                        if (ref[0] != null) ref[0].dismiss(); openBrowser(req, folderMode, r);
+                    }));
+            }
+            if (!roots.isEmpty()) {
+                String[][] shortcuts = {{"Download", "⬇ 다운로드"}, {"Music", "🎵 음악"},
+                    {"Movies", "🎬 동영상"}, {"DCIM", "📷 카메라"}, {"Documents", "📄 문서"},
+                    {"Pictures", "🖼 사진"}};
+                for (String[] sc : shortcuts) {
+                    File f = new File(roots.get(0), sc[0]);
+                    if (!f.isDirectory()) continue;
+                    box.addView(folderRow("📂", sc[1], f.getAbsolutePath(), v -> {
+                        if (ref[0] != null) ref[0].dismiss(); openBrowser(req, folderMode, f);
+                    }));
+                }
+            }
+            ref[0] = pretty().setTitle(browserTitle(req, folderMode)).setView(box)
+                .setNegativeButton("닫기", null).show();
+            return;
+        }
+        box.addView(sortBar(() -> { if (ref[0] != null) ref[0].dismiss(); openBrowser(req, folderMode, dir); }));
+        boolean isRoot = false;
+        for (File r : storageRoots()) if (r.getAbsolutePath().equals(dir.getAbsolutePath())) isRoot = true;
+        File parent = isRoot ? null : dir.getParentFile();
+        box.addView(folderRow("⬆", "상위 폴더", dir.getAbsolutePath(), v -> {
+            if (ref[0] != null) ref[0].dismiss(); openBrowser(req, folderMode, parent);
+        }));
+        if (folderMode) {
+            box.addView(folderRow("✅", "이 폴더 선택", dir.getName() + " · " + dir.getAbsolutePath(), v -> {
+                if (ref[0] != null) ref[0].dismiss();
+                prefs.edit().putString("browserDir" + req, dir.getAbsolutePath()).apply();
+                handlePickedFolder(req, dir);
+            }));
+        }
+        File[] all = dir.listFiles();
+        List<File> dirs = new ArrayList<>(), files = new ArrayList<>();
+        if (all != null) for (File f : all) {
+            String name = f.getName();
+            if (name.startsWith(".")) continue;
+            if (f.isDirectory()) dirs.add(f);
+            else if (browserFileVisible(req, folderMode, name)) files.add(f);
+        }
+        String mode = listSort();
+        java.util.Comparator<File> cmp = (a, b) -> {
+            int c = 0;
+            if ("date".equals(mode)) c = Long.compare(b.lastModified(), a.lastModified());
+            else if ("size".equals(mode)) c = Long.compare(b.length(), a.length());
+            return c != 0 ? c : naturalCompare(a.getName(), b.getName());
+        };
+        Collections.sort(dirs, (a, b) -> naturalCompare(a.getName(), b.getName()));
+        Collections.sort(files, cmp);
+        int shown = 0;
+        for (File d : dirs) {
+            if (shown >= 800) break; shown++;
+            String[] kids = d.list();
+            String info = "폴더" + (kids != null ? " · 항목 " + kids.length + "개" : "");
+            box.addView(folderRow("📁", d.getName(), info, v -> {
+                if (ref[0] != null) ref[0].dismiss(); openBrowser(req, folderMode, d);
+            }));
+        }
+        for (File f : files) {
+            if (shown >= 800) break; shown++;
+            String info = fmtBytes(f.length())
+                + (f.lastModified() > 0 ? " · " + fmtDate(f.lastModified()) : "");
+            box.addView(folderRow(browserIcon(f.getName()), f.getName(), info, v -> {
+                if (folderMode) { toast("폴더를 고르려면 위의 \"이 폴더 선택\"을 누르세요."); return; }
+                if (ref[0] != null) ref[0].dismiss();
+                prefs.edit().putString("browserDir" + req, dir.getAbsolutePath()).apply();
+                handlePickedFile(req, f);
+            }));
+        }
+        if (dirs.isEmpty() && files.isEmpty())
+            box.addView(folderRow("📭", "항목 없음", "이 폴더에 표시할 파일이 없어요. 상위 폴더로 가 보세요.", v -> {}));
+        else if (dirs.size() + files.size() > shown)
+            box.addView(folderRow("…", "너무 많아 일부만 표시", "전체 " + (dirs.size() + files.size()) + "개 중 " + shown + "개", v -> {}));
+        ref[0] = pretty().setTitle(browserTitle(req, folderMode) + " · " + dir.getName())
+            .setView(box).setNegativeButton("닫기", null).show();
+    }
+    private void handlePickedFile(int req, File f) {
+        if (req == REQ_VIDEO || req == REQ_AUDIO) {
+            playlist = new ArrayList<>(Collections.singletonList(
+                new Item(f.getName(), f.getAbsolutePath(), "local")));
+            playIndex = 0; shuffleBag.clear(); shuffleRoundDone = false; history.clear();
+            playItem(playlist.get(0));
+        } else if (req == REQ_SUBTITLE) loadSubtitle(Uri.fromFile(f));
+        else if (req == REQ_BOOK) {
+            Item bi = new Item(f.getName(), f.getAbsolutePath(), bookKind(f.getName()));
+            bi.size = f.length(); bi.dateMs = f.lastModified();
+            openBook(bi, Collections.singletonList(bi));
+        }
+    }
+    private void handlePickedFolder(int req, File dir) {
+        if (req == REQ_FOLDER) loadFolderFile(dir, "재생 리스트");
+        else if (req == REQ_SUB_FOLDER) loadSubtitleFolderFile(dir);
+        else if (req == REQ_MORNYE) {
+            prefs.edit().putString("mornyeTree", dir.getAbsolutePath()).apply();
+            loadMornyeFile(dir, true);
+        }
+        else if (req == REQ_SAVE_AI) saveDirSetFile("ai", dir);
+        else if (req == REQ_SAVE_OS) saveDirSetFile("opensub", dir);
+        else if (req == REQ_LOG) exportLogToFile(dir);
+    }
+    private void saveDirSetFile(String kind, File dir) {
+        prefs.edit().putString(kind + "SaveTree", dir.getAbsolutePath()).apply();
+        toast("자막 저장 위치를 바꿨어요: " + dir.getAbsolutePath());
+    }
+    private void exportLogToFile(File dir) {
+        bg.execute(() -> {
+            try {
+                File src = new File(getFilesDir(), "toda-log.txt");
+                byte[] b = src.exists() ? java.nio.file.Files.readAllBytes(src.toPath()) : new byte[0];
+                File out = new File(dir, "toda-log.txt");
+                try (FileOutputStream o = new FileOutputStream(out)) { o.write(b); }
+                toast("로그를 내보냈어요: " + out.getAbsolutePath());
+            } catch (Exception e) { toast("로그 내보내기 실패: " + e.getMessage()); }
+        });
+    }
+    private InputStream openPathStream(String path) throws Exception {
+        if (path != null && (path.startsWith("/") || path.startsWith("file:")))
+            return new FileInputStream(path.startsWith("file:") ? Uri.parse(path).getPath() : path);
+        InputStream in = getContentResolver().openInputStream(Uri.parse(path));
+        if (in == null) throw new Exception("파일을 열지 못했어요.");
+        return in;
+    }
     @Override protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (result != RESULT_OK || data == null || data.getData() == null) return;
@@ -2526,6 +2747,32 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             });
         });
     }
+    private void scanFileTree(File dir, int depth, List<Item> subs, List<Item> videos) {
+        if (depth > 2 || subs.size() + videos.size() > 800) return;
+        File[] all = dir.listFiles();
+        if (all == null) return;
+        for (File f : all) {
+            String name = f.getName();
+            if (name.startsWith(".")) continue;
+            if (f.isDirectory()) { scanFileTree(f, depth + 1, subs, videos); continue; }
+            if (SUB_RE.matcher(name).find()) subs.add(new Item(name, f.getAbsolutePath(), "subtitle"));
+            else if (VIDEO_RE2.matcher(name).find() || AUDIO_RE.matcher(name).find())
+                videos.add(new Item(name, f.getAbsolutePath(), "local"));
+        }
+    }
+    private void loadSubtitleFolderFile(File dir) {
+        showProgress("자막 폴더 읽는 중…", -1);
+        bg.execute(() -> {
+            List<Item> subs = new ArrayList<>(), videos = new ArrayList<>();
+            scanFileTree(dir, 0, subs, videos);
+            Collections.sort(subs, (a, b) -> naturalCompare(a.title, b.title));
+            hideProgress();
+            runOnUiThread(() -> {
+                if (subs.isEmpty()) { toast("폴더에서 자막 파일(smi·srt·ass·vtt·lrc)을 찾지 못했어요."); return; }
+                showSubtitleFolderList(subs, videos);
+            });
+        });
+    }
     private void showSubtitleFolderList(List<Item> subs, List<Item> videos) {
         java.util.Map<String, Item> byBase = new java.util.HashMap<>();
         for (Item v : videos) byBase.put(baseNoExt(v.title), v);
@@ -2570,7 +2817,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void previewSubtitle(Item sub) {
         bg.execute(() -> {
             String preview;
-            try (InputStream in = getContentResolver().openInputStream(Uri.parse(sub.path))) {
+            try (InputStream in = openPathStream(sub.path)) {
                 String text = new String(readAll(in), StandardCharsets.UTF_8);
                 List<String> lines = new ArrayList<>();
                 for (String line : text.replace("\r\n", "\n").split("\n")) {
@@ -2604,6 +2851,34 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             runOnUiThread(() -> { if (items.isEmpty()) toast("폴더에 재생할 파일이 없어요.");
                 else if (items.stream().anyMatch(x -> "book".equals(x.kind) || "image".equals(x.kind))) showFolderFiles(label, items);
                 else { playlist = items; playIndex = 0; shuffleBag.clear(); shuffleRoundDone = false; history.clear(); toast(label + " " + items.size() + "개"); playItem(items.get(0)); } });
+        });
+    }
+    // v1.9.2 앱 내 선택창으로 고른 실제 폴더를 재생 리스트로 연다.
+    private void loadFolderFile(File dir, String label) {
+        bg.execute(() -> {
+            List<Item> items = new ArrayList<>();
+            File[] all = dir.listFiles();
+            if (all != null) for (File f : all) {
+                String name = f.getName();
+                if (f.isDirectory() || name.startsWith(".")) continue;
+                if (MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find()
+                        || IMAGE_RE.matcher(name).find()) {
+                    Item it = new Item(name, f.getAbsolutePath(), bookKind(name));
+                    it.size = f.length(); it.dateMs = f.lastModified();
+                    items.add(it);
+                }
+            }
+            sortItems(items);
+            runOnUiThread(() -> {
+                if (items.isEmpty()) toast("폴더에 재생할 파일이 없어요.");
+                else if (items.stream().anyMatch(x -> "book".equals(x.kind) || "image".equals(x.kind)))
+                    showFolderFiles(label, items);
+                else {
+                    playlist = items; playIndex = 0;
+                    shuffleBag.clear(); shuffleRoundDone = false; history.clear();
+                    toast(label + " " + items.size() + "개"); playItem(items.get(0));
+                }
+            });
         });
     }
     private void showAudioMenu() {
@@ -2668,7 +2943,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void loadMornyeLibrary(boolean playNow) {
         String tree = prefs.getString("mornyeTree", "");
-        if (!tree.isEmpty()) loadMornyeTree(Uri.parse(tree), playNow);
+        if (tree.startsWith("/")) loadMornyeFile(new File(tree), playNow);
+        else if (!tree.isEmpty()) loadMornyeTree(Uri.parse(tree), playNow);
         else loadMornyeDefaultLibrary(playNow);
     }
     // 라이브러리를 재생 리스트로 확정한다. playNow면 첫 곡부터 바로 재생하고,
@@ -2844,6 +3120,60 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             hideProgress();
             openMornyePlaylist(items, playNow);
         });
+    }
+    // v1.9.2 앱 내 선택창으로 지정한 실제 폴더를 Mornye 라이브러리로 읽는다.
+    private void loadMornyeFile(File dir, boolean playNow) {
+        showProgress("Mornye 라이브러리 읽는 중…", -1);
+        bg.execute(() -> {
+            List<Item> items = new ArrayList<>();
+            List<Item> lyricFiles = new ArrayList<>();
+            walkMornyeFile(dir, 0, items, lyricFiles);
+            for (Item it : items) {
+                if (it.artist != null && !it.artist.isEmpty()) continue;
+                try {
+                    MediaMetadataRetriever r = new MediaMetadataRetriever();
+                    r.setDataSource(it.path);
+                    it.metaTitle = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                    it.artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                    it.album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                    String dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (dur != null) it.durMs = Long.parseLong(dur);
+                    r.release();
+                } catch (Exception ignored) {}
+            }
+            if (items.isEmpty()) {
+                log("mornye file folder empty, fallback to default library");
+                hideProgress();
+                toast("지정 폴더에서 곡을 찾지 못해 기본 Mornye 라이브러리를 읽어요.");
+                loadMornyeDefaultLibrary(playNow);
+                return;
+            }
+            pairMornyeLyrics(items, lyricFiles);
+            hideProgress();
+            openMornyePlaylist(items, playNow);
+        });
+    }
+    private void walkMornyeFile(File dir, int depth, List<Item> items, List<Item> lyricFiles) {
+        if (depth > 6 || items.size() > 5000) return;
+        File[] all = dir.listFiles();
+        if (all == null) return;
+        for (File f : all) {
+            String name = f.getName();
+            if (name.startsWith(".")) continue;
+            if (f.isDirectory()) { walkMornyeFile(f, depth + 1, items, lyricFiles); continue; }
+            String low = name.toLowerCase(java.util.Locale.ROOT);
+            if (AUDIO_RE.matcher(name).find()) {
+                Item it = new Item(name, f.getAbsolutePath(), "local");
+                it.size = f.length(); it.dateMs = f.lastModified();
+                it.folder = dir.getAbsolutePath();
+                items.add(it);
+            } else if (low.endsWith(".lrc") || low.endsWith(".srt") || low.endsWith(".smi")) {
+                if (f.length() == 0) continue;
+                Item lf = new Item(name, f.getAbsolutePath(), "subtitle");
+                lf.size = f.length(); lf.folder = dir.getAbsolutePath();
+                lyricFiles.add(lf);
+            }
+        }
     }
     private void walkMornyeTree(Uri tree, String docId, int depth, List<Item> items, List<Item> lyricFiles) {
         if (depth > 6 || items.size() > 5000) return;
@@ -3202,9 +3532,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         boolean isAudio = AUDIO_RE.matcher(it.title).find();
         // Mornye 라이브러리 목록에서 짝지은 같은 이름 가사파일(.lrc 등)이 있으면
         // 검색 없이 그 파일을 바로 읽는다.
-        if (it.subPath != null && it.subPath.startsWith("content://")) {
+        if (it.subPath != null && (it.subPath.startsWith("content://") || it.subPath.startsWith("/"))) {
             bg.execute(() -> {
-                try (InputStream in = getContentResolver().openInputStream(Uri.parse(it.subPath))) {
+                try (InputStream in = openPathStream(it.subPath)) {
                     if (in == null) return;
                     String text = decodeSubtitleBytes(readAll(in));
                     if (!looksLikeSubtitle(text) && !text.contains("[")) { log("paired lyrics empty/broken, embedded fallback " + it.subTitle); return; }
@@ -3362,8 +3692,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
     }
     private void loadSubtitle(Uri uri) {
-        bg.execute(() -> { try (InputStream in = getContentResolver().openInputStream(uri)) {
-            String text = new String(readAll(in), StandardCharsets.UTF_8);
+        bg.execute(() -> { try (InputStream in = openPathStream(uri.toString())) {
+            String text = decodeSubtitleBytes(readAll(in));
             parseSubtitleText(text, nameOf(uri));
             toast("자막 " + cues.size() + "개를 불러왔어요.");
         } catch (Exception e) { toast("자막을 읽지 못했어요."); } });
@@ -4668,7 +4998,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (w == 0) checkForUpdate(true);
             else if (w == 1) { ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Muse invite code", "9URTOM"));
                 toast("Muse 초대코드 9URTOM을 복사했어요. 가입 후 48시간 안에 설정에서 등록하세요."); }
-            else if (w == 2) { Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain"); i.putExtra(Intent.EXTRA_TITLE, "toda-log.txt"); startActivityForResult(i, REQ_LOG); }
+            else if (w == 2) pickTree(REQ_LOG);
             else if (w == 3) updateYtDlp();
             else if (w == 4) showThirdPartyNotices();
             else if (w == 5) startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:ldw0403@gmail.com")));
@@ -7248,7 +7578,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void ytPlayAttempt(String videoId, String label, int fromAttempt, int sess) {
         // 웹뷰 없이 스트림 화면만 받아 mpv로 재생한다.
         // 워치독이 여러 클라이언트를 끝없이 돌지 않게 시도 횟수를 제한한다.
-        showProgress("유튜브 재생 준비 중…", -1);
+        // v1.9.2: 이미 재생 중인데 경로 전환(스톨·조기 EOF)으로 다시 들어오면
+        // 모달 진행 창을 띄우지 않는다. 재생 화면 위에서 계속 도는 것처럼 보였다.
+        boolean playingNow = durationMs > 0 && !paused && positionMs > 500
+            && currentYtId != null && currentYtId.equals(videoId);
+        if (playingNow) toast("유튜브 경로를 바꿔 이어 재생해요.");
+        else showProgress("유튜브 재생 준비 중…", -1);
         bg.execute(() -> {
             List<String> errors = new ArrayList<>();
             if (fromAttempt < 0 || fromAttempt == 100) {
@@ -7525,6 +7860,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void ytPlayStream(String videoId, String title, String vUrl, String aUrl, int attempt, int sess, String uaKind) {
         if (sess != ytSession) return;
+        hideProgress(); // 재생 시작 시점에 준비 팝업을 확실히 닫는다 (v1.9.2)
         final int generation = ++ytPlayGeneration;
         ytAttemptCur = attempt; ytStallPos = -1;
         ytStallSince = System.currentTimeMillis();
@@ -8153,6 +8489,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private String writeSubtitle(String kind, String filename, String text) throws Exception {
         String tree = prefs.getString(kind + "SaveTree", "");
+        if (tree.startsWith("/")) {
+            File dir = new File(tree); dir.mkdirs();
+            File f = new File(dir, filename);
+            try (FileOutputStream o = new FileOutputStream(f)) { o.write(text.getBytes(StandardCharsets.UTF_8)); }
+            return f.getAbsolutePath();
+        }
         if (!tree.isEmpty()) {
             Uri treeUri = Uri.parse(tree); String treeId = DocumentsContract.getTreeDocumentId(treeUri);
             Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId);
@@ -8778,7 +9120,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 r.body = new String(r.bytes, StandardCharsets.UTF_8); } }
         return r;
     }
-    private void showProgress(String msg, int pct) { runOnUiThread(() -> {
+    private void showProgress(String msg, int pct) { final int ep = progressEpoch; runOnUiThread(() -> {
+        if (ep != progressEpoch) return; // 이미 닫힌 진행 창의 늦은 표시 요청
         if (progressDlg == null || !progressDlg.isShowing()) {
             LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(16), dp(20), dp(16));
             progressText = new TextView(this); progressText.setTextColor(textColor()); progressText.setTextSize(15); progressText.setPadding(0,0,0,dp(12)); box.addView(progressText);
@@ -8795,7 +9138,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }); }
     private void updateProgress(String msg, int pct) { if (progressText != null) progressText.setText(msg);
         if (progressBar != null) { progressBar.setIndeterminate(pct < 0); if (pct >= 0) progressBar.setProgress(pct); } }
-    private void hideProgress() { runOnUiThread(() -> { if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss(); progressDlg = null; progressCancelBtn = null; }); }
+    private void hideProgress() { progressEpoch++; runOnUiThread(() -> { if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss(); progressDlg = null; progressCancelBtn = null; }); }
     private void showAiCancelBtn() { runOnUiThread(() -> { if (progressCancelBtn != null) { progressCancelBtn.setVisibility(View.VISIBLE); progressCancelBtn.setEnabled(true); progressCancelBtn.setText("번역 중단"); } }); }
     // ---------- 적응형·풀페이지·제스처 ----------
     private void applyAdaptiveLayout() {
@@ -8993,6 +9336,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); if (intent != null && intent.getData() != null) playUri(intent.getData()); }
     @Override protected void onResume() { super.onResume(); hideSystemBars(); if (topBar != null) showControls();
+        // 모든 파일 접근 허용 설정에서 돌아오면 선택창을 이어서 연다 (v1.9.2).
+        if (pendingBrowserReq >= 0 && allFilesAccess()) {
+            int req = pendingBrowserReq; boolean fm = pendingBrowserFolder;
+            pendingBrowserReq = -1;
+            handler.postDelayed(() -> showFileBrowser(req, fm), 350);
+        }
         // 설치 허용 설정에서 돌아온 경우에만 이어서 설치 화면을 연다(미룬 설치는 건드리지 않음).
         if (installAfterSettings) {
             installAfterSettings = false;

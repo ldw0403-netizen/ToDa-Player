@@ -2,31 +2,31 @@
 
 풀코덱 내장 동영상·음원 플레이어. 제작자 **기쁜날의왈츠**.
 
-현재 버전: **v1.9.1** (Windows & Android)
+현재 버전: **v1.9.2** (Windows & Android)
 
 ## 다운로드
 
-릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.1
+릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.2
 
 | 파일 | 용도 | 크기 |
 |---|---|---|
-| `ToDaPlayer-Windows-FullCodec-v1.9.1.exe` | Windows exe형 (포터블, 설치 없이 실행) | 214,815,477 B |
-| `ToDaPlayer-Setup-v1.9.1.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 224,841,794 B |
-| `ToDaPlayer-Windows-Folder-v1.9.1.zip` | Windows 폴더형 (압축 풀고 실행) | 296,392,269 B |
-| `ToDaPlayer-Android-FullCodec-v1.9.1.apk` | Android APK (arm64 전용) | 74,001,478 B |
-| `ToDaPlayer-macOS-universal-v1.9.1.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 369,544,504 B |
+| `ToDaPlayer-Windows-FullCodec-v1.9.2.exe` | Windows exe형 (포터블, 설치 없이 실행) | 214,797,665 B |
+| `ToDaPlayer-Setup-v1.9.2.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 224,842,059 B |
+| `ToDaPlayer-Windows-Folder-v1.9.2.zip` | Windows 폴더형 (압축 풀고 실행) | 296,401,504 B |
+| `ToDaPlayer-Android-FullCodec-v1.9.2.apk` | Android APK (arm64 전용) | 74,009,670 B |
+| `ToDaPlayer-macOS-universal-v1.9.2.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 369,553,256 B |
 
-Windows 세 가지 모두 같은 v1.9.1입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
+Windows 세 가지 모두 같은 v1.9.2입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
 
 앱 안에서도 업데이트할 수 있습니다. 실행할 때 자동으로, 또는 정보 화면의 업데이트 확인 버튼으로 이 저장소의 최신 릴리즈를 확인하고, 새 버전이 있으면 앱 안에서 다운로드(진행률 표시)한 뒤 설치·실행까지 이어집니다.
 
 SHA-256:
 
-- Windows exe형: `1b9b596bcb2332d9f533053ff597f65061afc08701bd48045904f7921143b640`
-- Windows 설치형: `6a5e08070a179f2c2a5a720f3ffdbbaad1a75969c0ca5a0cb8f168839377f88c`
-- Windows 폴더형: `2d5b1709fb1cecdb93c5a231d84c3cb7a5c9510c2350126382480defb2a2ff4f`
-- Android APK: `74510f1a01fb0b6101ba0856d9e6fea8598840e3f49d9f10e6294fcd3bfca002`
-- macOS DMG: `b026cf9aa6728b53c58d533e2bb2bdd5a7a86654991913a0fc5f91702e4f55ba`
+- Windows exe형: `25050fca57dac49b834e4d52fbb16c36726f7704dbd3178f4cbd1d85936bfc9e`
+- Windows 설치형: `78244415733ebe11e83e5c74fe8fecc1de83c447aef649acb80056803b887b25`
+- Windows 폴더형: `591cdf7413b7172bcdce16ccdd2b0829d75e5ce11250d49d83dcdbef5d6b7c12`
+- Android APK: `3358f29fe96089d01c6ab9cf413f5ab86a529098dbf390618914a772b933243b`
+- macOS DMG: `d194dfc4eb68fd4efaddea1767297605bd3df42172dc2475008ad0275ff10db2`
 
 ## 주요 기능
 
@@ -43,6 +43,15 @@ SHA-256:
 - **화면**: 테마 6종, 화면 비율 12종, 풀페이지·전체화면 적응형 하단 UI, 왼쪽 메뉴 숨기기, HDR·업스케일링 보정, 밝기, PiP, 스크린샷, EQ 18종(Android 더보기)
 - **Android**: 제스처(오른쪽 음량·왼쪽 밝기·가로 시간 이동), 화면 잠금, 다운로드 진행 배지, 설정·더보기 체크박스 즉시 반영, 백그라운드 재생
 - 설정·로그는 앱 내부 저장소에 보관, 정보 화면에서 로그 내보내기
+
+## v1.9.2 변경 사항
+
+- Android: 모든 폴더/파일 선택창(음원·영상·자막·만화·Mornye 폴더 지정·저장 폴더·로그)을 시스템 선택창 대신 앱 안 예쁜 폴더 리스트로 바꿨습니다. 내부 저장소·SD 카드·다운로드·음악·동영상 바로가기, 상위 폴더, 이름순/날짜순/크기순 정렬, 폴더 모드에서는 위의 "이 폴더 선택"으로 고릅니다. 처음 한 번만 안드로이드 "모든 파일 접근" 허용이 필요합니다.
+- Android: 뮤직비디오가 재생 중인데 "유튜브 재생 준비 중" 팝업이 계속 돌던 문제를 고쳤습니다. 재생 중 경로를 바꿔 이어 재생할 때는 팝업을 띄우지 않고, 재생이 시작되면 준비 팝업을 확실히 닫습니다.
+- 앱을 켜면 백그라운드로 업데이트를 먼저 확인합니다(Windows·Android·macOS). 새 버전이 있을 때만 알리고, 실패하면 조용히 넘어갑니다.
+- Windows: 설정 화면 오른쪽이 짤리던 문제를 고쳤습니다.
+- 가사 앞의 구간 표시(v1:, [v2], Verse 1:, Chorus: 등)를 제거하고 가사만 보여줍니다.
+- Windows: 만화 뷰어를 열 때 영상 창이 흰 창으로 위에 남던 레이어 문제를 고쳤습니다.
 
 ## v1.9.1 변경 사항
 
