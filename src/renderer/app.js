@@ -493,8 +493,19 @@ function sendBounds() {
   if (!window.toda) return;
   const r = $('stage').getBoundingClientRect();
   const controlsH = (controlsVisible && $('controls').offsetHeight) || 0;
-  window.toda.setVideoBounds({ x: r.x, y: r.y, width: r.width, height: r.height, controlsH });
+  // v1.9.2 재빌드: 메인화면(아무것도 없을 때) 설정 서랍을 열면 mpv 네이티브
+  // 영상 창(스테이지 전체 크기, 반투명)이 서랍 위에 겹쳐 오른쪽이 짤리고
+  // 흐려 보였다. 서랍이 열려 있으면 네이티브 창을 서랍 왼쪽까지만 클리핑한다.
+  let w = r.width;
+  const dr = $('drawer');
+  if (dr && !dr.hidden) w = Math.max(1, Math.min(r.width, dr.getBoundingClientRect().left - r.x));
+  window.toda.setVideoBounds({ x: r.x, y: r.y, width: w, height: r.height, controlsH });
 }
+// 설정 서랍 열고 닫을 때마다 네이티브 영상 창 경계를 다시 맞춘다.
+(function(){ const dr = $('drawer'); if (!dr || !window.MutationObserver) return;
+  new MutationObserver(() => { scheduleBounds();
+    if (!dr.hidden && !state.current && window.toda) window.toda.hideVideo();
+  }).observe(dr, { attributes: true, attributeFilter: ['hidden'] }); })();
 function scheduleBounds() {
   requestAnimationFrame(() => { sendBounds(); syncControlsH(); });
   clearTimeout(boundsTimer);

@@ -169,6 +169,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     // 저장 NAS 호스트별 인증 헤더 캐시(값은 로그에 남기지 않는다). 서버 저장 시 비운다.
     private final Map<String, String> nasAuthCache = new ConcurrentHashMap<>();
     private Dialog progressDlg; private TextView progressText; private ProgressBar progressBar; private Button progressCancelBtn;
+    private volatile boolean ytStreamDispatched = false; // 스트림을 mpv에 넘긴 뒤에는 준비 팝업 금지
+    private volatile boolean ytProgressShown = false;
     private volatile int progressEpoch = 0; // 닫힌 뒤 늦게 실행되는 표시 요청을 버리는 세대
     private volatile boolean aiCancel = false; private volatile boolean aiRunning = false; // v1.8.3 번역 중단·중복 가드
     private String ytQuery = "", ytApiKey = "", ytToken = null;
@@ -3290,7 +3292,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }); return; }
         if ("pause".equals(p)) runOnUiThread(() -> { paused = v; setPlayIcon(); if (v) saveResume(); else hideRotationCover.run(); updatePlaybackService(); }); }
     public void eventProperty(String p, String v) { runOnUiThread(() -> { if ("media-title".equals(p) && v != null && !v.isEmpty()) title.setText(v); if ("sub-text".equals(p)) mpvCueText = v == null ? "" : v; }); }
-    public void eventProperty(String p, double v) { if ("time-pos".equals(p)) positionMs = (long) (v * 1000); if ("duration".equals(p)) durationMs = (long) (v * 1000);
+    public void eventProperty(String p, double v) { if ("time-pos".equals(p)) { positionMs = (long) (v * 1000);
+            if (v > 0.5 && ytProgressShown && currentYtId != null) hideProgress(); }
+        if ("duration".equals(p)) durationMs = (long) (v * 1000);
         if ("sub-start".equals(p)) mpvCueStart = (long) (v * 1000); if ("sub-end".equals(p)) mpvCueEnd = (long) (v * 1000); }
     public void event(int id) {
         if (id == 8) { // MPV_EVENT_FILE_LOADED
@@ -3366,7 +3370,6 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ytLastSwitchAt = now; ytStallSwitches++;
         log("yt early eof recover pos=" + positionMs + " dur=" + durationMs
             + " attempt=" + ytAttemptCur + " " + currentYtId);
-        toast("유튜브가 끊겨 이어 재생해요.");
         ytSwitchResumeMs = Math.max(positionMs, 1);
         ytFastCache.remove(currentYtId);
         ytInfoInvalidate(currentYtId);
@@ -3383,7 +3386,6 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 && System.currentTimeMillis() - ytLastSwitchAt > 15000) {
             ytRelay403At = 0; ytLastSwitchAt = System.currentTimeMillis();
             log("yt relay 403 switch to HLS pos=" + positionMs + " " + currentYtId);
-            toast("유튜브 경로를 바꿔 이어 재생해요.");
             ytSwitchResumeMs = Math.max(positionMs, 1);
             ytFastCache.remove(currentYtId);
             ytPlayAttempt(currentYtId, currentTitle, 100, ytSession);
@@ -7571,6 +7573,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void ytPlay(String videoId, String label) {
         ytClickAtMs = System.currentTimeMillis(); ytStartLogged = false;
+        ytStreamDispatched = false;
         int sess = ++ytSession; ytStallSwitches = 0; ytLastSwitchAt = 0;
         ytStallPos = -1; ytStallSince = System.currentTimeMillis();
         ytPlayAttempt(videoId, label, -1, sess);
@@ -7580,10 +7583,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         // 워치독이 여러 클라이언트를 끝없이 돌지 않게 시도 횟수를 제한한다.
         // v1.9.2: 이미 재생 중인데 경로 전환(스톨·조기 EOF)으로 다시 들어오면
         // 모달 진행 창을 띄우지 않는다. 재생 화면 위에서 계속 도는 것처럼 보였다.
-        boolean playingNow = durationMs > 0 && !paused && positionMs > 500
+        // 재빌드: 워치독/스톨 전환 시점에 duration·position이 아직 0이거나
+        // 일시정지 상태면 재생 중인데도 준비 팝업이 다시 떴다. 같은 영상의
+        // 스트림을 이미 mpv에 넘겼으면 무조건 팝업 없이 토스트만 띄운다.
+        boolean playingNow = ytStreamDispatched
             && currentYtId != null && currentYtId.equals(videoId);
-        if (playingNow) toast("유튜브 경로를 바꿔 이어 재생해요.");
-        else showProgress("유튜브 재생 준비 중…", -1);
+        // 정상 재생 중 경로 전환은 창·토스트 없이 조용히 이어 재생한다.
+        if (!playingNow) showProgress("유튜브 재생 준비 중…", -1);
         bg.execute(() -> {
             List<String> errors = new ArrayList<>();
             if (fromAttempt < 0 || fromAttempt == 100) {
@@ -7860,6 +7866,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void ytPlayStream(String videoId, String title, String vUrl, String aUrl, int attempt, int sess, String uaKind) {
         if (sess != ytSession) return;
+        ytStreamDispatched = true;
         hideProgress(); // 재생 시작 시점에 준비 팝업을 확실히 닫는다 (v1.9.2)
         final int generation = ++ytPlayGeneration;
         ytAttemptCur = attempt; ytStallPos = -1;
@@ -9120,7 +9127,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 r.body = new String(r.bytes, StandardCharsets.UTF_8); } }
         return r;
     }
-    private void showProgress(String msg, int pct) { final int ep = progressEpoch; runOnUiThread(() -> {
+    private void showProgress(String msg, int pct) { if (msg != null && msg.startsWith("유튜브")) ytProgressShown = true;
+        final int ep = progressEpoch; runOnUiThread(() -> {
         if (ep != progressEpoch) return; // 이미 닫힌 진행 창의 늦은 표시 요청
         if (progressDlg == null || !progressDlg.isShowing()) {
             LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(20), dp(16), dp(20), dp(16));
@@ -9138,7 +9146,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }); }
     private void updateProgress(String msg, int pct) { if (progressText != null) progressText.setText(msg);
         if (progressBar != null) { progressBar.setIndeterminate(pct < 0); if (pct >= 0) progressBar.setProgress(pct); } }
-    private void hideProgress() { progressEpoch++; runOnUiThread(() -> { if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss(); progressDlg = null; progressCancelBtn = null; }); }
+    private void hideProgress() { ytProgressShown = false; progressEpoch++; runOnUiThread(() -> { if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss(); progressDlg = null; progressCancelBtn = null; }); }
     private void showAiCancelBtn() { runOnUiThread(() -> { if (progressCancelBtn != null) { progressCancelBtn.setVisibility(View.VISIBLE); progressCancelBtn.setEnabled(true); progressCancelBtn.setText("번역 중단"); } }); }
     // ---------- 적응형·풀페이지·제스처 ----------
     private void applyAdaptiveLayout() {

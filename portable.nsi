@@ -25,8 +25,8 @@ VIAddVersionKey "ProductVersion" "1.9.2"
 ; 2) %LOCALAPPDATA%\ToDaPlayer\portable-cache\v1.9.2-<해시> 에 한 번만 풀고
 ;    완료 마커(내장 app-64.7z SHA-256)와 핵심 파일 존재를 확인해 재사용한다.
 ;    두 번째 실행부터는 압축 해제를 건너뛴다.
-!define CACHE_NAME "v1.9.2-1e6be8562a31"
-!define PACKAGE_SHA256 "1e6be8562a31e4315d07df3d1dd2bda96ca9b5857606cd6583f397874d963f43"
+!define CACHE_NAME "v1.9.2-85f3c7e0e592"
+!define PACKAGE_SHA256 "85f3c7e0e592acdc426a0575e48fc7c25055d6a812909451cd8cc086dbecffe5"
 
 Var CacheDir
 Var StageDir

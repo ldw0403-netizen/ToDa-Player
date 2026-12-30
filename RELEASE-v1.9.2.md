@@ -15,10 +15,10 @@
 
 | 파일 | 용도 | 크기 | SHA-256 |
 |---|---|---|---|
-| `ToDaPlayer-Windows-FullCodec-v1.9.2.exe` | Windows exe형 (포터블) | 214,797,665 B | `25050fca57dac49b834e4d52fbb16c36726f7704dbd3178f4cbd1d85936bfc9e` |
-| `ToDaPlayer-Setup-v1.9.2.exe` | Windows 설치형 | 224,842,059 B | `78244415733ebe11e83e5c74fe8fecc1de83c447aef649acb80056803b887b25` |
-| `ToDaPlayer-Windows-Folder-v1.9.2.zip` | Windows 폴더형 | 296,401,504 B | `591cdf7413b7172bcdce16ccdd2b0829d75e5ce11250d49d83dcdbef5d6b7c12` |
-| `ToDaPlayer-Android-FullCodec-v1.9.2.apk` | Android APK (arm64) | 74,009,670 B | `3358f29fe96089d01c6ab9cf413f5ab86a529098dbf390618914a772b933243b` |
-| `ToDaPlayer-macOS-universal-v1.9.2.dmg` | macOS 유니버설 DMG (보조, macOS 11 이상) | 369,553,256 B | `d194dfc4eb68fd4efaddea1767297605bd3df42172dc2475008ad0275ff10db2` |
+| `ToDaPlayer-Windows-FullCodec-v1.9.2.exe` | Windows exe형 (포터블) | 221,613,791 B | `485704bfa92fea4a9fa3844c2077aba1ac9461dbaa83a3c87530fab420f21831` |
+| `ToDaPlayer-Setup-v1.9.2.exe` | Windows 설치형 | 232,361,831 B | `eb0255cb814909377e7142f9460466539e8192e85e6250a702c918a3eb068a10` |
+| `ToDaPlayer-Windows-Folder-v1.9.2.zip` | Windows 폴더형 | 296,317,142 B | `7fed4d6f267c015649a100a1330155c70ab69d002ec1b06cf64858d7fce6bd96` |
+| `ToDaPlayer-Android-FullCodec-v1.9.2.apk` | Android APK (arm64) | 74,009,670 B | `a6dc236962b90a397fb871897ba7df48b22b36c5b8c94f46031fa5b4ef937599` |
+| `ToDaPlayer-macOS-universal-v1.9.2.dmg` | macOS 유니버설 DMG (보조, macOS 11 이상) | 370,501,060 B | `c21507148f5097248426147228f25aa8193140208cf8e96638124d5ff2613971` |
 
 Windows 코드 서명이 없어 SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.

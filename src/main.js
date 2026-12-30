@@ -520,6 +520,7 @@ function playFile(file) {
   addRecent(file);
   if (!startMpv()) { sendEvent({ type: 'fallback-play', file }); return { ok: false, fallback: true, file }; }
   if (!mpvReady) { pendingFile = file; return { ok: true, pending: true }; }
+  if (videoWindow) videoWindow.showInactive(); // 설정 서랍에서 숨겼던 네이티브 창 복원
   positionVideoWindow();
   mpvCommand(['loadfile', file, 'replace']);
   // Same-name sidecar subtitle has priority: movie.mkv -> movie.smi/.srt/.ass/.ssa/.vtt
