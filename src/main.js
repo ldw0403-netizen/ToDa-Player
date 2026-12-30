@@ -263,7 +263,9 @@ function parseSubtitleBuffer(buf, name, assStrip) {
   }
   if (/\.lrc$/i.test(name)) {
     const cues = [];
-    text.split(/\r?\n/).forEach((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); const txt = m ? stripLyricsPrefix(m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '')) : ''; if (m && txt) cues.push({ start: Number(m[1]) * 60 + Number(m[2]), end: 0, text: txt }); });
+    const _off = (text.match(/\[offset:\s*([+-]?\d+)\]/i) || [])[1];
+    const offSec = _off ? Number(_off) / 1000 : 0;   // 가사 싱크 오프셋 보정
+    text.split(/\r?\n/).forEach((l) => { const stamps = [...l.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)]; const txt = stripLyricsPrefix(l.replace(/\[[^\]]*\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '')); if (stamps.length && txt) for (const m of stamps) cues.push({ start: Math.max(0, Number(m[1]) * 60 + Number(m[2]) + offSec), end: 0, text: txt }); });
     cues.sort((a, b) => a.start - b.start); cues.forEach((c, i) => { c.end = cues[i + 1] ? cues[i + 1].start : c.start + 5; });
     return cues;
   }
@@ -527,7 +529,7 @@ function playFile(file) {
   try {
     const dir = path.dirname(file); const base = path.basename(file, path.extname(file));
     const lrc = path.join(dir, base + '.lrc');
-    if (fs.existsSync(lrc)) { const cues = fs.readFileSync(lrc, 'utf8').split(/\r?\n/).map((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); return m ? { start: Number(m[1]) * 60 + Number(m[2]), text: stripLyricsPrefix(m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '')) } : null; }).filter(Boolean); sendEvent({ type: 'lyrics', cues }); }
+    if (fs.existsSync(lrc)) { const _t = fs.readFileSync(lrc, 'utf8'); const _off = (_t.match(/\[offset:\s*([+-]?\d+)\]/i) || [])[1]; const offSec = _off ? Number(_off) / 1000 : 0; const cues = _t.split(/\r?\n/).flatMap((l) => { const stamps = [...l.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)]; const txt = stripLyricsPrefix(l.replace(/\[[^\]]*\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '')); return stamps.length && txt ? stamps.map((m) => ({ start: Math.max(0, Number(m[1]) * 60 + Number(m[2]) + offSec), text: txt })) : []; }).sort((a, b) => a.start - b.start); cues.forEach((c, i) => { c.end = cues[i + 1] ? cues[i + 1].start : c.start + 5; }); sendEvent({ type: 'lyrics', cues }); }
     const exts = ['.smi', '.srt', '.ass', '.ssa', '.vtt'];
     const sidecar = exts.map((e) => path.join(dir, base + e)).find((f) => fs.existsSync(f));
     if (sidecar && settings.subtitleMode !== 'off') setTimeout(() => mpvCommand(['sub-add', sidecar, 'select']), 600);
@@ -938,10 +940,12 @@ app.whenReady().then(() => {
         let text = fs.readFileSync(side);
         try { text = new TextDecoder('utf-8', { fatal: true }).decode(text); } catch { text = new TextDecoder('euc-kr').decode(text); }
         if (/\.lrc$/i.test(side)) {
+          const _off = (text.match(/\[offset:\s*([+-]?\d+)\]/i) || [])[1];
+          const offSec = _off ? Number(_off) / 1000 : 0;   // 가사 싱크 오프셋 보정
           text.split(/\r?\n/).forEach((l) => { const m = l.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/); const txt = m ? m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, '').replace(/\[\d+:\d+(?:\.\d+)?\]/g, '').replace(/^\s*v\d+\s*:\s*/i, '').trim() : '';
             const words = [];
-            if (m) { const wre = /<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g; let wm; while ((wm = wre.exec(m[3]))) { const wt = wm[3].replace(/^\s*v\d+\s*:\s*/i, ''); if (wt.trim()) words.push({ t: Number(wm[1]) * 60 + Number(wm[2]), text: wt }); } }
-            if (m && txt) { let pos = 0; words.forEach((w) => { const core = w.text.trim(); const idx = txt.indexOf(core, pos); if (idx >= 0) { const sp = /^[ \t]+/.exec(txt.slice(idx + core.length)); w.text = core + (sp ? sp[0] : ''); pos = idx + core.length; } }); cues.push({ start: Number(m[1]) * 60 + Number(m[2]), end: 0, text: txt, words: words.length ? words : undefined }); } });
+            if (m) { const wre = /<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g; let wm; while ((wm = wre.exec(m[3]))) { const wt = wm[3].replace(/^\s*v\d+\s*:\s*/i, ''); if (wt.trim()) words.push({ t: Math.max(0, Number(wm[1]) * 60 + Number(wm[2]) + offSec), text: wt }); } }
+            if (m && txt) { let pos = 0; words.forEach((w) => { const core = w.text.trim(); const idx = txt.indexOf(core, pos); if (idx >= 0) { const sp = /^[ \t]+/.exec(txt.slice(idx + core.length)); w.text = core + (sp ? sp[0] : ''); pos = idx + core.length; } }); cues.push({ start: Math.max(0, Number(m[1]) * 60 + Number(m[2]) + offSec), end: 0, text: txt, words: words.length ? words : undefined }); } });
           cues.sort((a, b) => a.start - b.start);
           cues.forEach((c, i) => { c.end = cues[i + 1] ? cues[i + 1].start : c.start + 5; });
         } else if (/\.(ass|ssa)$/i.test(side)) {
@@ -1443,7 +1447,7 @@ let updateDownloading = false;
 ipcMain.handle('update:download', async (_e, payload) => {
   const url = String((payload && payload.url) || '');
   const rawName = String((payload && payload.name) || '').trim() || (() => { try { return decodeURIComponent(new URL(url).pathname.split('/').pop() || 'ToDaPlayer-update'); } catch { return 'ToDaPlayer-update'; } })();
-  const safeName = rawName.replace(/[<>:"\/\\|?*\x00-\x1f]/g, '_').trim() || 'ToDaPlayer-update';
+  const safeName = fixKoreanName(rawName).replace(/[<>:"\/\\|?*\x00-\x1f]/g, '_').trim() || 'ToDaPlayer-update';
   let host = ''; try { host = new URL(url).hostname; } catch {}
   if (!/^https:\/\//.test(url) || !/(^|\.)github\.com$|(^|\.)githubusercontent\.com$/.test(host)) return { ok: false, error: 'GitHub 릴리스 주소가 아니에요.' };
   if (updateDownloading) return { ok: false, error: '이미 업데이트를 받는 중이에요.' };
@@ -2233,7 +2237,7 @@ ipcMain.handle('nas:download-cancel', (_e, url) => {
 ipcMain.handle('nas:download', async (_e, item) => {
   const src = String((item && item.url) || '');
   const rawName = String((item && item.name) || '').trim() || (() => { try { return decodeURIComponent(src.split(/[\\/]/).pop() || 'nas-file'); } catch { return 'nas-file'; } })();
-  const safeName = rawName.replace(/[<>:\"/\\|?*\x00-\x1f]/g, '_').trim() || 'nas-file';
+  const safeName = fixKoreanName(rawName).replace(/[<>:\"/\\|?*\x00-\x1f]/g, '_').trim() || 'nas-file';
   if (!src) return { ok: false, error: '다운로드할 NAS 파일 주소가 없어요.' };
   const outDir = path.join(app.getPath('downloads'), 'ToDaPlayer');
   try { fs.mkdirSync(outDir, { recursive: true }); } catch {}
@@ -2543,11 +2547,13 @@ ipcMain.handle('link:resolve', async (_e, url) => {
    개인 키 불필요. 실패하면 조용히 빈 결과(재생 방해 없음). */
 function parseLrcCues(text) {
   const cues = [];
+  const _off = (String(text || '').match(/\[offset:\s*([+-]?\d+)\]/i) || [])[1];
+  const offSec = _off ? Number(_off) / 1000 : 0;   // 가사 싱크 오프셋 보정
   for (const line of String(text || '').split(/\r?\n/)) {
     const stamps = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
     const txt = line.replace(/\[[^\]]*\]/g, '').trim();
     if (!txt) continue;
-    if (stamps.length) for (const m of stamps) cues.push({ start: +m[1] * 60 + +m[2], end: 0, text: txt });
+    if (stamps.length) for (const m of stamps) cues.push({ start: Math.max(0, +m[1] * 60 + +m[2] + offSec), end: 0, text: txt });
     else cues.push({ start: cues.length * 4, end: 0, text: txt });
   }
   cues.sort((a, b) => a.start - b.start);
@@ -2601,6 +2607,19 @@ ipcMain.handle('lyrics:find', async (_e, payload) => {
     return { ok: cues.length > 0, cues, synced: !!item.syncedLyrics, artist: item.artistName || artist, title: item.trackName || title };
   } catch (err) { return { ok: false, cues: [], error: String(err && err.message || err) }; }
 });
+
+/* 다운로드 파일명 한글 깨짐 방지: UTF-8이 latin1/cp949로 잘못 읽힌 이름 복원 + NFC 정규화 */
+function fixKoreanName(name) {
+  let n = String(name || '');
+  try {
+    if (/[\u00c3\u00ea\u00ed\ufffd]/.test(n) && !/[\uac00-\ud7a3]/.test(n)) {
+      const repaired = Buffer.from(n, 'latin1').toString('utf8');
+      if (/[\uac00-\ud7a3]/.test(repaired) && !repaired.includes('\ufffd')) n = repaired;
+    }
+  } catch {}
+  return n.normalize('NFC');
+}
+
 ipcMain.handle('youtube:download', async (_e, url) => {
   if (!/^https?:\/\//.test(url || '')) return { ok: false, error: '링크를 입력하세요.' };
   const exe = ytDlpPath();
@@ -2617,10 +2636,10 @@ ipcMain.handle('youtube:download', async (_e, url) => {
     ['-f', 'best[vcodec!=none][acodec!=none]/best']
   ];
   const run = (i) => {
-    const args = ['--no-playlist', '--newline', '--no-warnings', '--ffmpeg-location', path.dirname(ffmpegPath()),
+    const args = ['--no-playlist', '--newline', '--no-warnings', '--encoding', 'utf-8', '--ffmpeg-location', path.dirname(ffmpegPath()),
       '--user-agent', YT_USER_AGENT, '--add-header', 'Accept-Language:' + YT_ACCEPT_LANGUAGE,   // v1.3.3 [패치1] UA 통일
       '-o', path.join(outDir, '%(title)s.%(ext)s'), ...attempts[i], url];
-    const proc = spawn(exe, args, { windowsHide: true });
+    const proc = spawn(exe, args, { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } });
     let errTail = ''; let outBuf = ''; let dlName = '';
     proc.stdout.on('data', (d) => {
       sendEvent({ type: 'youtube', message: String(d).trim().split('\n').pop().slice(0, 200) });
@@ -2628,7 +2647,7 @@ ipcMain.handle('youtube:download', async (_e, url) => {
       const lines = outBuf.split(/\r?\n|\r/); outBuf = lines.pop() || '';
       for (const line of lines) {
         const dest = line.match(/\[download\] Destination: (.+)$/) || line.match(/\[Merger\] Merging formats into "(.+)"$/);
-        if (dest) { dlName = path.basename(dest[1].trim()); sendDl({ percent: null, name: dlName, message: '다운로드 중: ' + dlName }); continue; }
+        if (dest) { dlName = fixKoreanName(path.basename(dest[1].trim())); sendDl({ percent: null, name: dlName, message: '다운로드 중: ' + dlName }); continue; }
         const m = line.match(/\[download\]\s+([\d.]+)% of ~?\s*([\d.]+\s*\w+) at\s+([\d.]+\s*\w+\/s)(?: ETA (\S+))?/);
         if (m) sendDl({ percent: Math.min(100, parseFloat(m[1])), name: dlName, size: m[2].replace(/\s+/g, ''), speed: m[3].replace(/\s+/g, ''), eta: m[4] || '' });
         else if (/\[download\] 100%/.test(line)) sendDl({ percent: 100, name: dlName, message: '마무리 중…' });

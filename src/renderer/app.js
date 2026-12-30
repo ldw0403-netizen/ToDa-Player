@@ -15,6 +15,23 @@ let controlsVisible = true, idleTimer = null, boundsTimer = null, toastTimer = n
 let locked = false, night = false, ontop = false, abA = null, rot = 0, zoom = 0, trackFlip = false;
 let subPanel = null;
 
+
+/* 제목 마퀴: 칸보다 긴 제목만 오른쪽에서 왼쪽으로 흘러 전부 보이게 */
+function setMarqueeText(el, text) {
+  if (!el) return;
+  el.innerHTML = '';
+  const span = document.createElement('span'); span.className = 'mq'; span.textContent = text;
+  el.appendChild(span);
+  requestAnimationFrame(() => {
+    if (span.scrollWidth > el.clientWidth + 2) {
+      const w = span.scrollWidth;
+      span.textContent = text + '   \u2022   ' + text + '   \u2022   ';
+      span.style.animationDuration = Math.max(8, (w + 40) / 28) + 's';
+      span.classList.add('scroll');
+    }
+  });
+}
+
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200); }
 function baseName(p) { const b = String(p).split(/[\\/]/).pop(); try { return decodeURIComponent(b); } catch { return b; } }
 /* v1.5.1 재생 버튼 아이콘: 글리프(▶) 베어링 때문에 중심이 어긋나 SVG로 정중앙 고정 */
@@ -676,13 +693,15 @@ function renderList(files, title) {
     if (mm && (mm.title || mm.artist || mm.album || mm.lyricsName || mm.hasEmbeddedLyrics)) {
       // v1.7.1 Mornye 목록 행: 제목 + 아티스트·앨범·길이·가사 파일명(APK와 맞춤)
       const t1 = document.createElement('span'); t1.className = 'fi-title';
-      t1.textContent = mm.title || baseName(file);
+      setMarqueeText(t1, mm.title || baseName(file));
       const sub = [mm.artist, mm.album, mm.duration > 0 ? fmt(mm.duration) : '',
         mm.lyricsName ? '가사 ' + mm.lyricsName : (mm.hasEmbeddedLyrics ? '내장 가사' : '')].filter(Boolean).join(' · ');
       b.appendChild(t1);
       if (sub) { const t2 = document.createElement('span'); t2.className = 'fi-sub'; t2.textContent = sub; b.appendChild(t2); }
     } else {
-      b.textContent = nasDir ? '📁 ' + nasFolderLabel(nasDir[1]) : ytFav ? '★ ' + ytFav[2] : baseName(file);
+      const t1 = document.createElement('span'); t1.className = 'fi-title';
+      setMarqueeText(t1, nasDir ? '📁 ' + nasFolderLabel(nasDir[1]) : ytFav ? '★ ' + ytFav[2] : baseName(file));
+      b.appendChild(t1);
     }
     b.title = nasDir ? (nasFolderLabel(nasDir[1]) + ' — 열어서 목록 가져오기') : ytFav ? ytFav[2]
       : (mm && mm.title ? mornyeDisplayTitle(file) + (mm.album ? ' · ' + mm.album : '') + '\n' + file : file);
@@ -1059,7 +1078,7 @@ async function play(file) {
   // v1.4.4 [패치2] 곡/영상 변경 시 이전 곡의 currentTime/duration 잔상 즉시 초기화
   // (이전 곡 길이가 그대로 남아 본 화면·PiP 시간바가 어긋나 보이는 원인 차단)
   state.position = 0; state.duration = 0; updateTime();
-  $('nowTitle').textContent = isAudio ? mornyeDisplayTitle(file) : baseName(file); $('emptyState').style.display = 'none';
+  setMarqueeText($('nowTitle'), isAudio ? mornyeDisplayTitle(file) : baseName(file)); $('emptyState').style.display = 'none';
   if (file && !playlist.includes(file)) { playlist.push(file); store.set('playlist', playlist.slice(-200)); }
   playIndex = playlist.indexOf(file);
   const pos = Number(store.get('resume', {})[file]) || 0;   // v1.9.3 음원도 이어보기 위치 복원
@@ -1164,7 +1183,7 @@ function stopAll() {
   // v1.4.7 [패치 4-2] 종료 시 시간 상태 초기화(잔여 duration/스위칭 플래그 포함)
   state.seekBase = 0; state.realDuration = 0; state.srcSwitching = false;
   document.body.classList.remove('audio-mode'); $('albumArt').hidden = true;
-  setPlayIcon(true); $('nowTitle').textContent = '동영상을 선택하세요';
+  setPlayIcon(true); setMarqueeText($('nowTitle'), '동영상을 선택하세요');
   $('emptyState').style.display = ''; $('subLayer').hidden = true;
   $('seek').value = 0; $('timeLabel').textContent = '00:00 / 00:00'; updateTime(); refreshInfoBox(); renderList(state.files, $('listTitle').textContent);
   toast('영상을 종료했어요.');
@@ -1775,7 +1794,7 @@ function onPlayerEvent(e) {
     if (e.name === 'time-pos') { state.position = e.value || 0; if (mpvMode()) mpvMarkStarted(); if (state.lyrics && state.lyrics.length) refreshCue(); }
     if (e.name === 'duration') { state.duration = e.value || 0; if (e.value > 0 && mpvMode()) mpvMarkStarted(); }
     if (e.name === 'pause') { state.paused = Boolean(e.value); setPlayIcon(state.paused); }
-    if (e.name === 'media-title' && e.value) $('nowTitle').textContent = e.value;
+    if (e.name === 'media-title' && e.value) setMarqueeText($('nowTitle'), e.value);
     if (e.name === 'sub-text') state.cue.text = e.value || '';
     if (e.name === 'sub-start') state.cue.start = e.value || state.position;
     if (e.name === 'sub-end') state.cue.end = e.value || state.position + 2;
@@ -2053,7 +2072,7 @@ function embedYoutube(id, title) { stopFallbackStream(); if (window.toda) window
   // v1.4.7 [패치 4-4] 임베디드 진입 시에도 재생목록 인덱스를 맞춘다(즐겨찾기 목록에서
   // 전체 반복 진행이 playIndex=-1 때문에 같은 곡을 반복해 찾던 오차 수정).
   const _ypi = playlist.indexOf('youtube:' + id + '|' + (title || '')); if (_ypi >= 0) playIndex = _ypi;
-  state.current = 'youtube:' + id; state.ytCurrent = { id, title: title || '', url: 'https://www.youtube.com/watch?v=' + id }; $('favBtn').textContent = favorites().some((x) => x.startsWith('youtube:' + id + '|')) ? '★' : '☆'; state.paused = false; setPlayIcon(false); document.body.classList.remove('audio-mode'); const f = $('ytEmbed'); f.hidden = false; $('ytClick').hidden = false; f.src = 'https://www.youtube.com/embed/' + encodeURIComponent(id) + '?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=http%3A%2F%2F127.0.0.1%3A47821&widget_referrer=https%3A%2F%2Fappassets.androidplatform.net%2F'; $('emptyState').style.display = 'none'; $('nowTitle').textContent = title || 'YouTube';
+  state.current = 'youtube:' + id; state.ytCurrent = { id, title: title || '', url: 'https://www.youtube.com/watch?v=' + id }; $('favBtn').textContent = favorites().some((x) => x.startsWith('youtube:' + id + '|')) ? '★' : '☆'; state.paused = false; setPlayIcon(false); document.body.classList.remove('audio-mode'); const f = $('ytEmbed'); f.hidden = false; $('ytClick').hidden = false; f.src = 'https://www.youtube.com/embed/' + encodeURIComponent(id) + '?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=http%3A%2F%2F127.0.0.1%3A47821&widget_referrer=https%3A%2F%2Fappassets.androidplatform.net%2F'; $('emptyState').style.display = 'none'; setMarqueeText($('nowTitle'), title || 'YouTube');
   state.position = 0; state.duration = 0; updateTime();
   f.onload = () => {
     const listen = () => { try { f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'ytEmbed' }), '*'); } catch {} };

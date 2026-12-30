@@ -810,7 +810,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             rowL.addView(icon, new LinearLayout.LayoutParams(dp(52), dp(52)));
             LinearLayout texts = new LinearLayout(this); texts.setOrientation(LinearLayout.VERTICAL); texts.setPadding(dp(14), 0, 0, 0);
             TextView t1 = new TextView(this); t1.setText(name); t1.setTextColor(textColor()); t1.setTextSize(15);
-            t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.END); texts.addView(t1);
+            t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        t1.setMarqueeRepeatLimit(-1); t1.setSelected(true); texts.addView(t1);
             TextView t2 = new TextView(this); t2.setText(audio ? "음악" : path.startsWith("http") ? "스트림" : "동영상");
             t2.setTextColor(mutedColor()); t2.setTextSize(12); t2.setPadding(0, dp(3), 0, 0); texts.addView(t2);
             rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
@@ -962,7 +963,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         musicInfo.setVisibility(View.GONE);
         musicTitle = new TextView(this); musicTitle.setTextSize(20); musicTitle.setTypeface(Typeface.DEFAULT_BOLD);
         musicTitle.setTextColor(Color.WHITE); musicTitle.setGravity(Gravity.CENTER);
-        musicTitle.setSingleLine(true); musicTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        musicTitle.setSingleLine(true); musicTitle.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        musicTitle.setMarqueeRepeatLimit(-1); musicTitle.setSelected(true);
         musicTitle.setShadowLayer(5, 0, 2, Color.BLACK);
         musicTitle.setTextSize(23);
         musicInfo.addView(musicTitle);
@@ -987,19 +989,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         modeRepeatBtn.setOnClickListener(v -> toggleRepeat());
         LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(0, dp(48), 1); mrLp.rightMargin = dp(8);
         modeRow.addView(modeRepeatBtn, mrLp);
-        Button modeMvBtn = btn("▶ 뮤비"); modeMvBtn.setTextSize(14); modeMvBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        Button modeMvBtn = btn("▶ 뮤비"); modeMvBtn.setTextSize(13); modeMvBtn.setTypeface(Typeface.DEFAULT_BOLD);
         modeMvBtn.setTextColor(Color.WHITE);
         modeMvBtn.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
         modeMvBtn.setMinWidth(0); modeMvBtn.setMinimumWidth(0); modeMvBtn.setPadding(dp(2), 0, dp(2), 0);
         modeMvBtn.setOnClickListener(v -> { if (currentItem != null) openMusicVideo(currentItem); });
-        LinearLayout.LayoutParams mmLp = new LinearLayout.LayoutParams(0, dp(48), 1); mmLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams mmLp = new LinearLayout.LayoutParams(0, dp(42), 1); mmLp.rightMargin = dp(8);
         modeRow.addView(modeMvBtn, mmLp);
-        Button modeDlBtn = btn("⬇ 다운"); modeDlBtn.setTextSize(14); modeDlBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        Button modeDlBtn = btn("⬇ 다운"); modeDlBtn.setTextSize(13); modeDlBtn.setTypeface(Typeface.DEFAULT_BOLD);
         modeDlBtn.setTextColor(Color.WHITE);
         modeDlBtn.setBackground(grad(Color.rgb(0x1D,0xB9,0x54), Color.rgb(0x15,0x9B,0x06)));
         modeDlBtn.setMinWidth(0); modeDlBtn.setMinimumWidth(0); modeDlBtn.setPadding(dp(2), 0, dp(2), 0);
         modeDlBtn.setOnClickListener(v -> { if (currentItem != null) downloadMusicVideo(currentItem); });
-        modeRow.addView(modeDlBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+        modeRow.addView(modeDlBtn, new LinearLayout.LayoutParams(0, dp(42), 1));
         bottomBar.addView(modeRow);
         bottomBar.addView(seekRow);
         LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER);
@@ -1459,7 +1461,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         texts.setPadding(dp(compact ? 8 : 13), 0, dp(compact ? 4 : 0), 0); texts.setMinimumWidth(0);
         TextView t1 = new TextView(this); t1.setText(title); t1.setTextSize(compact ? 14 : 15);
         t1.setTypeface(Typeface.DEFAULT_BOLD); t1.setTextColor(textColor());
-        t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        t1.setMarqueeRepeatLimit(-1); t1.setSelected(true);
         texts.addView(t1);
         TextView t2 = new TextView(this); t2.setText(sub); t2.setTextSize(12);
         t2.setTextColor(mutedColor()); t2.setSingleLine(true);
@@ -1467,23 +1470,23 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         texts.addView(t2);
         rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
         if (mvListener != null) {
-            Button mv = new Button(this); mv.setText("▶ 뮤비"); mv.setTextSize(11);
+            Button mv = new Button(this); mv.setText("▶ 뮤비"); mv.setTextSize(10.5f);
             mv.setTypeface(Typeface.DEFAULT_BOLD); mv.setTextColor(Color.WHITE);
             mv.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
             mv.setPadding(dp(4), 0, dp(4), 0); mv.setMinWidth(0); mv.setMinimumWidth(0);
             mv.setSingleLine(true);
             mv.setOnClickListener(mvListener);
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(54), dp(34));
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(48), dp(30));
             mlp.leftMargin = dp(4); rowL.addView(mv, mlp);
         }
         if (dlListener != null) {
-            Button dl = new Button(this); dl.setText("⬇ 다운"); dl.setTextSize(11);
+            Button dl = new Button(this); dl.setText("⬇ 다운"); dl.setTextSize(10.5f);
             dl.setTypeface(Typeface.DEFAULT_BOLD); dl.setTextColor(Color.WHITE);
             dl.setBackground(grad(Color.rgb(0x1D,0xB9,0x54), Color.rgb(0x15,0x9B,0x06)));
             dl.setPadding(dp(4), 0, dp(4), 0); dl.setMinWidth(0); dl.setMinimumWidth(0);
             dl.setSingleLine(true);
             dl.setOnClickListener(dlListener);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(54), dp(34));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(48), dp(30));
             dlp.leftMargin = dp(4); rowL.addView(dl, dlp);
         }
         if (mvListener == null && dlListener == null) {
@@ -2748,10 +2751,24 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void showPlaylist(List<Item> items, String label) { showPlaylist(items, label, false); }
     private void showPlaylist(List<Item> items, String label, boolean stored) {
         if (items.isEmpty()) { toast(label + "가 비어 있어요."); return; }
-        String[] names = new String[items.size()];
-        for (int i = 0; i < items.size(); i++) names[i] = (i == playIndex && items == playlist ? "▶ " : "") + items.get(i).title;
-        pretty().setTitle(label).setItems(names, (d, w) -> { playlist = new ArrayList<>(items); playIndex = w; shuffleBag.clear(); shuffleRoundDone = false; history.clear();
-                if (stored) playRecent(playlist.get(w)); else playItem(playlist.get(w)); })
+        // 재생 리스트 제목 마퀴: 기본 목록 대신 folderRow(제목 흐름)로 표시
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(8), dp(14), dp(8));
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(box);
+        final android.app.Dialog[] ref = new android.app.Dialog[1];
+        for (int i = 0; i < items.size(); i++) {
+            final int w = i; Item it = items.get(i);
+            boolean audio = AUDIO_RE.matcher(it.title == null ? "" : it.title).find();
+            box.addView(folderRow(audio ? "🎵" : "🎬",
+                (i == playIndex && items == playlist ? "▶ " : "") + it.title, "",
+                v -> { if (ref[0] != null) ref[0].dismiss();
+                    playlist = new ArrayList<>(items); playIndex = w; shuffleBag.clear(); shuffleRoundDone = false; history.clear();
+                    if (stored) playRecent(playlist.get(w)); else playItem(playlist.get(w)); },
+                audio ? v -> openMusicVideo(it) : null,
+                audio ? v -> downloadMusicVideo(it) : null));
+        }
+        ref[0] = pretty().setTitle(label).setView(scroll)
             .setNegativeButton("닫기", null).show();
     }
 
@@ -6075,7 +6092,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     darkTheme() ? Color.argb(20,255,255,255) : borderColor()));
                 TextView t1 = new TextView(this); t1.setText(t.kind + " · " + t.title);
                 t1.setTextColor(textColor()); t1.setTextSize(14); t1.setTypeface(Typeface.DEFAULT_BOLD);
-                t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        t1.setMarqueeRepeatLimit(-1); t1.setSelected(true);
                 rowL.addView(t1);
                 long shownTotal = Math.max(t.total, t.done);
                 int pct = t.total > 0 && shownTotal > 0
@@ -8121,7 +8139,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private interface ProgressCb { void on(long done, long total); }
     private interface StreamWriter { void write(OutputStream out) throws Exception; }
     private String safeFileName(String name, String fallback) {
-        String n = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        String n = name == null ? "" : java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
+            .replaceAll("[\\\\/:*?\"<>|]", "_").trim();
         if (n.length() > 90) n = n.substring(0, 90).trim();
         return n.isEmpty() ? fallback : n;
     }
