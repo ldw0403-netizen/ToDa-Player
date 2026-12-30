@@ -196,6 +196,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private final ExecutorService ytFastBg = Executors.newFixedThreadPool(4);
     private volatile boolean ytWarmStarted = false;
     private volatile long ytSwitchResumeMs = 0;
+    private volatile long ytPendingStartMs = 0; // 경로 전환 시 처음부터 틀지 않고 이 위치부터 연다
     // 재생 중 끊김 감시: 위치가 오래 안 움직이면 다른 경로로 이어서 전환한다.
     private volatile int ytAttemptCur = -99; private long ytStallPos = -1;
     private long ytStallSince = 0, ytLastSwitchAt = 0; private int ytStallSwitches = 0;
@@ -1884,7 +1885,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         try {
             if (surfaceReady) {
                 pendingFile = null;
+                long startMs = "yt".equals(it.kind) ? ytPendingStartMs : 0;
+                ytPendingStartMs = 0;
+                try { MPVLib.INSTANCE.setOptionString("start",
+                    startMs > 3000 ? String.valueOf(startMs / 1000.0) : "none"); } catch (Throwable ignored) {}
                 MPVLib.INSTANCE.command(new String[]{"loadfile", playPath, "replace"});
+                try { MPVLib.INSTANCE.setOptionString("start", "none"); } catch (Throwable ignored) {}
             } else {
                 pendingFile = playPath;
                 // 표면 콜백이 이미 지나갔거나 다시 오지 않으면 pendingFile이
@@ -1897,7 +1903,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         log("pendingFile stranded -> load now " + pTitle
                             + " surfaceReady=" + surfaceReady);
                         pendingFile = null;
-                        try { MPVLib.INSTANCE.command(new String[]{"loadfile", pf, "replace"});
+                        try { long startMs = ytPendingStartMs; ytPendingStartMs = 0;
+                            MPVLib.INSTANCE.setOptionString("start",
+                                startMs > 3000 ? String.valueOf(startMs / 1000.0) : "none");
+                            MPVLib.INSTANCE.command(new String[]{"loadfile", pf, "replace"});
+                            MPVLib.INSTANCE.setOptionString("start", "none");
                             MPVLib.INSTANCE.setPropertyBoolean("pause", false);
                         } catch (Throwable t) { log("pendingFile load fail " + t); }
                     }
@@ -2332,7 +2342,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         try {
             JSONObject map = new JSONObject(prefs.getString("resumeMap", "{}"));
             if (positionMs > 3000 && positionMs < durationMs - 5000) map.put(key, positionMs);
-            else map.remove(key);
+            else if (currentYtId == null || currentYtId.isEmpty() || positionMs > 3000) map.remove(key);
+            // 유튜브 경로 전환 직후 위치가 0으로 리셋된 동안에는 기록을 지우지 않는다
             // 오래된 항목 정리 (최대 100개)
             while (map.length() > 100) map.remove(map.keys().next());
             prefs.edit().putString("resumeMap", map.toString()).apply();
@@ -3333,7 +3344,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             ytStallPos = positionMs; ytStallSince = now; return;
         }
         if (now - ytStallSince < 9000 || positionMs >= durationMs - 3000
-                || now - ytLastSwitchAt < 20000) return;
+                || ytStallSwitches >= 4
+                || now - ytLastSwitchAt < 20000 + ytStallSwitches * 20000L) return;
         ytStallSwitches++; ytLastSwitchAt = now; ytStallSince = now;
         String videoId = currentYtId, label = currentTitle;
         int attempt = ytAttemptCur, sess = ytSession;
@@ -3366,6 +3378,15 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 || durationMs <= 0 || positionMs >= durationMs - 10000
                 || !wantPlay) return false;
         long now = System.currentTimeMillis();
+        if (ytStallSwitches >= 4) {
+            // 전환을 반복하면 처음부터 다시 트는 루프가 된다. 같은 스트림에서
+            // 조금 되감아 버퍼를 다시 채우며 이어 재생한다.
+            log("yt early eof same-stream seek pos=" + positionMs + " " + currentYtId);
+            try { MPVLib.INSTANCE.command(new String[]{"seek",
+                String.valueOf(Math.max(0, positionMs - 2000) / 1000.0), "absolute"});
+                MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {}
+            return true;
+        }
         if (now - ytLastSwitchAt < 15000) return true;
         ytLastSwitchAt = now; ytStallSwitches++;
         log("yt early eof recover pos=" + positionMs + " dur=" + durationMs
@@ -3383,8 +3404,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (ytRelay403At > 0 && ytAttemptCur == -3 && wantPlay && !paused
                 && currentPath != null && currentPath.contains("youtube.com/watch")
                 && currentYtId != null && !currentYtId.isEmpty()
+                && ytStallSwitches < 4
                 && System.currentTimeMillis() - ytLastSwitchAt > 15000) {
-            ytRelay403At = 0; ytLastSwitchAt = System.currentTimeMillis();
+            ytRelay403At = 0; ytLastSwitchAt = System.currentTimeMillis(); ytStallSwitches++;
             log("yt relay 403 switch to HLS pos=" + positionMs + " " + currentYtId);
             ytSwitchResumeMs = Math.max(positionMs, 1);
             ytFastCache.remove(currentYtId);
@@ -7661,9 +7683,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         // 빠른 경로 adaptive/progressive는 속도 제한으로 끊기기 쉽다.
                         // yt-dlp 정보가 캐시에 있으면 HLS가 곧 준비되니 잠깐 기다리고,
                         // 캐시가 없어도 조회 직후면 iOS HLS 도착까지 짧게만 기다린다.
+                        // adaptive 빠른 경로는 1MB 뒤 403으로 끊겨 전환 루프를 만들었다.
+                        // yt-dlp HLS가 준비될 때까지 충분히 기다리고, 실패했을 때만 쓴다.
                         boolean waitDlp = !raceHls && dlpLatch.getCount() > 0
-                            && ((ytInfoCache.containsKey(videoId) && elapsed < 4000)
-                                || (!fastWasCached && elapsed < 2500));
+                            && elapsed < 8000;
                         if (!waitDlp) {
                             g = raceBox[0];
                             raceClient = g.length > 7 && g[7] != null ? g[7] : "ANDROID";
@@ -7888,10 +7911,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         playlist = new ArrayList<>(Collections.singletonList(it)); playIndex = 0;
         // playItem에는 실제 스트림을 넘기되 최근·이어보기 키는 videoId로 고정한다.
         Item streamItem = new Item(title, vUrl, "yt");
+        ytPendingStartMs = ytSwitchResumeMs;
         playItem(streamItem);
         currentPath = it.path; currentKey = "yt:" + videoId;
         pendingRecent = it;
-        resumeSeekMs = ytSwitchResumeMs > 0 ? ytSwitchResumeMs : resumeFor(it.path);
+        // start 옵션으로 전환 위치부터 열었으면 처음부터 틀고 탐색하는 과정이 없다.
+        resumeSeekMs = ytSwitchResumeMs > 3000 ? 0
+            : ytSwitchResumeMs > 0 ? ytSwitchResumeMs : resumeFor(it.path);
         ytSwitchResumeMs = 0;
         showControls();
         handler.postDelayed(this::showControls, 600);
