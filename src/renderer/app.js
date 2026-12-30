@@ -516,13 +516,17 @@ function sendBounds() {
   let w = r.width;
   const dr = $('drawer');
   if (dr && !dr.hidden) w = Math.max(1, Math.min(r.width, dr.getBoundingClientRect().left - r.x));
-  window.toda.setVideoBounds({ x: r.x, y: r.y, width: w, height: r.height, controlsH });
+  const modalOpen = ['nasModal','nasBrowseModal','mornyeModal','opensubModal'].some((id) => { const m = $(id); return m && !m.hidden; }) || !!document.querySelector('.popup-menu');
+  window.toda.setVideoBounds({ x: r.x, y: r.y, width: w, height: r.height, controlsH, modalOpen });
 }
 // 설정 서랍 열고 닫을 때마다 네이티브 영상 창 경계를 다시 맞춘다.
-(function(){ const dr = $('drawer'); if (!dr || !window.MutationObserver) return;
-  new MutationObserver(() => { scheduleBounds();
-    if (!dr.hidden && !state.current && window.toda) window.toda.hideVideo();
-  }).observe(dr, { attributes: true, attributeFilter: ['hidden'] }); })();
+(function(){ if (!window.MutationObserver) return;
+  const obs = new MutationObserver(() => { scheduleBounds();
+    const dr = $('drawer');
+    if (dr && !dr.hidden && !state.current && window.toda) window.toda.hideVideo();
+  });
+  ['drawer','nasModal','nasBrowseModal','mornyeModal','opensubModal'].forEach((id) => { const el = $(id); if (el) obs.observe(el, { attributes: true, attributeFilter: ['hidden'] }); });
+  obs.observe(document.body, { childList: true }); })();
 function scheduleBounds() {
   requestAnimationFrame(() => { sendBounds(); syncControlsH(); });
   clearTimeout(boundsTimer);
@@ -1074,7 +1078,7 @@ async function play(file) {
       if (idx > 0) { state.audioTrack = idx; updateTrackButtons(); setTimeout(() => { if (state.current === file) toast('기억한 오디오 언어 적용 · ' + trackLabel(tr.audio[idx], idx, tr.audio.length)); }, 600); }
     }
   } else if (!isNasFile(file) && !/^https?:\/\//.test(file)) fetchTracks(file);
-  if (!isNasFile(file)) fetch('http://127.0.0.1:47821/chapters?file=' + encodeURIComponent(file)).then((r) => r.json()).then((d) => { if (state.current === file) state.chapters = d.chapters || []; }).catch(() => {});
+  if (!isNasFile(file)) fetch('http://127.0.0.1:47821/chapters?file=' + encodeURIComponent(file)).then((r) => r.json()).then((d) => { if (state.current === file) state.chapters = d.chapters || []; renderChapterDots(); }).catch(() => {});
   // v1.4.4 [패치2] 곡/영상 변경 시 이전 곡의 currentTime/duration 잔상 즉시 초기화
   // (이전 곡 길이가 그대로 남아 본 화면·PiP 시간바가 어긋나 보이는 원인 차단)
   state.position = 0; state.duration = 0; updateTime();
@@ -1195,7 +1199,7 @@ function stopAll() {
    수정: updateTime()을 유일한 기록자로 두고, 표시 값(초 단위 라벨·퍼센트 버킷)이
    실제로 변할 때만 DOM에 쓴다. 드래그 중에는 사용자 미리보기가 우선한다. */
 const __timebar = { label: null, val: -1, pct: -1, dragging: false };
-function updateTime() {
+function updateTime() { if ((state.chapters||[]).length && state.duration>0 && renderChapterDots._dur !== state.duration) { renderChapterDots._dur = state.duration; renderChapterDots(); }
   if (__timebar.dragging) return;   // 드래그 중 미리보기와의 충돌·점프 방지
   const total = state.duration > 0 ? fmt(state.duration) : (state.current ? '--:--' : '00:00');
   const label = fmt(state.position) + ' / ' + total;
@@ -1504,7 +1508,26 @@ function rotateVideo() { rot = (rot + 90) % 360; applyTransform(); toast('회전
 function cycleZoom() {
   setTimeout(() => { document.querySelectorAll('*').forEach((el) => { if (/줌 단계/.test(el.textContent) && el.textContent.trim().length < 20) { const t = '줌 단계' + (zoom ? ' ' + Math.round(zoom / 0.25) + '단계' : ' 원래대로'); if (el.children.length) el.childNodes.forEach((n) => { if (n.nodeType === 3 && /줌/.test(n.textContent)) n.textContent = t; }); else el.textContent = t; } }); }, 0); zoom = zoom >= 1 ? 0 : zoom + 0.25; applyTransform(); toast(zoom === 0 ? '줌 원래대로' : '줌 ' + Math.round(zoom / 0.25) + '단계 (' + Math.round((1 + zoom) * 100) + '%)'); }
 function toggleOntop() { ontop = !ontop; if (window.toda) window.toda.command('set', 'ontop', ontop ? 'yes' : 'no'); toast(ontop ? '항상 위 켜짐' : '항상 위 꺼짐'); }
-function takeShot() { shotNow(); }   // v1.5.3 더보기 스크린샷도 하단 버튼과 같은 실제 캡처 경로
+function takeShot() { shotNow(); }
+function renderChapterDots() {
+  const box = $('chapterDots'); if (!box) return;
+  box.innerHTML = '';
+  const dur = state.realDuration || state.duration || 0;
+  if (!dur || !(state.chapters || []).length) return;
+  state.chapters.forEach((c) => { const i = document.createElement('i'); i.style.left = Math.min(100, Math.max(0, c.start / dur * 100)) + '%'; i.title = fmt(c.start) + ' ' + (c.title || ''); box.appendChild(i); });
+}
+async function captureGif() {
+  if (!window.toda || !window.toda.captureGif) return toast('GIF 캡처를 쓸 수 없어요.');
+  toast('GIF 캡처 중... 현재 위치부터 3초');
+  const r = await window.toda.captureGif(state.current, state.position || 0);
+  toast(r && r.ok ? 'GIF 저장했어요 · 다운로드/ToDaPlayer' : ((r && r.error) || 'GIF 캡처 실패'));
+}
+function openSubtitleTimeWindow(anchor) {
+  const cues = state.lyrics || [];
+  if (!cues.length) return toast('자막이 없어요. 자막을 먼저 연결해 주세요.');
+  const items = cues.slice(0, 500).map((c) => ({ label: fmt(c.start) + ' ~ ' + fmt(c.end) + '  ' + String(c.text || '').replace(/<[^>]+>/g, '').slice(0, 60), keepOpen: true, action: () => seekTo(c.start) }));
+  openMenu(anchor, items, '자막 시간창');
+}   // v1.5.3 더보기 스크린샷도 하단 버튼과 같은 실제 캡처 경로
 function toggleLock() { locked = !locked; document.body.classList.toggle('locked', locked); toast(locked ? '화면 잠금 (더보기 메뉴로 해제)' : '화면 잠금 해제'); }
 function showInfo() { openInfoPanel(); }   // v1.5.3 더보기 재생 정보도 ⓘ 영상정보와 같은 패널·데이터
 /* v1.5.3 HDR 톤매핑·AI 업스케일링(영상 보정 안, 별도 아코디언 없음)
@@ -1686,6 +1709,10 @@ function openMoreMenu(anchor) {
     { label: '즐겨찾기 추가/해제', keepOpen: true, action: toggleFavorite },
     { label: '항상 위 (PiP)', checked: ontop, toggle: true, keepOpen: true, action: toggleOntop },
     { label: '스크린샷', keepOpen: true, action: takeShot },
+    { label: '캡처 GIF (현재 위치부터 3초)', keepOpen: true, action: captureGif },
+    { label: '구간반복 A-B 설정', keepOpen: true, action: setAbPoint },
+    { label: '구간반복 해제', keepOpen: true, action: clearAb },
+    { label: '자막 시간창', keepOpen: true, action: () => openSubtitleTimeWindow(anchor) },
     { label: '재생 정보', action: showInfo },
     { sep: true },
     { label: '영상 종료', action: stopAll },
@@ -1696,10 +1723,6 @@ function openMoreMenu(anchor) {
 function openStageContextMenu(x, y) {
   const cur = state.settings.aspect || 'original';
   const items = [
-    { label: state.paused ? '재생' : '일시정지', action: () => $('playBtn').click() },
-    { label: '10초 뒤로', action: () => seekBy(-10) },
-    { label: '10초 앞으로', action: () => seekBy(10) },
-    { sep: true },
     { label: '파일 열기…', action: () => $('openFiles').click() },
     { label: '영상 폴더 열기…', action: () => openFolderDialog() },
     { label: '자막 파일 열기…', action: () => openSubtitleFile() },
@@ -1794,7 +1817,13 @@ function onPlayerEvent(e) {
     if (e.name === 'time-pos') { state.position = e.value || 0; if (mpvMode()) mpvMarkStarted(); if (state.lyrics && state.lyrics.length) refreshCue(); }
     if (e.name === 'duration') { state.duration = e.value || 0; if (e.value > 0 && mpvMode()) mpvMarkStarted(); }
     if (e.name === 'pause') { state.paused = Boolean(e.value); setPlayIcon(state.paused); }
-    if (e.name === 'media-title' && e.value) setMarqueeText($('nowTitle'), e.value);
+    if (e.name === 'media-title' && e.value) {
+      const v = String(e.value);
+      const bad = /index\.m3u8|\.m3u8($|\?)/i.test(v) || v.includes('\ufffd');
+      const yt = String(state.current || '').startsWith('youtube:') || (state.ytCurrent && state.ytCurrent.title);
+      if (!bad && !yt) setMarqueeText($('nowTitle'), v);
+      else if (state.ytCurrent && state.ytCurrent.title) setMarqueeText($('nowTitle'), state.ytCurrent.title);
+    }
     if (e.name === 'sub-text') state.cue.text = e.value || '';
     if (e.name === 'sub-start') state.cue.start = e.value || state.position;
     if (e.name === 'sub-end') state.cue.end = e.value || state.position + 2;
@@ -2117,7 +2146,7 @@ function ytAppend(it) {                              // 중복 videoId 제거하
   ytSeenIds.add(it.id);
   const b = document.createElement('button'); b.className = 'yt-item';
   b.innerHTML = '<img loading="lazy" src="' + it.thumb + '"><span><strong></strong><small></small></span>';
-  b.querySelector('strong').textContent = it.title || '';
+  setMarqueeText(b.querySelector('strong'), it.title || '');
   b.querySelector('small').textContent = (it.channel || '') + (it.duration ? ' · ' + it.duration : '');
   b.onclick = () => { if (window.__mvAutoClick) window.__mvAutoClick = false; else mvChainFile = null; embedYoutube(it.id, it.title); };
   b.oncontextmenu = (e) => { e.preventDefault(); $('ytUrl').value = it.url; toast('링크를 넣었어요. 다운로드 버튼을 누르세요.'); };

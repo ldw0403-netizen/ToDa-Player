@@ -928,3 +928,19 @@ body.audio-mode #subLayer{bottom:12% !important}
 .mq.scroll{animation:mqflow linear infinite}
 @keyframes mqflow{to{transform:translateX(-50%)}}
 #nowTitle{white-space:nowrap;overflow:hidden}
+
+/* v1.9.3 재빌드: 팝업 카드가 창 위아래로 짤리지 않게 + 유튜브 제목 마퀴 + 버튼 축소 */
+.nas-card{max-height:calc(100vh - 36px)}
+.nas-browse-card{max-height:calc(100vh - 36px)}
+.popup-menu{max-height:calc(100vh - 24px)}
+.yt-item strong{white-space:nowrap;overflow:hidden;text-overflow:clip}
+.yt-item span{flex:1 1 auto;overflow:hidden}
+.file-download{height:30px;padding:0 4px;font-size:11px}
+.file-row{gap:4px}
+#musicActions button{padding:7px 8px;font-size:13px}
+
+.seek-row{position:relative}
+#chapterDots{position:absolute;left:8px;right:8px;top:50%;height:0;pointer-events:none;z-index:2}
+#chapterDots i{position:absolute;width:7px;height:7px;border-radius:50%;background:#ffd166;border:1px solid rgba(0,0,0,.45);transform:translate(-50%,-50%)}
+.sub-time-list{max-height:60vh;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.sub-time-list button{text-align:left;white-space:normal}

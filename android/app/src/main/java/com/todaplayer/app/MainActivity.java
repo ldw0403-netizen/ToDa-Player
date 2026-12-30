@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.9.3";
+    private static final String VERSION = "1.9.4";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
@@ -136,7 +136,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private boolean isAudioCurrent = false; private String currentYtId = "", pendingAudioUrl = "";
     private Item mvChainItem = null; private boolean ytAutoDownloadFirst = false; // v1.9.3 뮤비 연속재생·다운로드
     private long resumeSeekMs = 0; private boolean resumeToastShown = false; private int tickCount = 0; private boolean hwdecRetried = false;
-    private SeekBar seek; private FrameLayout root, stage, mainCol; private LinearLayout topBar, bottomBar, emptyView, sidebar, sideList, homeView, tabBar;
+    private SeekBar seek; private View chapterDots; private long[] chapterTimes = new long[0]; private FrameLayout root, stage, mainCol; private LinearLayout topBar, bottomBar, emptyView, sidebar, sideList, homeView, tabBar;
     private View scrim; private ImageButton fabBtn; private ImageButton musicFab; private boolean homeVisible = true;
     private TextView emptyMsg, sideListTitle, brandName, brandSub, homeBrandTitle;
     private Button themeBtn, aspectBtn;
@@ -504,7 +504,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             int maxH;
             if (availDp >= 360) {
                 int chromeDp = 46 + (title != null ? 48 : 0) + (hasBtns ? 60 : 0);
-                maxH = dp(Math.max(240, availDp - chromeDp));
+                maxH = dp(Math.max(200, availDp - chromeDp - 44));
             } else {
                 // 가로처럼 세로가 짧으면 가운데에 두고 스크롤로 본다.
                 maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.62);
@@ -928,7 +928,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         topBar.addView(menuBtn2, new LinearLayout.LayoutParams(dp(46), dp(46)));
         title = new TextView(this); title.setText("동영상을 선택하세요"); title.setTextColor(Color.WHITE);
         title.setTextSize(16); title.setTypeface(Typeface.DEFAULT_BOLD); title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END); title.setPadding(dp(4), 0, dp(8), 0);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE); title.setMarqueeRepeatLimit(-1); title.setSelected(true); title.setPadding(dp(4), 0, dp(8), 0);
         title.setShadowLayer(4, 0, 1, Color.BLACK);
         topBar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button ccBtn = btn("CC"); ccBtn.setTypeface(Typeface.DEFAULT_BOLD); ccBtn.setTextColor(Color.WHITE); ccBtn.setTextSize(13);
@@ -954,8 +954,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.rgb(0x22,0xC5,0x5E)));
         seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(90,255,255,255)));
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        FrameLayout seekWrap = new FrameLayout(this);
+        seekWrap.addView(seek, new FrameLayout.LayoutParams(-1, -2));
+        chapterDots = new View(this) { protected void onDraw(android.graphics.Canvas cv) { super.onDraw(cv);
+            if (durationMs <= 0 || chapterTimes.length == 0) return;
+            android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            pt.setColor(Color.rgb(0xFF,0xD1,0x66));
+            int w = getWidth() - dp(32);
+            for (long t : chapterTimes) { float x = dp(16) + w * Math.min(1f, Math.max(0f, (float) t / durationMs)); cv.drawCircle(x, getHeight() / 2f, dp(3), pt); }
+        } };
+        chapterDots.setClickable(false);
+        seekWrap.addView(chapterDots, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, -2, 1); seekLp.leftMargin = dp(10);
-        seekRow.addView(seek, seekLp);
+        seekRow.addView(seekWrap, seekLp);
         // 음악 화면: 셔플·반복 토글을 눈에 보이게 (상태 색으로 표시, 실제로 동작)
         // 음악 정보 패널: 큰 제목 + 곡 위치·형식·셔플/반복 상태 (모바일 음악 화면)
         musicInfo = new LinearLayout(this); musicInfo.setOrientation(LinearLayout.VERTICAL);
@@ -1470,23 +1481,23 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         texts.addView(t2);
         rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
         if (mvListener != null) {
-            Button mv = new Button(this); mv.setText("▶ 뮤비"); mv.setTextSize(10.5f);
+            Button mv = new Button(this); mv.setText("▶ 뮤비"); mv.setTextSize(10f);
             mv.setTypeface(Typeface.DEFAULT_BOLD); mv.setTextColor(Color.WHITE);
             mv.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
-            mv.setPadding(dp(4), 0, dp(4), 0); mv.setMinWidth(0); mv.setMinimumWidth(0);
+            mv.setPadding(dp(2), 0, dp(2), 0); mv.setMinWidth(0); mv.setMinimumWidth(0);
             mv.setSingleLine(true);
             mv.setOnClickListener(mvListener);
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(48), dp(30));
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(40), dp(30));
             mlp.leftMargin = dp(4); rowL.addView(mv, mlp);
         }
         if (dlListener != null) {
-            Button dl = new Button(this); dl.setText("⬇ 다운"); dl.setTextSize(10.5f);
+            Button dl = new Button(this); dl.setText("⬇ 다운"); dl.setTextSize(10f);
             dl.setTypeface(Typeface.DEFAULT_BOLD); dl.setTextColor(Color.WHITE);
             dl.setBackground(grad(Color.rgb(0x1D,0xB9,0x54), Color.rgb(0x15,0x9B,0x06)));
-            dl.setPadding(dp(4), 0, dp(4), 0); dl.setMinWidth(0); dl.setMinimumWidth(0);
+            dl.setPadding(dp(2), 0, dp(2), 0); dl.setMinWidth(0); dl.setMinimumWidth(0);
             dl.setSingleLine(true);
             dl.setOnClickListener(dlListener);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(48), dp(30));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(40), dp(30));
             dlp.leftMargin = dp(4); rowL.addView(dl, dlp);
         }
         if (mvListener == null && dlListener == null) {
@@ -3359,7 +3370,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (!key.equals(endedKey)) { endedKey = key; log("eof-reached -> next " + currentTitle); onEnded(); }
         }); return; }
         if ("pause".equals(p)) runOnUiThread(() -> { paused = v; setPlayIcon(); if (v) saveResume(); else hideRotationCover.run(); updatePlaybackService(); }); }
-    public void eventProperty(String p, String v) { runOnUiThread(() -> { if ("media-title".equals(p) && v != null && !v.isEmpty()) title.setText(v); if ("sub-text".equals(p)) mpvCueText = v == null ? "" : v; }); }
+    public void eventProperty(String p, String v) { runOnUiThread(() -> { if ("media-title".equals(p) && v != null && !v.isEmpty()) {
+            boolean bad = v.toLowerCase().contains("index.m3u8") || v.toLowerCase().contains(".m3u8") || v.contains("\ufffd");
+            boolean yt = currentItem != null && "yt".equals(currentItem.kind);
+            if (!bad && !yt) title.setText(v);
+            else if (currentTitle != null && !currentTitle.isEmpty()) title.setText(currentTitle);
+        } if ("sub-text".equals(p)) mpvCueText = v == null ? "" : v; }); }
     public void eventProperty(String p, double v) { if ("time-pos".equals(p)) { positionMs = (long) (v * 1000);
             if (v > 0.5 && ytProgressShown && currentYtId != null) hideProgress(); }
         if ("duration".equals(p)) durationMs = (long) (v * 1000);
@@ -3488,6 +3504,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
         timeLabel.setText(fmt(positionMs) + " / " + fmt(durationMs));
         if (durationMs > 0) seek.setProgress((int) (positionMs * 1000 / durationMs));
+        if (chapterDots != null && (chapterTimes.length == 0 || positionMs % 5000 < 600)) { try { Integer n = MPVLib.INSTANCE.getPropertyInt("chapter-list/count"); int cnt = n == null ? 0 : n;
+            if (cnt != chapterTimes.length) { long[] ts = new long[cnt]; for (int i = 0; i < cnt; i++) { Double d = MPVLib.INSTANCE.getPropertyDouble("chapter-list/" + i + "/time"); ts[i] = d == null ? 0 : (long) (d * 1000); } chapterTimes = ts; }
+            chapterDots.invalidate(); } catch (Throwable ignored) {} }
         updateKaraoke(positionMs + (long) (subDelay * 1000));
         if (durationMs > 3000 && wantPlay && positionMs >= durationMs - (isAudioCurrent ? 1200 : 450) && !currentPath.isEmpty()) {
             String key = currentPath + "|" + durationMs;
@@ -4099,13 +4118,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         String[] labels = {"오디오 트랙","자막 트랙","재생 속도","자막 싱크","셔플","반복","즐겨찾기","스크린샷",
             "PiP","영상 정보","EQ","화면 비율","자막 설정","화면 회전","화면 잠금","설정",
             "AI 번역","자막 검색","토렌트 서치","NAS 열기","유튜브 다운로드","다운로드 목록","자막 색상",
-            "북마크","A-B 반복","챕터","영상 확대","오디오 도구","영상 종료","앱 종료","영상 보정"};
+            "북마크","A-B 반복","챕터","영상 확대","오디오 도구","영상 종료","앱 종료","영상 보정","캡처 GIF","자막 시간창"};
         // 묶음 구분: 자막 / 재생 / 화면 / 도구.
         // 더보기는 재생 중 즉시 쓰는 것만 남긴다. 설정(15)·NAS 열기(19)·유튜브 다운로드(20)·
         // 다운로드 목록(21)은 홈 칩·최상단 배지·설정에서 접근하므로 여기서 뺐다(기능은 그대로).
         // 자막 검색(17)·AI 번역(16)·토렌트 서치(18)는 지금 보는 영상에 바로 쓰는 것이라 유지.
-        String[][] groups = {{"자막", "1,3,12,22,17"}, {"재생", "0,2,4,5,6,23,24,25"},
-            {"화면", "11,13,14,8,26,30,7"}, {"도구", "10,27,9,16,18,28,29"}};
+        String[][] groups = {{"자막", "1,3,12,22,17,32"}, {"재생", "0,2,4,5,6,23,24,25"},
+            {"화면", "11,13,14,8,26,30,7,31"}, {"도구", "10,27,9,16,18,28,29"}};
         ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(14), dp(4), dp(14), dp(8));
@@ -4233,6 +4252,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case 27: showAudioTools(); break;
             case 28: stopPlayback(); break;
             case 30: showVideoAdjust(); break;
+            case 31: captureGif(); break;
+            case 32: showSubtitleTimeWindow(); break;
             case 29: saveResume(); finish(); break;
         }
     }
@@ -4280,6 +4301,75 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             prefs.edit().putString("eqPreset", names[w]).putString("eqFilter", eqFilter).apply();
             applyAudioFilters();
         });
+    }
+    private void showSubtitleTimeWindow() {
+        if (cues == null || cues.isEmpty()) { toast("자막이 없어요. 자막을 먼저 연결해 주세요."); return; }
+        int n = Math.min(cues.size(), 500); String[] labels = new String[n]; long[] ts = new long[n];
+        for (int i = 0; i < n; i++) { Cue c = cues.get(i); ts[i] = c.start;
+            String t = c.text == null ? "" : c.text.replaceAll("<[^>]+>", "").replace("\n", " ");
+            labels[i] = fmt(c.start) + " ~ " + fmt(c.end) + "  " + (t.length() > 40 ? t.substring(0, 40) : t); }
+        showActionList("자막 시간창", labels, w -> { try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(ts[w] / 1000.0), "absolute"}); } catch (Throwable ignored) {} return null; });
+    }
+    private void captureGif() {
+        toast("GIF 캡처 중... 현재 화면부터 3초");
+        bg.execute(() -> { try {
+            java.util.List<Bitmap> frames = new ArrayList<>();
+            for (int i = 0; i < 30; i++) { Bitmap b = MPVLib.INSTANCE.grabThumbnail(480); if (b != null) frames.add(b); Thread.sleep(100); }
+            if (frames.size() < 2) { toast("GIF 캡처할 화면이 없어요."); return; }
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            writeGif(frames, 10, bos);
+            String name = "toda-gif-" + System.currentTimeMillis() + ".gif";
+            byte[] data = bos.toByteArray();
+            String saved = saveToDownloads(name, "image/gif", out -> out.write(data));
+            toast("GIF 저장: " + saved);
+        } catch (Exception e) { toast("GIF 캡처 실패: " + e.getMessage()); } });
+    }
+    // 3-3-2 팔레트 GIF89a 인코더 (외부 라이브러리 없이)
+    private void writeGif(java.util.List<Bitmap> frames, int delayCs, java.io.OutputStream out) throws Exception {
+        int w = frames.get(0).getWidth(), h = frames.get(0).getHeight();
+        out.write("GIF89a".getBytes("US-ASCII"));
+        writeShort(out, w); writeShort(out, h); out.write(0xF7); out.write(0); out.write(0);
+        for (int i = 0; i < 256; i++) { out.write(((i >> 5) & 7) * 255 / 7); out.write(((i >> 2) & 7) * 255 / 7); out.write((i & 3) * 255 / 3); }
+        out.write(0x21); out.write(0xFF); out.write(11); out.write("NETSCAPE2.0".getBytes("US-ASCII"));
+        out.write(3); out.write(1); writeShort(out, 0); out.write(0);
+        int[] px = new int[w * h];
+        for (Bitmap f : frames) {
+            Bitmap fr = (f.getWidth() == w && f.getHeight() == h) ? f : Bitmap.createScaledBitmap(f, w, h, true);
+            out.write(0x21); out.write(0xF9); out.write(4); out.write(0); writeShort(out, delayCs); out.write(0); out.write(0);
+            out.write(0x2C); writeShort(out, 0); writeShort(out, 0); writeShort(out, w); writeShort(out, h); out.write(0);
+            fr.getPixels(px, 0, w, 0, 0, w, h);
+            byte[] idx = new byte[w * h];
+            for (int i = 0; i < px.length; i++) { int c = px[i]; idx[i] = (byte) (((c >> 16 & 0xE0)) | ((c >> 11) & 0x1C) | ((c >> 6) & 3)); }
+            out.write(8); writeLzw(out, idx);
+        }
+        out.write(0x3B); out.flush();
+    }
+    private void writeShort(java.io.OutputStream out, int v) throws Exception { out.write(v & 255); out.write((v >> 8) & 255); }
+    private void writeLzw(java.io.OutputStream out, byte[] idx) throws Exception {
+        java.util.Map<String,Integer> table = new HashMap<>();
+        java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+        long bitBuf = 0; int bitCnt = 0, codeSize = 9, next = 258;
+        java.util.function.IntConsumer emit = null;
+        // 코드 방출을 인라인으로 처리하기 위해 배열 홀더 사용
+        final long[] bb = {0}; final int[] bc = {0}; final int[] cs = {9};
+        java.util.function.IntConsumer put = code -> { bb[0] |= (long) code << bc[0]; bc[0] += cs[0];
+            while (bc[0] >= 8) { data.write((int) (bb[0] & 255)); bb[0] >>= 8; bc[0] -= 8; } };
+        put.accept(256);
+        String cur = String.valueOf((char) (idx[0] & 255));
+        for (int i = 1; i < idx.length; i++) {
+            String nxt = cur + (char) (idx[i] & 255);
+            if (table.containsKey(nxt)) { cur = nxt; continue; }
+            put.accept(cur.length() == 1 ? cur.charAt(0) : table.get(cur));
+            if (next < 4096) { table.put(nxt, next++); if (next > (1 << cs[0]) && cs[0] < 12) cs[0]++; }
+            else { put.accept(256); table.clear(); next = 258; cs[0] = 9; }
+            cur = String.valueOf((char) (idx[i] & 255));
+        }
+        put.accept(cur.length() == 1 ? cur.charAt(0) : table.get(cur));
+        put.accept(257);
+        if (bc[0] > 0) data.write((int) (bb[0] & 255));
+        byte[] d = data.toByteArray();
+        for (int i = 0; i < d.length; i += 255) { int n = Math.min(255, d.length - i); out.write(n); out.write(d, i, n); }
+        out.write(0);
     }
     private void screenshot() {
         bg.execute(() -> { try { Bitmap b = MPVLib.INSTANCE.grabThumbnail(1280);

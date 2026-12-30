@@ -4,7 +4,7 @@
   "license": "UNLICENSED",
   "main": "src/main.js",
   "name": "toda-player",
-  "version": "1.9.3",
+  "version": "1.9.4",
   "dependencies": {
     "koffi": "^3.5.1",
     "ssh2": "^2.0.0"

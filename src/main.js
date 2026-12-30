@@ -414,6 +414,15 @@ function createNativeChild() {
 }
 function positionVideoWindow() {
   if (!mainWindow || !videoWindow || !videoBounds) return;
+  // 팝업(모달)이 열리면 네이티브 영상창이 DOM 팝업 위를 덮어 위아래가 짤려 보인다.
+  // 재생은 멈추지 않고 창만 숨기고, 팝업이 닫히면 다시 보여준다.
+  if (videoBounds.modalOpen) {
+    if (videoWindow.isVisible()) { videoWindow._modalHidden = true; videoWindow.hide(); }
+    if (subtitleWindow && subtitleWindow.isVisible()) subtitleWindow.hide();
+    if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 0); } catch {} }
+    return;
+  }
+  if (!videoWindow.isVisible() && videoWindow._modalHidden) { videoWindow._modalHidden = false; videoWindow.showInactive(); if (subtitleWindow && !subtitleWindow.isVisible()) subtitleWindow.showInactive(); if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 5); } catch {} } }
   const content = mainWindow.getContentBounds();
   if (nativeChild && user32) {
     const { screen } = require('electron');
@@ -1214,7 +1223,16 @@ app.whenReady().then(() => {
         res.on('close', () => { clientGone = true; abortProbe(); try{current && current.kill('SIGKILL');}catch{} });   // v1.4.7 [패치 1-2] 시크·전환 시 이전 프로세스 즉시 정리
       });
       };
-      /* v1.7.1 최적화: 같은 파일 시크·재시작마다 ffmpeg -i 진단을 반복하지 않는다.
+      ipcMain.handle('gif:capture', async (_e, file, pos) => {
+  try {
+    if (!file || !fs.existsSync(String(file))) return { ok: false, error: '로컬 파일에서만 GIF 캡처가 돼요.' };
+    const dir = path.join(app.getPath('downloads'), 'ToDaPlayer'); fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, 'toda-gif-' + new Date().toISOString().replace(/[:.]/g, '-') + '.gif');
+    await new Promise((res) => { const pr = spawn(ffmpegPath(), ['-hide_banner','-loglevel','error','-y','-ss',String(Math.max(0,Number(pos)||0)),'-t','3','-i',String(file),'-vf','fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse','-loop','0',out], { windowsHide: true }); pr.on('close', res); pr.on('error', res); });
+    return fs.existsSync(out) ? { ok: true, file: out } : { ok: false, error: 'GIF 생성 실패' };
+  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+});
+/* v1.7.1 최적화: 같은 파일 시크·재시작마다 ffmpeg -i 진단을 반복하지 않는다.
          파일 경로+크기+수정시각 기준 10분 캐시. */
       let probeKey = '';
       try { const st = fs.statSync(file); probeKey = file + '|' + st.size + '|' + st.mtimeMs; } catch { probeKey = file; }
@@ -1290,6 +1308,15 @@ ipcMain.handle('screenshot:save', (_e, name, bytes) => {
     todaLogLine('[screenshot] 저장 실패 ' + (e && e.message || e));
     return { ok: false, error: String(e && e.message || e) };
   }
+});
+ipcMain.handle('gif:capture', async (_e, file, pos) => {
+  try {
+    if (!file || !fs.existsSync(String(file))) return { ok: false, error: '로컬 파일에서만 GIF 캡처가 돼요.' };
+    const dir = path.join(app.getPath('downloads'), 'ToDaPlayer'); fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, 'toda-gif-' + new Date().toISOString().replace(/[:.]/g, '-') + '.gif');
+    await new Promise((res) => { const pr = spawn(ffmpegPath(), ['-hide_banner','-loglevel','error','-y','-ss',String(Math.max(0,Number(pos)||0)),'-t','3','-i',String(file),'-vf','fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse','-loop','0',out], { windowsHide: true }); pr.on('close', res); pr.on('error', res); });
+    return fs.existsSync(out) ? { ok: true, file: out } : { ok: false, error: 'GIF 생성 실패' };
+  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
 });
 /* v1.7.1 최적화: 재생 중 화면 절전·앱 일시중단 방지, 멈추면 해제 */
 let powerBlockId = null;
@@ -2566,7 +2593,7 @@ ipcMain.handle('lyrics:find', async (_e, payload) => {
     const title0 = String((payload && payload.title) || '').trim();
     const duration = Number(payload && payload.duration) || 0;
     if (!title0) return { ok: false, cues: [] };
-    const headers = { 'User-Agent': 'ToDaPlayer/1.9.3 (https://github.com/ldw0403-netizen/ToDa-Player)' };
+    const headers = { 'User-Agent': 'ToDaPlayer/1.9.4 (https://github.com/ldw0403-netizen/ToDa-Player)' };
     // 제목 정리: (feat. ..), [OST], - Remaster 등 검색을 방해하는 꼬리 제거
     const clean = (s) => String(s || '')
       .replace(/\((?:feat\.?|featuring|with)[^)]*\)/gi, '')

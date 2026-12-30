@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld('toda', {
   opensubSearch: (payload) => ipcRenderer.invoke('opensub:search', payload),
   opensubDownload: (payload) => ipcRenderer.invoke('opensub:download', payload),
   // 앱 종료 (이슈 6: 종료 버튼)
+  captureGif: (file, pos) => ipcRenderer.invoke('gif:capture', file, pos),
   saveScreenshot: (name, bytes) => ipcRenderer.invoke('screenshot:save', name, bytes),
   powerBlock: (on) => ipcRenderer.invoke('power:block', !!on),
   quit: () => ipcRenderer.send('app:quit'),
