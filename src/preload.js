@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('toda', {
   launchMornye: () => ipcRenderer.invoke('mornye:launch'),
   pickMornyeFolder: () => ipcRenderer.invoke('mornye:pickFolder'),
   downloadYoutube: (url) => ipcRenderer.invoke('youtube:download', url),
+  onYoutubeDownloadProgress: (callback) => ipcRenderer.on('youtube:download-progress', (_event, data) => callback(data)),
   findLyrics: (payload) => ipcRenderer.invoke('lyrics:find', payload),
   // v1.3.3 [패치1] opts.refresh=true면 캐시 우회(수동 새로고침), sessionId로 스크롤 점진 수집
   searchYoutube: (q, opts) => ipcRenderer.invoke('youtube:search', q, opts),

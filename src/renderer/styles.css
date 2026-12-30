@@ -905,3 +905,20 @@ body:not(.minipip) .group-right{flex:1 1 0;min-width:0;justify-content:space-eve
 body.audio-mode #subLayer{bottom:12% !important}
 .file-mv,.file-dl{white-space:nowrap}
 .file-dl{color:#159B06;border-color:rgba(21,155,6,.45)}
+
+/* v1.9.3 재빌드: 다운로드 진행 상단 표시(왼쪽 로그에만 찍혀 안 보이던 문제) */
+#dlBar{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:1200;min-width:320px;max-width:86%;background:rgba(10,14,20,.88);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:14px;padding:10px 16px 12px;cursor:pointer;box-shadow:0 8px 28px rgba(0,0,0,.45);backdrop-filter:blur(6px)}
+#dlBar[hidden]{display:none}
+#dlBarText{font-size:14px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+#dlBarTrack{height:8px;margin-top:8px;background:rgba(255,255,255,.22);border-radius:99px;overflow:hidden}
+#dlBarFill{height:100%;width:0%;background:linear-gradient(90deg,#159B06,#37d67a);border-radius:99px;transition:width .3s}
+#dlBar.done #dlBarFill{background:#37d67a}
+#dlBar.error #dlBarFill{background:#e5484d}
+
+/* v1.9.3 재빌드: 뮤비 빨간 버튼(유튜브 느낌)·다운 초록, 이모지+글자 */
+.file-mv{background:linear-gradient(135deg,#ff3b30,#c81e1e);color:#fff!important;border:none;border-radius:999px;box-shadow:0 2px 8px rgba(200,30,30,.35)}
+.file-mv:hover{filter:brightness(1.12)}
+.file-dl{background:linear-gradient(135deg,#1db954,#159B06);color:#fff!important;border:none;border-radius:999px;box-shadow:0 2px 8px rgba(21,155,6,.3)}
+.file-dl:hover{filter:brightness(1.1)}
+#musicMvBtn{background:linear-gradient(135deg,#ff3b30,#c81e1e)!important;color:#fff!important;border:none!important}
+#musicDlBtn{background:linear-gradient(135deg,#1db954,#159B06)!important;color:#fff!important;border:none!important}

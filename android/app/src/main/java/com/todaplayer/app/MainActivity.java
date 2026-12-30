@@ -135,7 +135,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private ImageButton playBtn, favBtn, menuBtn2, lockBtn, unlockBtn; private Button shuffleBtn, repeatBtn, modeShuffleBtn, modeRepeatBtn; private LinearLayout modeRow, musicInfo; private TextView musicTitle, musicSub, musicArtist;
     private boolean isAudioCurrent = false; private String currentYtId = "", pendingAudioUrl = "";
     private Item mvChainItem = null; private boolean ytAutoDownloadFirst = false; // v1.9.3 뮤비 연속재생·다운로드
-    private long resumeSeekMs = 0; private int tickCount = 0; private boolean hwdecRetried = false;
+    private long resumeSeekMs = 0; private boolean resumeToastShown = false; private int tickCount = 0; private boolean hwdecRetried = false;
     private SeekBar seek; private FrameLayout root, stage, mainCol; private LinearLayout topBar, bottomBar, emptyView, sidebar, sideList, homeView, tabBar;
     private View scrim; private ImageButton fabBtn; private ImageButton musicFab; private boolean homeVisible = true;
     private TextView emptyMsg, sideListTitle, brandName, brandSub, homeBrandTitle;
@@ -976,24 +976,30 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         musicInfo.addView(musicSub);
         bottomBar.addView(musicInfo);
         modeRow = new LinearLayout(this); modeRow.setGravity(Gravity.CENTER);
-        modeRow.setPadding(0, 0, 0, dp(6)); modeRow.setVisibility(View.GONE);
+        modeRow.setPadding(dp(10), 0, dp(10), dp(6)); modeRow.setVisibility(View.GONE);
         modeShuffleBtn = btn("⇄ 셔플"); modeShuffleBtn.setTextSize(14); modeShuffleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeShuffleBtn.setMinWidth(0); modeShuffleBtn.setMinimumWidth(0); modeShuffleBtn.setPadding(dp(2), 0, dp(2), 0);
         modeShuffleBtn.setOnClickListener(v -> toggleShuffle());
-        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(-2, dp(48)); msLp.rightMargin = dp(10);
+        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(0, dp(48), 1); msLp.rightMargin = dp(8);
         modeRow.addView(modeShuffleBtn, msLp);
         modeRepeatBtn = btn("↻ 반복"); modeRepeatBtn.setTextSize(14); modeRepeatBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeRepeatBtn.setMinWidth(0); modeRepeatBtn.setMinimumWidth(0); modeRepeatBtn.setPadding(dp(2), 0, dp(2), 0);
         modeRepeatBtn.setOnClickListener(v -> toggleRepeat());
-        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(-2, dp(48)); mrLp.rightMargin = dp(10);
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(0, dp(48), 1); mrLp.rightMargin = dp(8);
         modeRow.addView(modeRepeatBtn, mrLp);
-        Button modeMvBtn = btn("🎬 뮤직비디오"); modeMvBtn.setTextSize(14); modeMvBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        styleModeBtn(modeMvBtn, false);
+        Button modeMvBtn = btn("▶ 뮤비"); modeMvBtn.setTextSize(14); modeMvBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeMvBtn.setTextColor(Color.WHITE);
+        modeMvBtn.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
+        modeMvBtn.setMinWidth(0); modeMvBtn.setMinimumWidth(0); modeMvBtn.setPadding(dp(2), 0, dp(2), 0);
         modeMvBtn.setOnClickListener(v -> { if (currentItem != null) openMusicVideo(currentItem); });
-        LinearLayout.LayoutParams mmLp = new LinearLayout.LayoutParams(-2, dp(48)); mmLp.rightMargin = dp(10);
+        LinearLayout.LayoutParams mmLp = new LinearLayout.LayoutParams(0, dp(48), 1); mmLp.rightMargin = dp(8);
         modeRow.addView(modeMvBtn, mmLp);
-        Button modeDlBtn = btn("⬇ 다운로드"); modeDlBtn.setTextSize(14); modeDlBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        styleModeBtn(modeDlBtn, false);
+        Button modeDlBtn = btn("⬇ 다운"); modeDlBtn.setTextSize(14); modeDlBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeDlBtn.setTextColor(Color.WHITE);
+        modeDlBtn.setBackground(grad(Color.rgb(0x1D,0xB9,0x54), Color.rgb(0x15,0x9B,0x06)));
+        modeDlBtn.setMinWidth(0); modeDlBtn.setMinimumWidth(0); modeDlBtn.setPadding(dp(2), 0, dp(2), 0);
         modeDlBtn.setOnClickListener(v -> { if (currentItem != null) downloadMusicVideo(currentItem); });
-        modeRow.addView(modeDlBtn, new LinearLayout.LayoutParams(-2, dp(48)));
+        modeRow.addView(modeDlBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
         bottomBar.addView(modeRow);
         bottomBar.addView(seekRow);
         LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER);
@@ -1441,16 +1447,17 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private View folderRow(String icon, String title, String sub, View.OnClickListener l) { return folderRow(icon, title, sub, l, null, null); }
     private View folderRow(String icon, String title, String sub, View.OnClickListener l, View.OnClickListener mvListener) { return folderRow(icon, title, sub, l, mvListener, null); }
     private View folderRow(String icon, String title, String sub, View.OnClickListener l, View.OnClickListener mvListener, View.OnClickListener dlListener) {
+        boolean compact = mvListener != null || dlListener != null; // 뮤비/다운 버튼이 곡 제목을 가리지 않게
         LinearLayout rowL = new LinearLayout(this); rowL.setGravity(Gravity.CENTER_VERTICAL);
-        rowL.setPadding(dp(12), dp(10), dp(12), dp(10));
+        rowL.setPadding(dp(compact ? 8 : 12), dp(10), dp(compact ? 8 : 12), dp(10));
         rowL.setBackground(rounded(darkTheme() ? Color.argb(34,255,255,255) : Color.WHITE, 16,
             darkTheme() ? Color.argb(26,255,255,255) : borderColor()));
-        TextView ic = new TextView(this); ic.setText(icon); ic.setTextSize(20); ic.setGravity(Gravity.CENTER);
+        TextView ic = new TextView(this); ic.setText(icon); ic.setTextSize(compact ? 16 : 20); ic.setGravity(Gravity.CENTER);
         ic.setBackground(rounded(darkTheme() ? Color.rgb(19,42,22) : Color.rgb(233,248,234), 12, 0));
-        rowL.addView(ic, new LinearLayout.LayoutParams(dp(50), dp(50)));
+        rowL.addView(ic, new LinearLayout.LayoutParams(dp(compact ? 36 : 50), dp(compact ? 36 : 50)));
         LinearLayout texts = new LinearLayout(this); texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(dp(13), 0, 0, 0);
-        TextView t1 = new TextView(this); t1.setText(title); t1.setTextSize(15);
+        texts.setPadding(dp(compact ? 8 : 13), 0, dp(compact ? 4 : 0), 0); texts.setMinimumWidth(0);
+        TextView t1 = new TextView(this); t1.setText(title); t1.setTextSize(compact ? 14 : 15);
         t1.setTypeface(Typeface.DEFAULT_BOLD); t1.setTextColor(textColor());
         t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(t1);
@@ -1460,25 +1467,29 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         texts.addView(t2);
         rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
         if (mvListener != null) {
-            Button mv = new Button(this); mv.setText("[뮤비]"); mv.setTextSize(12);
-            mv.setTypeface(Typeface.DEFAULT_BOLD); mv.setTextColor(Color.rgb(0xF4,0x3F,0x5E));
-            mv.setBackground(rounded(Color.argb(30,244,63,94), 999, Color.argb(90,244,63,94)));
-            mv.setPadding(dp(10), 0, dp(10), 0);
+            Button mv = new Button(this); mv.setText("▶ 뮤비"); mv.setTextSize(11);
+            mv.setTypeface(Typeface.DEFAULT_BOLD); mv.setTextColor(Color.WHITE);
+            mv.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
+            mv.setPadding(dp(4), 0, dp(4), 0); mv.setMinWidth(0); mv.setMinimumWidth(0);
+            mv.setSingleLine(true);
             mv.setOnClickListener(mvListener);
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, dp(38));
-            mlp.leftMargin = dp(6); rowL.addView(mv, mlp);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(54), dp(34));
+            mlp.leftMargin = dp(4); rowL.addView(mv, mlp);
         }
         if (dlListener != null) {
-            Button dl = new Button(this); dl.setText("[다운]"); dl.setTextSize(12);
-            dl.setTypeface(Typeface.DEFAULT_BOLD); dl.setTextColor(Color.rgb(0x15,0x9B,0x06));
-            dl.setBackground(rounded(Color.argb(30,21,155,6), 999, Color.argb(90,21,155,6)));
-            dl.setPadding(dp(10), 0, dp(10), 0);
+            Button dl = new Button(this); dl.setText("⬇ 다운"); dl.setTextSize(11);
+            dl.setTypeface(Typeface.DEFAULT_BOLD); dl.setTextColor(Color.WHITE);
+            dl.setBackground(grad(Color.rgb(0x1D,0xB9,0x54), Color.rgb(0x15,0x9B,0x06)));
+            dl.setPadding(dp(4), 0, dp(4), 0); dl.setMinWidth(0); dl.setMinimumWidth(0);
+            dl.setSingleLine(true);
             dl.setOnClickListener(dlListener);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(38));
-            dlp.leftMargin = dp(6); rowL.addView(dl, dlp);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(54), dp(34));
+            dlp.leftMargin = dp(4); rowL.addView(dl, dlp);
         }
-        TextView arrow = new TextView(this); arrow.setText("›"); arrow.setTextSize(22);
-        arrow.setTextColor(mutedColor()); rowL.addView(arrow);
+        if (mvListener == null && dlListener == null) {
+            TextView arrow = new TextView(this); arrow.setText("›"); arrow.setTextSize(22);
+            arrow.setTextColor(mutedColor()); rowL.addView(arrow);
+        }
         rowL.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(8); rowL.setLayoutParams(lp);
@@ -1872,7 +1883,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (timeLabel != null) timeLabel.setText("00:00 / 00:00");
         applyDecoding();
         if (!"yt".equals(it.kind)) currentYtId = "";
-        resumeSeekMs = resumeFor(it.path);
+        resumeSeekMs = resumeFor(it.path); resumeToastShown = false;
         title.setText(it.title); cues = new ArrayList<>(); lastCueKey = ""; mpvCueText = ""; subtitle.setText("");
         boolean isAudio = AUDIO_RE.matcher(it.title).find()
             || (it.path != null && AUDIO_RE.matcher(it.path.split("\\?")[0]).find());
@@ -1911,7 +1922,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         try {
             if (surfaceReady) {
                 pendingFile = null;
-                long startMs = "yt".equals(it.kind) ? ytPendingStartMs : 0;
+                long startMs = "yt".equals(it.kind) ? ytPendingStartMs : resumeSeekMs; // 이어보기: 처음부터 저장 위치로 연다
                 ytPendingStartMs = 0;
                 try { MPVLib.INSTANCE.setOptionString("start",
                     startMs > 3000 ? String.valueOf(startMs / 1000.0) : "none"); } catch (Throwable ignored) {}
@@ -1929,7 +1940,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         log("pendingFile stranded -> load now " + pTitle
                             + " surfaceReady=" + surfaceReady);
                         pendingFile = null;
-                        try { long startMs = ytPendingStartMs; ytPendingStartMs = 0;
+                        try { long startMs = ytPendingStartMs > 3000 ? ytPendingStartMs : resumeSeekMs; ytPendingStartMs = 0;
                             MPVLib.INSTANCE.setOptionString("start",
                                 startMs > 3000 ? String.valueOf(startMs / 1000.0) : "none");
                             MPVLib.INSTANCE.command(new String[]{"loadfile", pf, "replace"});
@@ -3450,9 +3461,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             pendingRecent = null;
         }
         if (resumeSeekMs > 3000 && durationMs > resumeSeekMs + 5000) {
-            long target = resumeSeekMs; resumeSeekMs = 0;
-            try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(target / 1000.0), "absolute"}); } catch (Throwable ignored) {}
-            gestureToast("이어보기 " + fmt(target));
+            long target = resumeSeekMs;
+            if (positionMs >= target - 5000) { resumeSeekMs = 0; } // start 옵션으로 이미 그 위치면 재탐색 안 함
+            else {
+                try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(target / 1000.0), "absolute"}); } catch (Throwable ignored) {}
+                if (!resumeToastShown) { resumeToastShown = true; gestureToast("이어보기 " + fmt(target)); }
+                // 위치가 잡힐 때까지 다음 틱에서 다시 시도한다(한 번 실패하면 처음부터 재생되던 문제)
+            }
         }
         timeLabel.setText(fmt(positionMs) + " / " + fmt(durationMs));
         if (durationMs > 0) seek.setProgress((int) (positionMs * 1000 / durationMs));
@@ -3534,7 +3549,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         else size = userSize > 0 ? userSize : (landscape ? 24 : 20);
         subtitle.setTextSize(size);
         int bg = prefs.getInt("subtitleBgOpacity", 0);
-        if (isAudioCurrent && bg == 0) bg = 45; // 앨범아트 위 가사 가독성
+        // 배경 0%면 그대로 투명 (강제로 진하게 만들지 않는다)
         subtitle.setBackground(rounded(Color.argb(bg * 255 / 100, 0, 0, 0), 14, 0));
         FrameLayout.LayoutParams sp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
         int posPct = Math.max(50, Math.min(110, prefs.getInt("subtitlePos", 92)));
@@ -6730,44 +6745,66 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             else title = base;
         }
         if (title.isEmpty()) return;
-        String missKey = "lyricsMiss:" + (artist + "|" + title).toLowerCase(java.util.Locale.US);
-        if (prefs.getBoolean(missKey, false)) return;
+        String missKey = "lyricsMiss2:" + (artist + "|" + title).toLowerCase(java.util.Locale.US);
+        long missAt = prefs.getLong(missKey, 0);
+        if (missAt > 0 && System.currentTimeMillis() - missAt < 7L * 24 * 3600 * 1000) return;
         final String fArtist = artist, fTitle = title;
         bg.execute(() -> {
             try {
                 Map<String, String> h = new HashMap<>();
                 h.put("User-Agent", "ToDaPlayer/" + VERSION);
-                JSONObject item = null;
-                if (!fArtist.isEmpty()) {
-                    Resp r = http("GET", "https://lrclib.net/api/get?artist_name=" + enc(fArtist)
-                        + "&track_name=" + enc(fTitle), h, null, 8000);
+                String cTitle = fTitle.replaceAll("(?i)\\((feat\\.?|featuring|with)[^)]*\\)", "")
+                    .replaceAll("\\[[^\\]]*\\]", "")
+                    .replaceAll("(?i)\\s*-\\s*(remaster(ed)?|live|acoustic|instrumental|inst\\.?|mr|karaoke|ost).*$", "")
+                    .replaceAll("\\s+", " ").trim();
+                if (cTitle.isEmpty()) cTitle = fTitle;
+                String cArtist = fArtist.split("[,/&]|(?i) feat\\.? ")[0].trim();
+                java.util.List<JSONObject> cand = new java.util.ArrayList<>();
+                if (!cArtist.isEmpty()) {
+                    Resp r = http("GET", "https://lrclib.net/api/get?artist_name=" + enc(cArtist)
+                        + "&track_name=" + enc(cTitle), h, null, 8000);
                     if (r.code == 200 && r.body != null && r.body.trim().startsWith("{"))
-                        item = new JSONObject(r.body);
+                        cand.add(new JSONObject(r.body));
                 }
-                if (item == null || (item.optString("syncedLyrics").isEmpty()
-                        && item.optString("plainLyrics").isEmpty())) {
-                    Resp r = http("GET", "https://lrclib.net/api/search?q="
-                        + enc((fArtist + " " + fTitle).trim()), h, null, 8000);
+                String[] queries = { (cArtist + " " + cTitle).trim(), cTitle, (fArtist + " " + fTitle).trim() };
+                java.util.Set<String> seenQ = new java.util.HashSet<>();
+                for (String q : queries) {
+                    if (q.isEmpty() || !seenQ.add(q)) continue;
+                    boolean good = false;
+                    for (JSONObject o : cand) if (!o.optString("syncedLyrics").isEmpty()
+                        && o.optString("trackName").equalsIgnoreCase(cTitle)) good = true;
+                    if (good) break;
+                    Resp r = http("GET", "https://lrclib.net/api/search?q=" + enc(q), h, null, 8000);
                     if (r.code == 200 && r.body != null && r.body.trim().startsWith("[")) {
                         JSONArray arr = new JSONArray(r.body);
-                        for (int i = 0; i < arr.length() && item == null; i++) {
-                            JSONObject o = arr.optJSONObject(i);
-                            if (o != null && !o.optString("syncedLyrics").isEmpty()) item = o;
-                        }
-                        for (int i = 0; i < arr.length() && item == null; i++) {
-                            JSONObject o = arr.optJSONObject(i);
-                            if (o != null && !o.optString("plainLyrics").isEmpty()) item = o;
+                        for (int i = 0; i < Math.min(arr.length(), 20); i++) {
+                            JSONObject o = arr.optJSONObject(i); if (o != null) cand.add(o);
                         }
                     }
                 }
+                JSONObject item = null; int bestScore = -1;
+                String nTitle = cTitle.toLowerCase(java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]", "");
+                String nArtist = cArtist.toLowerCase(java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]", "");
+                for (JSONObject o : cand) {
+                    boolean syn = !o.optString("syncedLyrics").isEmpty();
+                    if (!syn && o.optString("plainLyrics").isEmpty()) continue;
+                    int s = syn ? 40 : 10;
+                    String ot = o.optString("trackName").toLowerCase(java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]", "");
+                    String oa = o.optString("artistName").toLowerCase(java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]", "");
+                    if (!ot.isEmpty() && ot.equals(nTitle)) s += 40;
+                    else if (!ot.isEmpty() && (ot.contains(nTitle) || nTitle.contains(ot))) s += 22;
+                    if (!nArtist.isEmpty() && oa.equals(nArtist)) s += 30;
+                    else if (!nArtist.isEmpty() && !oa.isEmpty() && (oa.contains(nArtist) || nArtist.contains(oa))) s += 15;
+                    if (s > bestScore) { bestScore = s; item = o; }
+                }
                 String lyr = item == null ? "" : (!item.optString("syncedLyrics").isEmpty()
                     ? item.optString("syncedLyrics") : item.optString("plainLyrics"));
-                if (lyr.isEmpty()) { prefs.edit().putBoolean(missKey, true).apply(); return; }
+                if (lyr.isEmpty()) { prefs.edit().putLong(missKey, System.currentTimeMillis()).apply(); return; }
                 boolean synced = item != null && !item.optString("syncedLyrics").isEmpty();
                 runOnUiThread(() -> { if (!it.path.equals(currentPath) || !cues.isEmpty()) return;
                     parseSubtitleText(lyr, ".lrc");
                     if (!cues.isEmpty()) toast("가사를 자동으로 찾았어요" + (synced ? " (싱크 가사)" : ""));
-                    else prefs.edit().putBoolean(missKey, true).apply(); });
+                    else prefs.edit().putLong(missKey, System.currentTimeMillis()).apply(); });
             } catch (Exception e) { log("auto lyrics fail " + e); }
         });
     }

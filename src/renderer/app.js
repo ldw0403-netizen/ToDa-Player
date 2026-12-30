@@ -694,10 +694,10 @@ function renderList(files, title) {
       row.appendChild(b);
       if (isAudioItem) {
         // v1.9.1 뮤직비디오: Mornye·음악 리스트 옆 버튼 → 유튜브에서 아티스트+곡명 검색해 재생
-        const mv = document.createElement('button'); mv.className = 'file-download file-mv'; mv.textContent = '[뮤비]'; mv.title = '유튜브에서 뮤직비디오 찾아 재생';
+        const mv = document.createElement('button'); mv.className = 'file-download file-mv'; mv.textContent = '▶ 뮤비'; mv.title = '유튜브에서 뮤직비디오 찾아 재생';
         mv.onclick = (e) => { e.stopPropagation(); openMusicVideo(file); };
         row.appendChild(mv);
-        const dl = document.createElement('button'); dl.className = 'file-download file-dl'; dl.textContent = '[다운]'; dl.title = '뮤직비디오 유튜브 다운로드';
+        const dl = document.createElement('button'); dl.className = 'file-download file-dl'; dl.textContent = '⬇ 다운'; dl.title = '뮤직비디오 유튜브 다운로드';
         dl.onclick = (e) => { e.stopPropagation(); downloadMusicVideo(file); };
         row.appendChild(dl);
       }
@@ -977,6 +977,28 @@ async function loadSubtitlesFor(file, isAudio) {
     } else if (mode === 'ai') runAiTranslate(file);
   }).catch(() => {});
 }
+/* HEVC 등 로컬 영상은 mpv 강제 재생, 실패하면 FFmpeg 변환 스트림으로 폴백.
+   (기존: 전부 /stream 변환이라 HEVC mp4가 하드웨어 경로에서 죽으면 검은 화면) */
+let mpvPending = null; // {file, resumePos, started, seeked, timer}
+function ffmpegFallbackPlay(file, resumePos, why) {
+  if (state.current !== file) return;
+  if (mpvPending && mpvPending.file === file) { clearTimeout(mpvPending.timer); mpvPending = null; }
+  if (window.toda) { try { window.toda.command('stop'); } catch {} window.toda.hideVideo(); }
+  fallback.style.display = 'block';
+  toast('mpv 재생이 안 돼 FFmpeg 변환으로 재생해요' + (why ? ' (' + why + ')' : ''));
+  setStreamSrc(file, resumePos || 0);
+  probeDuration(file);
+}
+function mpvMarkStarted() {
+  if (!mpvPending || state.current !== mpvPending.file) return;
+  mpvPending.started = true;
+  if (!mpvPending.seeked && mpvPending.resumePos > 0 && window.toda) {
+    mpvPending.seeked = true;
+    window.toda.command('seek', mpvPending.resumePos);
+    state.position = mpvPending.resumePos; updateTime();
+  }
+  clearTimeout(mpvPending.timer);
+}
 async function play(file) {
   /* v1.4.7 [패치 4-4] 재생목록의 유튜브 즐겨찾기 키(youtube:ID|제목)는 로컬 파일이 아니라
      임베디드 재생로 연결한다(전체 반복·다음 곡 진행이 즐겨찾기 목록에서 죽던 결함). */
@@ -1040,7 +1062,8 @@ async function play(file) {
   $('nowTitle').textContent = isAudio ? mornyeDisplayTitle(file) : baseName(file); $('emptyState').style.display = 'none';
   if (file && !playlist.includes(file)) { playlist.push(file); store.set('playlist', playlist.slice(-200)); }
   playIndex = playlist.indexOf(file);
-  const pos = store.get('resume', {})[file];   // v1.9.3 음원도 이어보기 위치 복원
+  const pos = Number(store.get('resume', {})[file]) || 0;   // v1.9.3 음원도 이어보기 위치 복원
+  const resumePos = pos > 10 ? pos : 0;
   renderList(state.files.length ? state.files : [file], $('listTitle').textContent);
   if (isNasFile(file)) {
     /* v1.5.1 NAS 릴레이는 <video>가 Range로 직접 재생한다.
@@ -1051,27 +1074,38 @@ async function play(file) {
     state.srcSwitching = true; state.seekBase = 0;
     fallback.preload = 'auto';   // v1.5.2 NAS 버퍼를 최대한 쌓도록 힌트
     if (fallback.src !== file) fallback.src = file;
+    if (resumePos > 0) { const _f = file; const _seek = () => { if (state.current === _f) { try { fallback.currentTime = resumePos; } catch {} state.position = resumePos; updateTime(); } };
+      if (fallback.readyState >= 1) _seek(); else fallback.addEventListener('loadedmetadata', _seek, { once: true }); }
     fallback.play().catch((e) => toast('NAS 재생을 시작하지 못했어요: ' + (e && e.message || e)));
     loadSubtitlesFor(file, isAudio);
   } else if (/^https?:\/\//.test(file)) {
     if (window.toda) window.toda.hideVideo();
     fallback.style.display = 'block';
-    setStreamSrc(file, 0);
+    setStreamSrc(file, resumePos);
     probeDuration(file);
     loadSubtitlesFor(file, isAudio);
+  } else if (!isAudio && window.toda && window.toda.play) {
+    // 로컬 영상(HEVC 포함): mpv 강제. 6초 안에 재생이 안 잡히면 FFmpeg 변환 폴백.
+    stopFallbackStream(); // fallback display none -> mpvMode
+    const pend = { file, resumePos, started: false, seeked: false, timer: null };
+    mpvPending = pend;
+    pend.timer = setTimeout(() => { if (mpvPending === pend && !pend.started) ffmpegFallbackPlay(file, resumePos, 'mpv 무응답'); }, 6000);
+    loadSubtitlesFor(file, isAudio);
+    window.toda.play(file).then((r) => {
+      if (state.current !== file) return;
+      if (r && r.fallback) ffmpegFallbackPlay(file, resumePos, 'mpv 엔진 없음');
+    }).catch(() => ffmpegFallbackPlay(file, resumePos, 'mpv 실행 실패'));
   } else {
     if (window.toda) window.toda.hideVideo();
     fallback.style.display = 'block';
-    setStreamSrc(file, 0);
+    setStreamSrc(file, resumePos);
     probeDuration(file);
     loadSubtitlesFor(file, isAudio);
   }
   state.paused = false; setPlayIcon(false); refreshInfoBox();
-  // 이어보기: 저장된 위치 복원
-  if (pos > 10) {
-    if (/^https?:\/\//.test(file)) setTimeout(() => { if (window.toda) window.toda.command('seek', pos); }, 1200);
-    else setTimeout(() => { if (state.current === file) setStreamSrc(file, pos); }, 500);
-  }
+  // 이어보기: 처음부터 저장 위치(ss=resumePos)로 스트림을 연다.
+  // (기존: 0초로 틀고 0.5초 뒤 교체 -> 시간바만 가 있고 실제 재생은 처음부터였다)
+  if (resumePos > 0) { state.position = resumePos; updateTime(); toast('이어보기 ' + fmt(resumePos) + '부터 재생해요.'); }
 }
 function playFallback(file) {
   fallback.style.display = 'block'; fallback.src = file.startsWith('blob:') ? file : 'file:///' + file.replace(/\\/g, '/');
@@ -1730,7 +1764,7 @@ function onPlayerEvent(e) {
   if (e.type === 'lyrics') state.lyrics = e.cues || [];
   if (e.type === 'engine-ready') sendBounds();
   if (e.type === 'engine-missing') toast('mpv 엔진이 없어 HTML5 폴백으로 재생해요.');
-  if (e.type === 'fallback-play') playFallback(e.file);
+  if (e.type === 'fallback-play') { if (state.current === e.file) ffmpegFallbackPlay(e.file, (mpvPending && mpvPending.resumePos) || 0, 'mpv 엔진 없음'); else playFallback(e.file); }
   if (e.type === 'fullscreen') onFsChange(Boolean(e.value));
   if (e.type === 'subtitle-missing') {
     $('drawer').hidden = false;
@@ -1738,8 +1772,8 @@ function onPlayerEvent(e) {
   }
   if (e.type === 'property') {
     state.info[e.name] = e.value; updateInfo();
-    if (e.name === 'time-pos') { state.position = e.value || 0; if (state.lyrics && state.lyrics.length) refreshCue(); }
-    if (e.name === 'duration') state.duration = e.value || 0;
+    if (e.name === 'time-pos') { state.position = e.value || 0; if (mpvMode()) mpvMarkStarted(); if (state.lyrics && state.lyrics.length) refreshCue(); }
+    if (e.name === 'duration') { state.duration = e.value || 0; if (e.value > 0 && mpvMode()) mpvMarkStarted(); }
     if (e.name === 'pause') { state.paused = Boolean(e.value); setPlayIcon(state.paused); }
     if (e.name === 'media-title' && e.value) $('nowTitle').textContent = e.value;
     if (e.name === 'sub-text') state.cue.text = e.value || '';
@@ -1750,6 +1784,13 @@ function onPlayerEvent(e) {
   }
   /* v1.4.7 [패치 4-4] mpv 엔진도 자연 종료(reason=eof) 시 로컬과 동일하게
      한 곡 반복/재생목록 진행을 적용한다(엔진별 경로 불일치 해소). */
+  if (e.type === 'mpv-event' && e.event === 'file-loaded' && mpvMode()) mpvMarkStarted();
+  if (e.type === 'mpv-event' && e.event === 'end-file' && e.reason === 'error' && mpvPending && !mpvPending.started && state.current === mpvPending.file) {
+    ffmpegFallbackPlay(mpvPending.file, mpvPending.resumePos, 'mpv 오류');
+  }
+  if (e.type === 'engine-exit' && mpvPending && !mpvPending.started && state.current === mpvPending.file) {
+    ffmpegFallbackPlay(mpvPending.file, mpvPending.resumePos, 'mpv 종료');
+  }
   if (e.type === 'mpv-event' && e.event === 'end-file' && e.reason === 'eof') {
     if (repeatMode === 2) restartCurrent();
     else if (repeatMode === 1 || isAudioCurrent()) playNext(true);
@@ -2139,15 +2180,39 @@ async function openMusicVideo(file) {
   const first = document.querySelector('#ytResults .yt-item');
   if (first) { window.__mvAutoClick = true; first.click(); }
 }
+/* v1.9.3 재빌드: 다운로드 진행 상단 바 — 시작·진행률·완료·실패를 플레이어 위에 바로 보여준다 */
+let dlBarTimer = null;
+function showDlBar(d) {
+  const bar = $('dlBar'), txt = $('dlBarText'), fill = $('dlBarFill');
+  if (!bar || !txt || !fill) return;
+  clearTimeout(dlBarTimer);
+  bar.hidden = false;
+  bar.classList.toggle('done', !!d.done);
+  bar.classList.toggle('error', !!d.error);
+  if (d.error) { txt.textContent = '⚠ ' + d.error; fill.style.width = '100%'; }
+  else if (d.done) { txt.textContent = '✅ ' + (d.message || '다운로드 완료') + ' (눌러서 폴더 열기)'; fill.style.width = '100%'; }
+  else if (d.percent != null) {
+    fill.style.width = d.percent + '%';
+    txt.textContent = '⬇ ' + (d.name || '다운로드 중') + '  ' + Math.floor(d.percent) + '%'
+      + (d.size ? ' / ' + d.size : '') + (d.speed ? ' · ' + d.speed : '') + (d.eta ? ' · 남은 ' + d.eta : '');
+  } else { txt.textContent = '⬇ ' + (d.message || '다운로드 준비 중…'); fill.style.width = '4%'; }
+  if (d.done || d.error) dlBarTimer = setTimeout(() => { bar.hidden = true; }, d.done ? 8000 : 12000);
+}
+if ($('dlBar')) $('dlBar').onclick = () => { if (window.toda && window.toda.openDownloadFolder) window.toda.openDownloadFolder(); };
+if (window.toda && window.toda.onYoutubeDownloadProgress) window.toda.onYoutubeDownloadProgress((d) => {
+  showDlBar(d);
+  if (d.done) toast('다운로드 완료: ' + (d.name || d.outDir || ''));
+  if (d.error) toast(d.error);
+});
 /* v1.9.3 뮤직비디오 다운로드: 검색 첫 결과를 바로 다운로드(재생 안 함) */
 async function downloadMusicVideo(file) {
   const q = musicVideoQuery(file);
   if (!q || q === '뮤직비디오') return toast('곡 정보를 찾지 못했어요.');
-  toast('뮤직비디오 찾는 중: ' + q);
+  toast('뮤직비디오 찾는 중: ' + q); showDlBar({ percent: null, message: '뮤직비디오 찾는 중: ' + q });
   try {
     const r = await window.toda.searchYoutube(q, {});
     const it = r && r.ok && r.items && r.items[0];
-    if (!it) return toast('뮤직비디오를 찾지 못했어요.');
+    if (!it) { showDlBar({ error: '뮤직비디오를 찾지 못했어요.' }); return toast('뮤직비디오를 찾지 못했어요.'); }
     toast('다운로드 준비 중: ' + (it.title || q));
     const d = await window.toda.downloadYoutube(it.url || ('https://www.youtube.com/watch?v=' + it.id));
     toast(d && d.ok ? '다운로드 시작: ' + d.outDir : ((d && d.error) || '다운로드에 실패했어요.'));
@@ -2182,15 +2247,16 @@ async function autoFindLyrics(file) {
     else title = base;
   }
   if (!title) return;
-  const missKey = 'lyricsMiss:' + (artist + '|' + title).toLowerCase();
-  if (store.get(missKey, false)) return;
+  const missKey = 'lyricsMiss2:' + (artist + '|' + title).toLowerCase();
+  const missAt = Number(store.get(missKey, 0)) || 0;
+  if (missAt && Date.now() - missAt < 7 * 24 * 3600 * 1000) return; // 못 찾은 곡도 일주일 뒤 다시 찾는다
   try {
-    const r = await window.toda.findLyrics({ artist, title });
+    const r = await window.toda.findLyrics({ artist, title, duration: state.realDuration || state.duration || 0 });
     if (state.current !== file) return;
     if (r && r.ok && r.cues && r.cues.length && !state.lyrics.length) {
       state.lyrics = r.cues; renderLyricsWindow._sig = null; refreshCue();
       toast('가사를 자동으로 찾았어요' + (r.synced ? ' (싱크 가사)' : ''));
-    } else store.set(missKey, true);
+    } else store.set(missKey, Date.now());
   } catch {}
 }
 /* v1.9.3 음악 재생화면 뮤직비디오·다운로드 버튼 */
@@ -2649,6 +2715,9 @@ async function downloadNasFile(item, btn) {
   }
 }
 if (window.toda && window.toda.onNasDownloadProgress) window.toda.onNasDownloadProgress((d) => {
+  if (!d.done) showDlBar({ percent: d.percent, name: d.name, speed: d.speedBps ? (d.speedBps / 1048576).toFixed(1) + 'MB/s' : '', eta: d.etaSec != null ? (d.etaSec >= 60 ? Math.floor(d.etaSec / 60) + '분 ' + (d.etaSec % 60) + '초' : d.etaSec + '초') : '' });
+  else if (d.error) showDlBar({ error: 'NAS 다운로드 실패: ' + d.error });
+  else showDlBar({ done: true, name: d.name, message: '다운로드 완료: ' + (d.name || '') });
   const status = $('nasDownloadStatus');
   if (status && !d.done) { status.hidden = false; const spd = d.speedBps ? ' · ' + (d.speedBps / 1048576).toFixed(1) + 'MB/s' : ''; const eta = d.etaSec != null ? ' · 남은 ' + (d.etaSec >= 60 ? Math.floor(d.etaSec / 60) + '분 ' + (d.etaSec % 60) + '초' : d.etaSec + '초') : ''; status.textContent = '다운로드 중: ' + d.name + (d.percent != null ? ' ' + d.percent + '%' : ' ' + Math.round((d.received || 0) / 1048576) + 'MB') + spd + eta + ' (눌러서 취소)'; }
   document.querySelectorAll('[data-download-url]').forEach((b) => { if (b.dataset.downloadUrl === d.url && !d.done) b.textContent = d.percent != null ? d.percent + '%' : '⬇'; });

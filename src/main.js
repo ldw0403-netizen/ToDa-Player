@@ -2556,21 +2556,46 @@ function parseLrcCues(text) {
 }
 ipcMain.handle('lyrics:find', async (_e, payload) => {
   try {
-    const artist = String((payload && payload.artist) || '').trim();
-    const title = String((payload && payload.title) || '').trim();
-    if (!title) return { ok: false, cues: [] };
+    const artist0 = String((payload && payload.artist) || '').trim();
+    const title0 = String((payload && payload.title) || '').trim();
+    const duration = Number(payload && payload.duration) || 0;
+    if (!title0) return { ok: false, cues: [] };
     const headers = { 'User-Agent': 'ToDaPlayer/1.9.3 (https://github.com/ldw0403-netizen/ToDa-Player)' };
-    let item = null;
+    // 제목 정리: (feat. ..), [OST], - Remaster 등 검색을 방해하는 꼬리 제거
+    const clean = (s) => String(s || '')
+      .replace(/\((?:feat\.?|featuring|with)[^)]*\)/gi, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/\s*-\s*(remaster(?:ed)?|live|acoustic|instrumental|inst\.?|mr|karaoke|ost|original soundtrack).*$/i, '')
+      .replace(/\s+/g, ' ').trim();
+    const norm = (s) => clean(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    const title = clean(title0) || title0;
+    const artist = clean(artist0.split(/[,/&]| feat\.? /i)[0]) || artist0;
+    const score = (x) => {
+      if (!x || !(x.syncedLyrics || x.plainLyrics)) return -1;
+      let s = x.syncedLyrics ? 40 : 10;
+      const nt = norm(x.trackName), na = norm(x.artistName);
+      if (nt && nt === norm(title)) s += 40; else if (nt && (nt.includes(norm(title)) || norm(title).includes(nt))) s += 22;
+      if (artist && na && na === norm(artist)) s += 30; else if (artist && na && (na.includes(norm(artist)) || norm(artist).includes(na))) s += 15;
+      if (duration > 0 && x.duration > 0) { const d = Math.abs(x.duration - duration); s += d <= 3 ? 25 : d <= 8 ? 12 : d > 30 ? -25 : 0; }
+      return s;
+    };
+    const candidates = [];
+    const getJson = async (u) => { try { const r = await fetch(u, { headers, signal: AbortSignal.timeout(8000) }); return r.ok ? await r.json().catch(() => null) : null; } catch { return null; } };
     if (artist) {
-      const u = 'https://lrclib.net/api/get?artist_name=' + encodeURIComponent(artist) + '&track_name=' + encodeURIComponent(title);
-      const r = await fetch(u, { headers, signal: AbortSignal.timeout(8000) });
-      if (r.ok) item = await r.json().catch(() => null);
+      const u = 'https://lrclib.net/api/get?artist_name=' + encodeURIComponent(artist) + '&track_name=' + encodeURIComponent(title)
+        + (duration > 0 ? '&duration=' + Math.round(duration) : '');
+      const it = await getJson(u); if (it) candidates.push(it);
     }
-    if (!item || !(item.syncedLyrics || item.plainLyrics)) {
-      const q = encodeURIComponent([artist, title].filter(Boolean).join(' '));
-      const r = await fetch('https://lrclib.net/api/search?q=' + q, { headers, signal: AbortSignal.timeout(8000) });
-      if (r.ok) { const arr = await r.json().catch(() => []); if (Array.isArray(arr)) item = arr.find((x) => x.syncedLyrics) || arr.find((x) => x.plainLyrics) || null; }
+    if (!candidates.some((x) => score(x) >= 90)) {
+      const queries = [...new Set([[artist, title].filter(Boolean).join(' '), title, [artist0, title0].filter(Boolean).join(' ')].filter(Boolean))];
+      for (const q of queries) {
+        const arr = await getJson('https://lrclib.net/api/search?q=' + encodeURIComponent(q));
+        if (Array.isArray(arr)) candidates.push(...arr.slice(0, 20));
+        if (candidates.some((x) => score(x) >= 90)) break;
+      }
     }
+    candidates.sort((a, b) => score(b) - score(a));
+    const item = candidates.find((x) => score(x) > 0) || null;
     if (!item) return { ok: false, cues: [] };
     const cues = parseLrcCues(item.syncedLyrics || item.plainLyrics || '');
     return { ok: cues.length > 0, cues, synced: !!item.syncedLyrics, artist: item.artistName || artist, title: item.trackName || title };
@@ -2583,6 +2608,9 @@ ipcMain.handle('youtube:download', async (_e, url) => {
   const outDir = path.join(app.getPath('downloads'), 'ToDaPlayer');
   fs.mkdirSync(outDir, { recursive: true });
   sendEvent({ type: 'youtube', message: '다운로드 시작: ' + outDir });
+  // v1.9.3 재빌드: 진행률을 렌더러 상단 바에도 보낸다(왼쪽 로그만으로는 됐는지 알 수 없었음)
+  const sendDl = (d) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('youtube:download-progress', Object.assign({ outDir }, d)); };
+  sendDl({ percent: null, message: '다운로드 준비 중…' });
   const attempts = [
     ['-f', 'bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=2160]+bestaudio/best[height<=2160]/best', '--merge-output-format', 'mp4'],
     ['-f', 'best[height<=1080][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]'],
@@ -2593,17 +2621,28 @@ ipcMain.handle('youtube:download', async (_e, url) => {
       '--user-agent', YT_USER_AGENT, '--add-header', 'Accept-Language:' + YT_ACCEPT_LANGUAGE,   // v1.3.3 [패치1] UA 통일
       '-o', path.join(outDir, '%(title)s.%(ext)s'), ...attempts[i], url];
     const proc = spawn(exe, args, { windowsHide: true });
-    let errTail = '';
-    proc.stdout.on('data', (d) => sendEvent({ type: 'youtube', message: String(d).trim().split('\n').pop().slice(0, 200) }));
+    let errTail = ''; let outBuf = ''; let dlName = '';
+    proc.stdout.on('data', (d) => {
+      sendEvent({ type: 'youtube', message: String(d).trim().split('\n').pop().slice(0, 200) });
+      outBuf += String(d);
+      const lines = outBuf.split(/\r?\n|\r/); outBuf = lines.pop() || '';
+      for (const line of lines) {
+        const dest = line.match(/\[download\] Destination: (.+)$/) || line.match(/\[Merger\] Merging formats into "(.+)"$/);
+        if (dest) { dlName = path.basename(dest[1].trim()); sendDl({ percent: null, name: dlName, message: '다운로드 중: ' + dlName }); continue; }
+        const m = line.match(/\[download\]\s+([\d.]+)% of ~?\s*([\d.]+\s*\w+) at\s+([\d.]+\s*\w+\/s)(?: ETA (\S+))?/);
+        if (m) sendDl({ percent: Math.min(100, parseFloat(m[1])), name: dlName, size: m[2].replace(/\s+/g, ''), speed: m[3].replace(/\s+/g, ''), eta: m[4] || '' });
+        else if (/\[download\] 100%/.test(line)) sendDl({ percent: 100, name: dlName, message: '마무리 중…' });
+      }
+    });
     proc.stderr.on('data', (d) => {
       errTail = (errTail + String(d)).slice(-600);
       try { fs.appendFileSync(logFilePath(), '[yt-dlp] ' + String(d)); } catch {}
     });
-    proc.on('error', (e) => sendEvent({ type: 'youtube', message: '다운로드 실행 실패: ' + e.message }));
+    proc.on('error', (e) => { sendEvent({ type: 'youtube', message: '다운로드 실행 실패: ' + e.message }); sendDl({ error: '다운로드 실행 실패: ' + e.message }); });
     proc.on('exit', (code) => {
-      if (code === 0) sendEvent({ type: 'youtube', message: '다운로드 완료: ' + outDir });
-      else if (i + 1 < attempts.length) { sendEvent({ type: 'youtube', message: '다른 형식으로 다시 시도해요…' }); run(i + 1); }
-      else sendEvent({ type: 'youtube', message: '다운로드 실패: ' + (errTail.trim().split('\n').pop() || ('코드 ' + code)).slice(0, 220) });
+      if (code === 0) { sendEvent({ type: 'youtube', message: '다운로드 완료: ' + outDir }); sendDl({ percent: 100, done: true, name: dlName, message: '다운로드 완료' + (dlName ? ': ' + dlName : '') }); }
+      else if (i + 1 < attempts.length) { sendEvent({ type: 'youtube', message: '다른 형식으로 다시 시도해요…' }); sendDl({ percent: null, message: '다른 형식으로 다시 시도해요…' }); run(i + 1); }
+      else { const msg = '다운로드 실패: ' + (errTail.trim().split('\n').pop() || ('코드 ' + code)).slice(0, 220); sendEvent({ type: 'youtube', message: msg }); sendDl({ error: msg }); }
     });
   };
   run(0);
