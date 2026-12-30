@@ -694,9 +694,12 @@ function renderList(files, title) {
       row.appendChild(b);
       if (isAudioItem) {
         // v1.9.1 뮤직비디오: Mornye·음악 리스트 옆 버튼 → 유튜브에서 아티스트+곡명 검색해 재생
-        const mv = document.createElement('button'); mv.className = 'file-download file-mv'; mv.textContent = '뮤직비디오'; mv.title = '유튜브에서 뮤직비디오 찾아 재생';
+        const mv = document.createElement('button'); mv.className = 'file-download file-mv'; mv.textContent = '[뮤비]'; mv.title = '유튜브에서 뮤직비디오 찾아 재생';
         mv.onclick = (e) => { e.stopPropagation(); openMusicVideo(file); };
         row.appendChild(mv);
+        const dl = document.createElement('button'); dl.className = 'file-download file-dl'; dl.textContent = '[다운]'; dl.title = '뮤직비디오 유튜브 다운로드';
+        dl.onclick = (e) => { e.stopPropagation(); downloadMusicVideo(file); };
+        row.appendChild(dl);
       }
       if (isNasFile(file)) {
         const dl = document.createElement('button'); dl.className = 'file-download'; dl.textContent = '⬇'; dl.title = 'NAS 파일 다운로드';
@@ -966,7 +969,7 @@ async function loadSubtitlesFor(file, isAudio) {
     else if (d.embedded) toast('내장 가사 연동됨');
     else if (pairedLyrics) toast('Mornye 가사 연동됨 · ' + baseName(pairedLyrics));
     else if (d.side) toast(/\.lrc$/i.test(d.side) ? '같은 이름 가사 연동됨' : '같은 이름 자막 연동됨');
-    if (isAudio) return;
+    if (isAudio) { if (!state.lyrics.length) autoFindLyrics(file); return; }
     if (!state.lyrics.length) {
       if (mode === 'ask') askSubtitleChoice(file);
       else if (mode === 'whisper') runWhisper(file);
@@ -1003,12 +1006,13 @@ async function play(file) {
       return;
     }
   }
-  closeYoutube();
+  closeYoutube(); mvChainFile = null;
   state.lyrics = []; state.cue = null; updateKaraoke();   // v1.3.3 [패치2] 곡 변경 시 이전 가사 하이라이트 잔상 즉시 초기화
   const _pi = playlist.indexOf(file); if (_pi >= 0) playIndex = _pi;
   state.settings.subtitleDelay = 0; updateSubSyncLabel(); state.audioSync = 0; if (audioDelayNode) audioDelayNode.delayTime.value = 0;
   const isAudio = /\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$/i.test(file);
   document.body.classList.toggle('audio-mode', isAudio);
+  const _ma = $('musicActions'); if (_ma) _ma.hidden = !isAudio;   // v1.9.3 음악 재생화면 뮤비·다운 버튼
   const art = $('albumArt');
   if (isAudio && !/^https?:\/\//.test(file)) { art.hidden = false; art.src = 'http://127.0.0.1:47821/cover?file=' + encodeURIComponent(file); art.onerror = () => { art.hidden = true; }; }
   else art.hidden = true;
@@ -1036,7 +1040,7 @@ async function play(file) {
   $('nowTitle').textContent = isAudio ? mornyeDisplayTitle(file) : baseName(file); $('emptyState').style.display = 'none';
   if (file && !playlist.includes(file)) { playlist.push(file); store.set('playlist', playlist.slice(-200)); }
   playIndex = playlist.indexOf(file);
-  const pos = isAudio ? 0 : store.get('resume', {})[file];
+  const pos = store.get('resume', {})[file];   // v1.9.3 음원도 이어보기 위치 복원
   renderList(state.files.length ? state.files : [file], $('listTitle').textContent);
   if (isNasFile(file)) {
     /* v1.5.1 NAS 릴레이는 <video>가 Range로 직접 재생한다.
@@ -1800,8 +1804,8 @@ async function init() {
   syncControlsH(); sendBounds();
   /* v1.7.1 시작하면 전에 재생한 동영상 바로 재생 (파일로 연 경우·음원은 제외, 이어보기 위치 복원) */
   if (state.settings.resumeLastOnStart !== false && state.recent && state.recent.length) {
-    const last = state.recent.find((f) => /\.(mkv|mp4|avi|mov|wmv|ts|m2ts|webm|mpg|mpeg|flv|rmvb|vob|ogv|3gp)$/i.test(f) && !/^https?:\/\//.test(f) && !isNasFile(f));
-    if (last) setTimeout(() => { if (!state.current && !state._openedViaFile) { play(last); toast('전에 재생한 동영상을 이어서 재생해요.'); } }, 700);
+    const last = state.recent.find((f) => /\.(mkv|mp4|avi|mov|wmv|ts|m2ts|webm|mpg|mpeg|flv|rmvb|vob|ogv|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$/i.test(f) && !/^https?:\/\//.test(f) && !isNasFile(f));
+    if (last) setTimeout(() => { if (!state.current && !state._openedViaFile) { play(last); toast('전에 재생하던 것을 이어서 재생해요.'); } }, 700);
   }
   if (window.toda) saveSettings({ subSize: subSizePx(), subtitleColor: state.settings.subtitleColor || '#159B06', subtitleTextColor: state.settings.subtitleTextColor || '#ffffff', subtitleBgOpacity: state.settings.subtitleBgOpacity || 0 });
 }
@@ -2000,7 +2004,7 @@ window.addEventListener('message', (e) => {
   if (typeof i.playerState === 'number') {
     state.paused = i.playerState !== 1; setPlayIcon(state.paused);
     // v1.3.3 [패치4] 유튜브 임베디드 종료(playerState 0)도 로컬과 동일하게 한 곡 반복/재생목록 진행 적용
-    if (i.playerState === 0) { if (repeatMode === 2) restartCurrent(); else if (repeatMode === 1) playNext(true); }
+    if (i.playerState === 0) { if (repeatMode === 2) restartCurrent(); else if (!nextMusicVideo() && repeatMode === 1) playNext(true); }
   }
   updateTime();
 });
@@ -2055,7 +2059,7 @@ function ytAppend(it) {                              // 중복 videoId 제거하
   b.innerHTML = '<img loading="lazy" src="' + it.thumb + '"><span><strong></strong><small></small></span>';
   b.querySelector('strong').textContent = it.title || '';
   b.querySelector('small').textContent = (it.channel || '') + (it.duration ? ' · ' + it.duration : '');
-  b.onclick = () => embedYoutube(it.id, it.title);
+  b.onclick = () => { if (window.__mvAutoClick) window.__mvAutoClick = false; else mvChainFile = null; embedYoutube(it.id, it.title); };
   b.oncontextmenu = (e) => { e.preventDefault(); $('ytUrl').value = it.url; toast('링크를 넣었어요. 다운로드 버튼을 누르세요.'); };
   box.insertBefore(b, ytSentinel || null);
   state.ytStreamed = (state.ytStreamed || 0) + 1;
@@ -2120,18 +2124,78 @@ function musicVideoQuery(file) {
   if (!q) q = baseName(file).replace(/\.[^.]+$/, '').replace(/^\s*\d{1,3}[\s._-]+/, '').replace(/[_]+/g, ' ').trim();
   return (q + ' 뮤직비디오').trim();
 }
+let mvChainFile = null;   // v1.9.3 뮤직비디오 연속재생: 지금 뮤비의 원곡 파일
 async function openMusicVideo(file) {
   const q = musicVideoQuery(file);
   if (!q || q === '뮤직비디오') return toast('곡 정보를 찾지 못했어요.');
+  mvChainFile = file;
+  const _ma = $('musicActions'); if (_ma) _ma.hidden = true;
   closeSidePanels('yt');
   $('ytPanel').hidden = false; $('ytToggle').textContent = '유튜브 닫기';
   $('ytUrl').value = q; state.ytQuery = q;
   toast('뮤직비디오 찾는 중: ' + q);
   const shown = await ytRunSearch(q, false);
-  if (!shown) return;
+  if (!shown) { mvChainFile = null; return; }
   const first = document.querySelector('#ytResults .yt-item');
-  if (first) first.click();
+  if (first) { window.__mvAutoClick = true; first.click(); }
 }
+/* v1.9.3 뮤직비디오 다운로드: 검색 첫 결과를 바로 다운로드(재생 안 함) */
+async function downloadMusicVideo(file) {
+  const q = musicVideoQuery(file);
+  if (!q || q === '뮤직비디오') return toast('곡 정보를 찾지 못했어요.');
+  toast('뮤직비디오 찾는 중: ' + q);
+  try {
+    const r = await window.toda.searchYoutube(q, {});
+    const it = r && r.ok && r.items && r.items[0];
+    if (!it) return toast('뮤직비디오를 찾지 못했어요.');
+    toast('다운로드 준비 중: ' + (it.title || q));
+    const d = await window.toda.downloadYoutube(it.url || ('https://www.youtube.com/watch?v=' + it.id));
+    toast(d && d.ok ? '다운로드 시작: ' + d.outDir : ((d && d.error) || '다운로드에 실패했어요.'));
+  } catch (e) { toast('다운로드 실패: ' + ((e && e.message) || e)); }
+}
+/* v1.9.3 뮤직비디오 연속재생: 뮤비가 끝나면 재생 리스트 다음 음원의 뮤비로 이어진다.
+   셔플이면 셔플 순서, 전체 반복이면 처음 곡으로. 다음 곡이 없으면 멈춘다. */
+function nextMusicVideo() {
+  if (!mvChainFile) return false;
+  const audio = playlist.filter((f) => /\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$/i.test(f));
+  if (!audio.length) { mvChainFile = null; return false; }
+  let idx = audio.indexOf(mvChainFile);
+  let next = null;
+  if (shuffle && audio.length > 1) { do { next = audio[Math.floor(Math.random() * audio.length)]; } while (next === mvChainFile); }
+  else if (idx >= 0 && idx + 1 < audio.length) next = audio[idx + 1];
+  else if (repeatMode === 1 && audio.length) next = audio[0];
+  if (!next) { mvChainFile = null; toast('뮤직비디오 리스트가 끝났어요.'); return false; }
+  playIndex = playlist.indexOf(next);
+  openMusicVideo(next);
+  return true;
+}
+/* v1.9.3 가사 자동 찾기: 같은 이름·내장 가사가 없을 때 LRCLIB에서 찾아 표시.
+   못 찾은 곡은 기억해 매번 다시 묻지 않는다. */
+async function autoFindLyrics(file) {
+  if (!window.toda || !window.toda.findLyrics) return;
+  const mm = mornyeMeta.get(file) || {};
+  let artist = mm.artist || '', title = mm.title || '';
+  if (!title) {
+    const base = baseName(file).replace(/\.[^.]+$/, '').replace(/^\s*\d{1,3}[\s._-]+/, '').replace(/[_]+/g, ' ').trim();
+    const parts = base.split(/\s+-\s+/);
+    if (parts.length >= 2 && !artist) { artist = parts[0].trim(); title = parts.slice(1).join(' - ').trim(); }
+    else title = base;
+  }
+  if (!title) return;
+  const missKey = 'lyricsMiss:' + (artist + '|' + title).toLowerCase();
+  if (store.get(missKey, false)) return;
+  try {
+    const r = await window.toda.findLyrics({ artist, title });
+    if (state.current !== file) return;
+    if (r && r.ok && r.cues && r.cues.length && !state.lyrics.length) {
+      state.lyrics = r.cues; renderLyricsWindow._sig = null; refreshCue();
+      toast('가사를 자동으로 찾았어요' + (r.synced ? ' (싱크 가사)' : ''));
+    } else store.set(missKey, true);
+  } catch {}
+}
+/* v1.9.3 음악 재생화면 뮤직비디오·다운로드 버튼 */
+if ($('musicMvBtn')) $('musicMvBtn').onclick = () => { if (state.current) openMusicVideo(state.current); };
+if ($('musicDlBtn')) $('musicDlBtn').onclick = () => { if (state.current) downloadMusicVideo(state.current); };
 if (ytPlayBtn) ytPlayBtn.onclick = async () => {
   const u = $('ytUrl').value.trim(); if (!u) return toast('검색어 또는 링크를 입력하세요.');
   const id = ytId(u);

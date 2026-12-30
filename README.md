@@ -2,31 +2,31 @@
 
 풀코덱 내장 동영상·음원 플레이어. 제작자 **기쁜날의왈츠**.
 
-현재 버전: **v1.9.2** (Windows & Android)
+현재 버전: **v1.9.3** (Windows & Android)
 
 ## 다운로드
 
-릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.2
+릴리즈 페이지에서 받으세요: https://github.com/ldw0403-netizen/ToDa-Player/releases/tag/v1.9.3
 
 | 파일 | 용도 | 크기 |
 |---|---|---|
-| `ToDaPlayer-Windows-FullCodec-v1.9.2.exe` | Windows exe형 (포터블, 설치 없이 실행) | 221,613,791 B |
-| `ToDaPlayer-Setup-v1.9.2.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 232,361,831 B |
-| `ToDaPlayer-Windows-Folder-v1.9.2.zip` | Windows 폴더형 (압축 풀고 실행) | 296,317,142 B |
-| `ToDaPlayer-Android-FullCodec-v1.9.2.apk` | Android APK (arm64 전용) | 74,009,670 B |
-| `ToDaPlayer-macOS-universal-v1.9.2.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 370,501,060 B |
+| `ToDaPlayer-Windows-FullCodec-v1.9.3.exe` | Windows exe형 (포터블, 설치 없이 실행) | 221,605,167 B |
+| `ToDaPlayer-Setup-v1.9.3.exe` | Windows 설치형 (바탕화면·시작메뉴 바로가기, 제거 지원) | 232,363,208 B |
+| `ToDaPlayer-Windows-Folder-v1.9.3.zip` | Windows 폴더형 (압축 풀고 실행) | 296,403,800 B |
+| `ToDaPlayer-Android-FullCodec-v1.9.3.apk` | Android APK (arm64 전용) | 74,009,670 B |
+| `ToDaPlayer-macOS-universal-v1.9.3.dmg` | macOS 유니버설 DMG (보조, Intel + Apple Silicon, macOS 11 이상) | 370,504,262 B |
 
-Windows 세 가지 모두 같은 v1.9.2입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
+Windows 세 가지 모두 같은 v1.9.3입니다. 코드 서명 인증서가 없어 Windows SmartScreen "알 수 없는 게시자" 경고가 뜰 수 있습니다. "추가 정보 → 실행"으로 실행하세요. macOS DMG도 서명·공증이 없어 처음 열 때 Gatekeeper 경고가 뜰 수 있습니다. Finder에서 앱을 우클릭해 "열기"를 선택하세요.
 
 앱 안에서도 업데이트할 수 있습니다. 실행할 때 자동으로, 또는 정보 화면의 업데이트 확인 버튼으로 이 저장소의 최신 릴리즈를 확인하고, 새 버전이 있으면 앱 안에서 다운로드(진행률 표시)한 뒤 설치·실행까지 이어집니다.
 
 SHA-256:
 
-- Windows exe형: `485704bfa92fea4a9fa3844c2077aba1ac9461dbaa83a3c87530fab420f21831`
-- Windows 설치형: `eb0255cb814909377e7142f9460466539e8192e85e6250a702c918a3eb068a10`
-- Windows 폴더형: `7fed4d6f267c015649a100a1330155c70ab69d002ec1b06cf64858d7fce6bd96`
-- Android APK: `a821bb7192490b724bdcfe00a08cbc0fd93d3b7a9b540fc62534d15d085a7faa`
-- macOS DMG: `c21507148f5097248426147228f25aa8193140208cf8e96638124d5ff2613971`
+- Windows exe형: `df6fbe8dcf96d273c7b93debba752db8174d8d1f49ba654fc59a8b8f450fb7ca`
+- Windows 설치형: `af4df74093e0fde5090d4e1a9ab762fb4097313761d084e997c07fd175fca364`
+- Windows 폴더형: `eca9103f6bd762ec90af319b28fa873b60084a2352096b4eae6f29edc8030585`
+- Android APK: `abaeb7981279855a318c2376a60e1cfae74c797a36312bba87e35a824a784216`
+- macOS DMG: `f872d87675836fe0d1ac2cb5972a22e6ec59123a14b042a2c1e2437c0da538d2`
 
 ## 주요 기능
 
@@ -43,6 +43,14 @@ SHA-256:
 - **화면**: 테마 6종, 화면 비율 12종, 풀페이지·전체화면 적응형 하단 UI, 왼쪽 메뉴 숨기기, HDR·업스케일링 보정, 밝기, PiP, 스크린샷, EQ 18종(Android 더보기)
 - **Android**: 제스처(오른쪽 음량·왼쪽 밝기·가로 시간 이동), 화면 잠금, 다운로드 진행 배지, 설정·더보기 체크박스 즉시 반영, 백그라운드 재생
 - 설정·로그는 앱 내부 저장소에 보관, 정보 화면에서 로그 내보내기
+
+## v1.9.3 변경 사항
+
+- 음악·Mornye 재생 화면에 **뮤직비디오**·**다운로드** 버튼이 생겼습니다. 재생 중인 곡의 뮤직비디오를 바로 보거나 다운로드할 수 있습니다(Windows·Android·macOS).
+- 음악·Mornye 리스트 곡 옆 버튼이 **[뮤비]** **[다운]** 두 개로 나뉘었습니다.
+- **뮤직비디오 연속재생**: 뮤직비디오가 끝나면 재생 리스트 다음 곡의 뮤직비디오로 자동으로 이어집니다. 셔플·전체 반복 설정을 따릅니다.
+- **최근 재생 이어보기**: 음원도 듣던 위치를 기억해 다시 열면 이어서 재생하고, 앱을 켜면 전에 재생하던 영상·음원을 이어서 재생합니다.
+- **가사 자동 찾기**: 같은 이름 가사 파일도 내장 가사도 없는 곡은 LRCLIB에서 아티스트+곡명으로 가사를 자동으로 찾아 싱크 가사로 보여줍니다. 못 찾은 곡은 기억해 다시 묻지 않습니다.
 
 ## v1.9.2 변경 사항
 

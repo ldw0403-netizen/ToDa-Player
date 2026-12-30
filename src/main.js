@@ -2537,6 +2537,45 @@ ipcMain.handle('link:resolve', async (_e, url) => {
     });
   });
 });
+
+/* v1.9.3 가사 자동 찾기: 같은 이름·내장 가사가 없을 때 LRCLIB(무료 공개 가사 DB)에서
+   아티스트+곡명으로 동기 가사(syncedLyrics)를 먼저, 없으면 일반 가사를 가져온다.
+   개인 키 불필요. 실패하면 조용히 빈 결과(재생 방해 없음). */
+function parseLrcCues(text) {
+  const cues = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const stamps = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const txt = line.replace(/\[[^\]]*\]/g, '').trim();
+    if (!txt) continue;
+    if (stamps.length) for (const m of stamps) cues.push({ start: +m[1] * 60 + +m[2], end: 0, text: txt });
+    else cues.push({ start: cues.length * 4, end: 0, text: txt });
+  }
+  cues.sort((a, b) => a.start - b.start);
+  cues.forEach((c, i) => { c.end = cues[i + 1] ? Math.max(c.start + 0.5, cues[i + 1].start) : c.start + 4; });
+  return cues;
+}
+ipcMain.handle('lyrics:find', async (_e, payload) => {
+  try {
+    const artist = String((payload && payload.artist) || '').trim();
+    const title = String((payload && payload.title) || '').trim();
+    if (!title) return { ok: false, cues: [] };
+    const headers = { 'User-Agent': 'ToDaPlayer/1.9.3 (https://github.com/ldw0403-netizen/ToDa-Player)' };
+    let item = null;
+    if (artist) {
+      const u = 'https://lrclib.net/api/get?artist_name=' + encodeURIComponent(artist) + '&track_name=' + encodeURIComponent(title);
+      const r = await fetch(u, { headers, signal: AbortSignal.timeout(8000) });
+      if (r.ok) item = await r.json().catch(() => null);
+    }
+    if (!item || !(item.syncedLyrics || item.plainLyrics)) {
+      const q = encodeURIComponent([artist, title].filter(Boolean).join(' '));
+      const r = await fetch('https://lrclib.net/api/search?q=' + q, { headers, signal: AbortSignal.timeout(8000) });
+      if (r.ok) { const arr = await r.json().catch(() => []); if (Array.isArray(arr)) item = arr.find((x) => x.syncedLyrics) || arr.find((x) => x.plainLyrics) || null; }
+    }
+    if (!item) return { ok: false, cues: [] };
+    const cues = parseLrcCues(item.syncedLyrics || item.plainLyrics || '');
+    return { ok: cues.length > 0, cues, synced: !!item.syncedLyrics, artist: item.artistName || artist, title: item.trackName || title };
+  } catch (err) { return { ok: false, cues: [], error: String(err && err.message || err) }; }
+});
 ipcMain.handle('youtube:download', async (_e, url) => {
   if (!/^https?:\/\//.test(url || '')) return { ok: false, error: '링크를 입력하세요.' };
   const exe = ytDlpPath();

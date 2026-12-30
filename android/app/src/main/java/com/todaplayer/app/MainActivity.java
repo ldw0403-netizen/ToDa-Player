@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.9.2";
+    private static final String VERSION = "1.9.3";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
@@ -134,6 +134,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private TextView title, subtitle, timeLabel, gestureLabel, speedLabel, subSyncLabel;
     private ImageButton playBtn, favBtn, menuBtn2, lockBtn, unlockBtn; private Button shuffleBtn, repeatBtn, modeShuffleBtn, modeRepeatBtn; private LinearLayout modeRow, musicInfo; private TextView musicTitle, musicSub, musicArtist;
     private boolean isAudioCurrent = false; private String currentYtId = "", pendingAudioUrl = "";
+    private Item mvChainItem = null; private boolean ytAutoDownloadFirst = false; // v1.9.3 뮤비 연속재생·다운로드
     private long resumeSeekMs = 0; private int tickCount = 0; private boolean hwdecRetried = false;
     private SeekBar seek; private FrameLayout root, stage, mainCol; private LinearLayout topBar, bottomBar, emptyView, sidebar, sideList, homeView, tabBar;
     private View scrim; private ImageButton fabBtn; private ImageButton musicFab; private boolean homeVisible = true;
@@ -982,7 +983,17 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         modeRow.addView(modeShuffleBtn, msLp);
         modeRepeatBtn = btn("↻ 반복"); modeRepeatBtn.setTextSize(14); modeRepeatBtn.setTypeface(Typeface.DEFAULT_BOLD);
         modeRepeatBtn.setOnClickListener(v -> toggleRepeat());
-        modeRow.addView(modeRepeatBtn, new LinearLayout.LayoutParams(-2, dp(48)));
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(-2, dp(48)); mrLp.rightMargin = dp(10);
+        modeRow.addView(modeRepeatBtn, mrLp);
+        Button modeMvBtn = btn("🎬 뮤직비디오"); modeMvBtn.setTextSize(14); modeMvBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        styleModeBtn(modeMvBtn, false);
+        modeMvBtn.setOnClickListener(v -> { if (currentItem != null) openMusicVideo(currentItem); });
+        LinearLayout.LayoutParams mmLp = new LinearLayout.LayoutParams(-2, dp(48)); mmLp.rightMargin = dp(10);
+        modeRow.addView(modeMvBtn, mmLp);
+        Button modeDlBtn = btn("⬇ 다운로드"); modeDlBtn.setTextSize(14); modeDlBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        styleModeBtn(modeDlBtn, false);
+        modeDlBtn.setOnClickListener(v -> { if (currentItem != null) downloadMusicVideo(currentItem); });
+        modeRow.addView(modeDlBtn, new LinearLayout.LayoutParams(-2, dp(48)));
         bottomBar.addView(modeRow);
         bottomBar.addView(seekRow);
         LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER);
@@ -1427,8 +1438,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ref[0] = pretty().setTitle(audio ? "기기 음악 폴더" : "기기 동영상 폴더").setView(box)
             .setNegativeButton("닫기", null).show();
     }
-    private View folderRow(String icon, String title, String sub, View.OnClickListener l) { return folderRow(icon, title, sub, l, null); }
-    private View folderRow(String icon, String title, String sub, View.OnClickListener l, View.OnClickListener mvListener) {
+    private View folderRow(String icon, String title, String sub, View.OnClickListener l) { return folderRow(icon, title, sub, l, null, null); }
+    private View folderRow(String icon, String title, String sub, View.OnClickListener l, View.OnClickListener mvListener) { return folderRow(icon, title, sub, l, mvListener, null); }
+    private View folderRow(String icon, String title, String sub, View.OnClickListener l, View.OnClickListener mvListener, View.OnClickListener dlListener) {
         LinearLayout rowL = new LinearLayout(this); rowL.setGravity(Gravity.CENTER_VERTICAL);
         rowL.setPadding(dp(12), dp(10), dp(12), dp(10));
         rowL.setBackground(rounded(darkTheme() ? Color.argb(34,255,255,255) : Color.WHITE, 16,
@@ -1448,13 +1460,22 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         texts.addView(t2);
         rowL.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
         if (mvListener != null) {
-            Button mv = new Button(this); mv.setText("뮤직비디오"); mv.setTextSize(12);
+            Button mv = new Button(this); mv.setText("[뮤비]"); mv.setTextSize(12);
             mv.setTypeface(Typeface.DEFAULT_BOLD); mv.setTextColor(Color.rgb(0xF4,0x3F,0x5E));
             mv.setBackground(rounded(Color.argb(30,244,63,94), 999, Color.argb(90,244,63,94)));
             mv.setPadding(dp(10), 0, dp(10), 0);
             mv.setOnClickListener(mvListener);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, dp(38));
             mlp.leftMargin = dp(6); rowL.addView(mv, mlp);
+        }
+        if (dlListener != null) {
+            Button dl = new Button(this); dl.setText("[다운]"); dl.setTextSize(12);
+            dl.setTypeface(Typeface.DEFAULT_BOLD); dl.setTextColor(Color.rgb(0x15,0x9B,0x06));
+            dl.setBackground(rounded(Color.argb(30,21,155,6), 999, Color.argb(90,21,155,6)));
+            dl.setPadding(dp(10), 0, dp(10), 0);
+            dl.setOnClickListener(dlListener);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(38));
+            dlp.leftMargin = dp(6); rowL.addView(dl, dlp);
         }
         TextView arrow = new TextView(this); arrow.setText("›"); arrow.setTextSize(22);
         arrow.setTextColor(mutedColor()); rowL.addView(arrow);
@@ -1497,7 +1518,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         playlist = media; playIndex = at;
                         shuffleBag.clear(); shuffleRoundDone = false; history.clear(); playItem(it);
                     }
-                }, isAudio ? v -> { if (ref[0] != null) ref[0].dismiss(); openMusicVideo(it); } : null));
+                }, isAudio ? v -> { if (ref[0] != null) ref[0].dismiss();
+                        List<Item> media = new ArrayList<>(); int at = 0;
+                        for (Item x : items) if (!"book".equals(x.kind) && !"image".equals(x.kind)
+                                && !"subtitle".equals(x.kind)) { if (x == it) at = media.size(); media.add(x); }
+                        playlist = media; playIndex = at; openMusicVideo(it); } : null,
+                   isAudio ? v -> { if (ref[0] != null) ref[0].dismiss(); downloadMusicVideo(it); } : null));
         }
         ref[0] = pretty().setTitle(folderName + " (" + items.size() + ")").setView(box)
             .setNegativeButton("닫기", null).show();
@@ -1830,7 +1856,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         if (ytm.find()) { log("playItem yt route kind=" + it.kind + " id=" + ytm.group(1)); ytPlay(ytm.group(1), it.title); return; }
         // 로컬·NAS 재생은 베이스다. 유튜브 워치독/백그라운드 폴백이 뒤늦게
         // loadfile을 덮어 검정·무음으로 만들지 못하게 먼저 무효화한다.
-        if (!"yt".equals(it.kind)) invalidateYouTubePlayback("local play " + it.title);
+        if (!"yt".equals(it.kind)) { invalidateYouTubePlayback("local play " + it.title); mvChainItem = null; }
         hideRotationCoverNow();
         saveResume();
         emptyView.setVisibility(View.GONE);
@@ -1944,6 +1970,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }
         }
         updateFavBtn(); trySameNameSubtitle(it);
+        if (isAudio) handler.postDelayed(() -> { if (it.path.equals(currentPath) && cues.isEmpty()
+                && (mpvCueText == null || mpvCueText.isEmpty())) autoFindLyrics(it); }, 4000); // v1.9.3 가사 자동 찾기
         updatePlaybackService();
         log("play " + it.title);
         String mode = prefs.getString("subtitleMode", "existing");
@@ -2590,6 +2618,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void onEnded() {
         // 끝나면 먹통으로 두지 않는다: 같은 폴더/리스트 다음 파일, 마지막이면 초기 화면.
         saveResume();
+        if (mvChainItem != null && repeatMode != 2 && nextMusicVideo()) return; // v1.9.3 뮤직비디오 연속재생
         if (repeatMode == 2) { endedKey = "";
             try { MPVLib.INSTANCE.command(new String[]{"seek", "0", "absolute"});
                   MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {} return; }
@@ -6647,17 +6676,100 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         return ytResults.size() > before;
     }
     // v1.9.1 뮤직비디오 연동: Mornye 메타(아티스트·곡명) 우선, 없으면 파일명 정리해 유튜브 검색 첫 결과 재생
-    private void openMusicVideo(Item it) {
+    private String musicVideoQuery(Item it) {
         String q = "";
-        String t = it.metaTitle != null && !it.metaTitle.isEmpty() ? it.metaTitle : "";
-        if (!t.isEmpty() || (it.artist != null && !it.artist.isEmpty()))
-            q = ((it.artist == null ? "" : it.artist) + " " + t).trim();
+        String tt = it.metaTitle != null && !it.metaTitle.isEmpty() ? it.metaTitle : "";
+        if (!tt.isEmpty() || (it.artist != null && !it.artist.isEmpty()))
+            q = ((it.artist == null ? "" : it.artist) + " " + tt).trim();
         if (q.isEmpty()) q = it.title.replaceFirst("(?i)\\.[^.]+$", "")
             .replaceFirst("^\\s*\\d{1,3}[\\s._-]+", "").replace('_', ' ').trim();
+        return q;
+    }
+    private void openMusicVideo(Item it) {
+        String q = musicVideoQuery(it);
+        if (q.isEmpty()) { toast("곡 정보를 찾지 못했어요."); return; }
+        mvChainItem = it;
+        toast("뮤직비디오 찾는 중: " + q);
+        ytAutoPlayFirst = true; ytAutoDownloadFirst = false;
+        ytSearch(q + " 뮤직비디오");
+    }
+    // v1.9.3 뮤직비디오 다운로드: 검색 첫 결과를 재생 없이 다운로드 메뉴로
+    private void downloadMusicVideo(Item it) {
+        String q = musicVideoQuery(it);
         if (q.isEmpty()) { toast("곡 정보를 찾지 못했어요."); return; }
         toast("뮤직비디오 찾는 중: " + q);
-        ytAutoPlayFirst = true;
+        ytAutoPlayFirst = false; ytAutoDownloadFirst = true;
         ytSearch(q + " 뮤직비디오");
+    }
+    // v1.9.3 뮤직비디오 연속재생: 뮤비가 끝나면 재생 리스트 다음 음원의 뮤비로
+    private boolean nextMusicVideo() {
+        if (mvChainItem == null) return false;
+        List<Item> audio = new ArrayList<>();
+        for (Item x : playlist) if (AUDIO_RE.matcher(x.title == null ? "" : x.title).find()) audio.add(x);
+        if (audio.isEmpty()) { mvChainItem = null; return false; }
+        int idx = audio.indexOf(mvChainItem);
+        Item next = null;
+        if (shuffle && audio.size() > 1) { java.util.Random rnd = new java.util.Random();
+            do { next = audio.get(rnd.nextInt(audio.size())); } while (next == mvChainItem); }
+        else if (idx >= 0 && idx + 1 < audio.size()) next = audio.get(idx + 1);
+        else if (repeatMode == 1 && !audio.isEmpty()) next = audio.get(0);
+        if (next == null) { mvChainItem = null; toast("뮤직비디오 리스트가 끝났어요."); return false; }
+        playIndex = playlist.indexOf(next);
+        openMusicVideo(next);
+        return true;
+    }
+    // v1.9.3 가사 자동 찾기: 같은 이름·내장 가사가 없을 때 LRCLIB에서 찾아 표시
+    private void autoFindLyrics(Item it) {
+        String artist = it.artist == null ? "" : it.artist.trim();
+        String title = it.metaTitle == null ? "" : it.metaTitle.trim();
+        if (title.isEmpty()) {
+            String base = it.title.replaceFirst("(?i)\\.[^.]+$", "")
+                .replaceFirst("^\\s*\\d{1,3}[\\s._-]+", "").replace('_', ' ').trim();
+            String[] parts = base.split("\\s+-\\s+", 2);
+            if (parts.length >= 2 && artist.isEmpty()) { artist = parts[0].trim(); title = parts[1].trim(); }
+            else title = base;
+        }
+        if (title.isEmpty()) return;
+        String missKey = "lyricsMiss:" + (artist + "|" + title).toLowerCase(java.util.Locale.US);
+        if (prefs.getBoolean(missKey, false)) return;
+        final String fArtist = artist, fTitle = title;
+        bg.execute(() -> {
+            try {
+                Map<String, String> h = new HashMap<>();
+                h.put("User-Agent", "ToDaPlayer/" + VERSION);
+                JSONObject item = null;
+                if (!fArtist.isEmpty()) {
+                    Resp r = http("GET", "https://lrclib.net/api/get?artist_name=" + enc(fArtist)
+                        + "&track_name=" + enc(fTitle), h, null, 8000);
+                    if (r.code == 200 && r.body != null && r.body.trim().startsWith("{"))
+                        item = new JSONObject(r.body);
+                }
+                if (item == null || (item.optString("syncedLyrics").isEmpty()
+                        && item.optString("plainLyrics").isEmpty())) {
+                    Resp r = http("GET", "https://lrclib.net/api/search?q="
+                        + enc((fArtist + " " + fTitle).trim()), h, null, 8000);
+                    if (r.code == 200 && r.body != null && r.body.trim().startsWith("[")) {
+                        JSONArray arr = new JSONArray(r.body);
+                        for (int i = 0; i < arr.length() && item == null; i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o != null && !o.optString("syncedLyrics").isEmpty()) item = o;
+                        }
+                        for (int i = 0; i < arr.length() && item == null; i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o != null && !o.optString("plainLyrics").isEmpty()) item = o;
+                        }
+                    }
+                }
+                String lyr = item == null ? "" : (!item.optString("syncedLyrics").isEmpty()
+                    ? item.optString("syncedLyrics") : item.optString("plainLyrics"));
+                if (lyr.isEmpty()) { prefs.edit().putBoolean(missKey, true).apply(); return; }
+                boolean synced = item != null && !item.optString("syncedLyrics").isEmpty();
+                runOnUiThread(() -> { if (!it.path.equals(currentPath) || !cues.isEmpty()) return;
+                    parseSubtitleText(lyr, ".lrc");
+                    if (!cues.isEmpty()) toast("가사를 자동으로 찾았어요" + (synced ? " (싱크 가사)" : ""));
+                    else prefs.edit().putBoolean(missKey, true).apply(); });
+            } catch (Exception e) { log("auto lyrics fail " + e); }
+        });
     }
     private void ytSearch(String q) {
         if (q.isEmpty()) return;
@@ -6676,7 +6788,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             long t0 = System.currentTimeMillis();
             ytFetchPage();
             hideProgress();
-            if (ytResults.isEmpty()) { ytAutoPlayFirst = false; toast("유튜브 조회 결과가 없어요."); return; }
+            if (ytResults.isEmpty()) { ytAutoPlayFirst = false; ytAutoDownloadFirst = false; toast("유튜브 조회 결과가 없어요."); return; }
+            if (ytAutoDownloadFirst) { ytAutoDownloadFirst = false;
+                String[] first = ytResults.get(0);
+                runOnUiThread(() -> ytDownloadMenu(first[0], first[1]));
+                return; }
             if (ytAutoPlayFirst) { ytAutoPlayFirst = false;
                 String[] first = ytResults.get(0);
                 runOnUiThread(() -> ytPlay(first[0], first[1]));

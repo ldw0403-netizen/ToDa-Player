@@ -3,7 +3,7 @@ productName: ToDaPlayer
 electronVersion: 35.7.5
 npmRebuild: false
 directories:
-  output: release-192
+  output: release-193
 files:
   - src/**/*
   - assets/**/*

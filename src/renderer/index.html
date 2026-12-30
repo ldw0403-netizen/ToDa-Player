@@ -6,13 +6,13 @@
 <link rel="preconnect" href="https://i.ytimg.com">
 <link rel="dns-prefetch" href="https://www.googlevideo.com">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ToDa Player v1.9.2</title>
+<title>ToDa Player v1.9.3</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-theme="system">
 <div id="app">
   <aside id="sidebar">
-    <div class="brand"><img src="/assets/logo-128.png" alt=""><div><strong>ToDa Player</strong><span>토다 플레이어 v1.9.2</span></div></div>
+    <div class="brand"><img src="/assets/logo-128.png" alt=""><div><strong>ToDa Player</strong><span>토다 플레이어 v1.9.3</span></div></div>
     <div class="side-scroll">
     <nav>
       <button class="nav active" data-view="recent">최근 재생</button>
@@ -85,6 +85,7 @@
       <video id="fallbackVideo" playsinline preload="auto"></video><canvas id="freezeFrame" hidden></canvas>
       <div id="subLayer" hidden></div>
       <img id="albumArt" alt="" hidden><div id="emptyState"><img src="/assets/logo-256.png" alt=""><h2>ToDa Player</h2><p>화면을 누르거나 파일을 끌어다 놓으면 바로 재생돼요.</p></div>
+      <div id="musicActions" hidden><button id="musicMvBtn" type="button">🎬 뮤직비디오</button><button id="musicDlBtn" type="button">⬇ 다운로드</button></div>
       <iframe id="ytEmbed" referrerpolicy="strict-origin-when-cross-origin" hidden allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" playsinline allowfullscreen></iframe><div id="ytClick" hidden></div><div id="toast"></div>
     </section>
     <section id="controls">
@@ -127,7 +128,7 @@
     <label>화면 세로 미세 조정 <span id="aspectScaleYVal">100%</span><input id="aspectScaleY" type="range" min="50" max="150" step="1" value="100"></label>
     <div class="drawer-actions"><button id="aspectScaleResetBtn">비율 미세 조정 초기화</button></div>
     <label class="check-label"><input id="sidebarHiddenChk" type="checkbox"> 왼쪽 메뉴 숨기기 (왼쪽 전체)</label>
-    <label class="check-label"><input id="resumeLastChk" type="checkbox" checked> 시작하면 전에 재생한 동영상 바로 재생</label>
+    <label class="check-label"><input id="resumeLastChk" type="checkbox" checked> 시작하면 전에 재생한 영상·음원 이어서 재생</label>
     <label class="check-label"><input id="trackLangMemoryChk" type="checkbox" checked> 자막·오디오 언어 기억해서 다음 동영상에도 적용</label>
     <p id="trackLangMemoryLabel" class="ai-hint">기억한 언어: 없음</p>
     <div class="drawer-actions"><button id="trackLangResetBtn">기억한 언어 초기화</button></div>
@@ -214,7 +215,7 @@
     </div>
     <p class="ai-hint">토렌트는 인덱서 36곳을 동시에 조회해요. 결과를 누르면 마그넷 기본 앱으로 열고, 마그넷 복사는 PikPak에 붙여넣기용이에요.</p>
     </section></details>
-    <section class="info"><h3>정보</h3><p><strong>ToDa Player</strong><br>제작자 기쁜날의왈츠<br><a href="mailto:ldw0403@gmail.com" target="_blank" rel="noopener">이메일: ldw0403@gmail.com</a><br><a href="https://t.me/ldw0403" target="_blank" rel="noopener">텔레그램: @ldw0403</a><br>버전 v1.9.2 (베이스 v1.4.8지푸 선별 합본 · 빌드 2026-12-30)<br>엔진: mpv 내장 (shinchiro Windows 빌드, GPL) + FFmpeg (BtbN GPL 빌드, libdav1d 포함) — 라이선스 전문은 engine/LICENSE-ffmpeg.txt·LICENSE-7zip.txt, 소스: mpv.io / ffmpeg.org / github.com/BtbN/FFmpeg-Builds</p><div class="drawer-actions"><button id="updateCheckBtn">업데이트 확인</button><button id="inviteBtn">Muse 초대코드 9URTOM 복사</button><button id="logExportBtn">로그 내보내기</button><button id="githubBtn">GitHub 열기</button><button id="engineUpdateBtn" style="grid-column:1/-1">엔진 일괄 업데이트</button></div><p id="updateStatus" class="ai-hint">GitHub 릴리스에서 새 버전을 확인해요.</p><p id="engineUpdateStatus" class="ai-hint">엔진 일괄 업데이트: yt-dlp·FFmpeg·Whisper·mpv를 한 번에 확인해 최신으로 받아요.</p><p id="logExportStatus" class="ai-hint">설정·로그는 앱 내부 저장소에 쌓여요. 문제가 생기면 로그 내보내기로 파일을 꺼내 보내주세요.</p></section>
+    <section class="info"><h3>정보</h3><p><strong>ToDa Player</strong><br>제작자 기쁜날의왈츠<br><a href="mailto:ldw0403@gmail.com" target="_blank" rel="noopener">이메일: ldw0403@gmail.com</a><br><a href="https://t.me/ldw0403" target="_blank" rel="noopener">텔레그램: @ldw0403</a><br>버전 v1.9.3 (베이스 v1.4.8지푸 선별 합본 · 빌드 2026-12-30)<br>엔진: mpv 내장 (shinchiro Windows 빌드, GPL) + FFmpeg (BtbN GPL 빌드, libdav1d 포함) — 라이선스 전문은 engine/LICENSE-ffmpeg.txt·LICENSE-7zip.txt, 소스: mpv.io / ffmpeg.org / github.com/BtbN/FFmpeg-Builds</p><div class="drawer-actions"><button id="updateCheckBtn">업데이트 확인</button><button id="inviteBtn">Muse 초대코드 9URTOM 복사</button><button id="logExportBtn">로그 내보내기</button><button id="githubBtn">GitHub 열기</button><button id="engineUpdateBtn" style="grid-column:1/-1">엔진 일괄 업데이트</button></div><p id="updateStatus" class="ai-hint">GitHub 릴리스에서 새 버전을 확인해요.</p><p id="engineUpdateStatus" class="ai-hint">엔진 일괄 업데이트: yt-dlp·FFmpeg·Whisper·mpv를 한 번에 확인해 최신으로 받아요.</p><p id="logExportStatus" class="ai-hint">설정·로그는 앱 내부 저장소에 쌓여요. 문제가 생기면 로그 내보내기로 파일을 꺼내 보내주세요.</p></section>
     <div class="drawer-foot"><button id="settingsSave" class="primary">저장</button><button id="drawerClose2">닫기</button></div>
 </aside>
 </div>
