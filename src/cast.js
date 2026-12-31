@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const tls = require('tls');
+const CAST_PORT = 47822; // 방화벽 규칙 등록을 쉽게 하려고 고정(사용 중이면 임의 포트 폴백)
 
 let castLogger = null;
 function clog() {
@@ -317,7 +318,19 @@ function routedLocalIp(targetHost) {
 }
 async function findLanIp(targetHost) {
   const routed = await routedLocalIp(targetHost);
-  return routed || chooseLanIp(interfaceCandidates(), targetHost);
+  const candidates = interfaceCandidates();
+  const chosen = chooseLanIp(candidates, targetHost);
+  // 라우팅 주소가 TV와 다른 서브넷인데 같은 서브넷 후보가 있으면 그쪽을 우선한다
+  // (VPN 기본 라우트 오선택 방지). 로그에는 IP가 남는다(로그 전용).
+  const sameSubnet = (a, b) => { const x = ipv4Parts(a), y = ipv4Parts(b);
+    return x && y && x[0] === y[0] && x[1] === y[1] && x[2] === y[2]; };
+  let ip = routed || chosen;
+  if (routed && chosen && !sameSubnet(routed, targetHost)
+      && sameSubnet(chosen, targetHost)) ip = chosen;
+  clog('lan ip tv=' + (targetHost || '-') + ' routed=' + (routed || '-')
+    + ' chosen=' + (chosen || '-') + ' use=' + (ip || '-')
+    + ' candidates=' + candidates.map((c) => c.name + ':' + c.address).join(','));
+  return ip;
 }
 function lanIp(targetHost) {
   return chooseLanIp(interfaceCandidates(), targetHost);
@@ -344,9 +357,18 @@ class MediaServer {
     this.ip = ip; // 서버는 0.0.0.0 바인딩, URL 호스트만 이 주소로 맞춘다
     if (this.server) return true;
     return new Promise((resolve) => {
-      this.server = http.createServer((req, res) => this.handle(req, res));
-      this.server.on('error', () => resolve(false));
-      this.server.listen(0, '0.0.0.0', () => resolve(true));
+      const srv = http.createServer((req, res) => this.handle(req, res));
+      this.server = srv;
+      srv.once('error', (e) => {
+        clog('media server fixed port ' + CAST_PORT + ' unavailable ('
+          + e.code + '), fallback random port');
+        srv.listen(0, '0.0.0.0', () => resolve(true));
+        srv.once('error', () => resolve(false));
+      });
+      srv.listen(CAST_PORT, '0.0.0.0', () => {
+        clog('media server listening port=' + srv.address().port);
+        resolve(true);
+      });
     });
   }
   stop() {
@@ -420,7 +442,6 @@ class MediaServer {
       'Accept-Ranges': 'bytes',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
-      Connection: 'close',
       'transferMode.dlna.org': 'Streaming',
       'contentFeatures.dlna.org':
         'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
@@ -428,18 +449,23 @@ class MediaServer {
     if (e.remoteUrl) { this.proxy(e, req, res, dlna); return; }
     const total = e.file ? fs.statSync(e.file).size : e.bytes.length;
     const [start, end] = parseRange(req.headers.range, total);
-    const partial = !!req.headers.range && (start > 0 || end < total - 1);
+    const partial = !!req.headers.range; // bytes=0- 도 206+Content-Range로 답한다
     const headers = Object.assign({}, dlna, {
       'Content-Type': e.mime, 'Content-Length': end - start + 1,
     });
     if (partial) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + total;
     res.writeHead(partial ? 206 : 200, headers);
+    clog('media serve', partial ? 206 : 200, 'bytes=' + start + '-' + end + '/' + total,
+      'type=' + e.mime);
     if (req.method === 'HEAD') { res.end(); return; }
     if (e.file) {
-      const rs = fs.createReadStream(e.file, { start, end });
+      const rs = fs.createReadStream(e.file, { start, end, highWaterMark: 1024 * 1024 });
+      let sent = 0;
+      rs.on('data', (c) => { sent += c.length; });
       rs.on('error', (err) => { clog('media read error', err.message);
         try { res.destroy(); } catch {} });
-      req.on('close', () => rs.destroy());
+      req.on('close', () => { clog('media client close sent=' + sent);
+        rs.destroy(); });
       rs.pipe(res);
     } else res.end(e.bytes.subarray(start, end + 1));
   }
@@ -554,11 +580,9 @@ async function startCast(device, payload) {
             payload.position || 0, payload.duration || 0,
             { server, expectServerHit: expectHit });
           lastErr = null; usedSub = !!at.sub;
-          if (at.sub) {
-            try { await cc.editTracks(1); } catch {}
-            clog('subtitle track active, server hits=' + server.hits
+          if (at.sub)
+            clog('subtitle via LOAD activeTrackIds, server hits=' + server.hits
               + ' mediaHits=' + server.mediaHits);
-          }
           break;
         } catch (e) {
           lastErr = e;
@@ -568,7 +592,14 @@ async function startCast(device, payload) {
           if (/파일 주소에 접속하지 못/.test(e.message)) break; // 재시도해도 같음
         }
       }
-      if (lastErr) throw new Error('[재생 요청] ' + lastErr.message);
+      if (lastErr) {
+        clog('summary FAIL stage=재생요청 tv=' + device.host + ' serverIp='
+          + server.ip + ' port=' + (server.server && server.server.address().port)
+          + ' mediaHits=' + server.mediaHits + ' hits=' + server.hits
+          + ' playerState=' + (cc.playerState || '-')
+          + ' idle=' + (cc.idleReason || '-') + ' error=' + lastErr.message);
+        throw new Error('[재생 요청] ' + lastErr.message);
+      }
       vttUri = usedSub ? vttUri : null;
     } catch (e) { try { cc.disconnect(); } catch {} server.stop(); throw e; }
     if (castState && castState.server) castState.server.stop();
@@ -640,7 +671,7 @@ async function status() {
     return { active: true, device: castState.device.name, kind: 'chromecast',
       title: castState.title, playing: castState.playing,
       position: cc.currentTimeSec, duration: cc.durationSec,
-      state: cc.playerState, volume: cc.volumeLevel,
+      state: cc.playerState, idleReason: cc.idleReason, volume: cc.volumeLevel,
       open: cc.open, closeReason: cc.closeReason, lastError: cc.lastError,
       serverHits: castState.server ? castState.server.mediaHits : 0 };
   }
@@ -905,6 +936,7 @@ class ChromecastClient {
   async load(url, mime, title, subtitleUrl, startSec, durationSec, opts) {
     if (!this.transportId) await this.launch();
     this.lastError = ''; this.playerState = ''; this.idleReason = '';
+    this.playingSince = 0;
     if (durationSec > 0) this.durationSec = durationSec;
     const server = opts && opts.server;
     const expectHit = !!(opts && opts.expectServerHit);
@@ -921,16 +953,22 @@ class ChromecastClient {
           && Date.now() - t0 > 1200)
         throw new Error('TV가 재생을 거부했어요. (IDLE/' + this.idleReason
           + ', 서버 접속 ' + (server && server.mediaHits > 0 ? '있음' : '없음')
-          + ') 코덱·컨테이너가 TV와 안 맞을 수 있어요.');
+          + ') ' + (server && server.mediaHits > 0
+            ? '파일은 TV에 닿았으니 이 파일 코덱(HEVC·5.1 오디오 등)을 TV가 못 받는 것으로 보여요. 다른 파일로도 확인해 주세요.'
+            : '코덱·컨테이너가 TV와 안 맞을 수 있어요.'));
       if (this.lastError)
         throw new Error('TV가 재생을 거부했어요. (' + this.lastError
           + ') 코덱·컨테이너가 TV와 안 맞을 수 있어요.');
       if (!this.open || this.receiverExited)
         throw new Error(this.closeReason || 'TV가 연결을 종료했어요.');
-      if (['PLAYING', 'PAUSED'].includes(this.playerState)) return this.playerState;
+      if (['PLAYING', 'PAUSED'].includes(this.playerState)) {
+        // 재생 직후 IDLE/ERROR로 죽는 경우(코덱 거부)를 성공으로 선언하지 않는다.
+        if (!this.playingSince) this.playingSince = Date.now();
+        if (Date.now() - this.playingSince > 2500) return this.playerState;
+      } else if (this.playerState !== 'BUFFERING') this.playingSince = 0;
       if (this.playerState === 'BUFFERING'
           && (!expectHit || (server && server.mediaHits > 0))
-          && Date.now() - t0 > 3000) return this.playerState;
+          && Date.now() - t0 > 6000) return this.playerState;
       if (expectHit && server && server.mediaHits === 0
           && Date.now() - t0 > 12000)
         throw new Error('TV가 파일 주소에 접속하지 못했어요. '
@@ -1119,6 +1157,7 @@ function discoverChromecast(timeoutMs) {
 module.exports = {
   discover, startCast, control, status, stopAll,
   setLogger: (fn) => { castLogger = fn; },
+  CAST_PORT,
   _test: { buildSearch, parseSsdpHeaders, parseDescription, buildSoap,
     buildMetadata, formatTime, parseTime, parseRange, cuesToSrt, cuesToVtt,
     parseSmi, mimeOf, MediaServer, soap, ccEncode, ccDecode, ccBuildLoad,

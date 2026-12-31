@@ -2630,6 +2630,7 @@ async function openCastMenu(anchor) {
       castState.active = true; castState.connecting = true;
       castState.device = d.name; castState.deviceObj = d;
       castState.kind = d.kind || ''; castState.playing = false;
+      hideCastError();
       pauseLocalForCast();           // PC 로컬 재생 즉시 일시정지
       updateCastUi();                // 스테이지 전송 표시 + 헤더 중지 버튼
       toast(d.name + '로 전송을 시작해요…');
@@ -2645,7 +2646,7 @@ async function openCastMenu(anchor) {
         castState.active = false; castState.deviceObj = null;
         updateCastUi();
         restoreLocalAfterCast(!castState.wasPaused);
-        toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류'));
+        showCastError((res && res.error) || '알 수 없는 오류', !!(res && res.firewall));
         return;
       }
       castState.device = res.device; castState.playing = true;
@@ -2656,6 +2657,25 @@ async function openCastMenu(anchor) {
     },
   })), '전송 대상');
 }
+function showCastError(msg, firewall) {
+  const b = $('castErrorBanner'); if (!b) { toast(msg); return; }
+  $('castErrorText').textContent = '전송 실패: ' + msg
+    + (firewall ? ' 아래 버튼으로 허용한 뒤 다시 전송해 주세요. 공용 네트워크여도 허용돼요. 집 네트워크면 윈도우 설정에서 개인 네트워크로 바꾸는 게 더 안전해요.' : '');
+  $('castFirewallBtn').hidden = !firewall;
+  $('castFirewallSettingsBtn').hidden = !firewall;
+  b.hidden = false;
+}
+function hideCastError() { const b = $('castErrorBanner'); if (b) b.hidden = true; }
+if ($('castErrorClose')) $('castErrorClose').onclick = hideCastError;
+if ($('castFirewallBtn')) $('castFirewallBtn').onclick = async () => {
+  toast('관리자 승인 창이 뜨면 예를 눌러 주세요.');
+  const r = await window.toda.castFirewallAllow().catch(() => null);
+  if (r && r.ok) { hideCastError(); toast('방화벽을 허용했어요. 다시 전송해 주세요.'); }
+  else toast((r && r.error) || '방화벽 허용에 실패했어요.');
+};
+if ($('castFirewallSettingsBtn')) $('castFirewallSettingsBtn').onclick = () => {
+  if (window.toda.castOpenFirewallSettings) window.toda.castOpenFirewallSettings();
+};
 function castVolume(delta) {
   if (castState.kind !== 'chromecast') {
     toast('DLNA 전송은 TV 리모컨으로 볼륨을 조절해 주세요.'); return;
@@ -2692,7 +2712,7 @@ function castPlayFile(file) {
     } else {
       castState.active = false; updateCastUi();
       restoreLocalAfterCast(true);
-      toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류'));
+      showCastError((res && res.error) || '알 수 없는 오류', !!(res && res.firewall));
     }
   }, 1400);
 }
@@ -2724,12 +2744,14 @@ function castPollStart() {
     if (!castState.active) { clearInterval(castState.timer); return; }
     const st = await window.toda.castStatus().catch(() => null);
     if (!st || !st.active) return;
-    if (st.open === false) {
+    if (st.open === false || (st.state === 'IDLE' && st.idleReason === 'ERROR')) {
       castState.active = false; castState.playing = false; castState.connecting = false;
       clearInterval(castState.timer);
       updateCastUi();
       restoreLocalAfterCast(false);
-      toast('전송이 종료됐어요. ' + (st.closeReason || st.lastError || ''));
+      showCastError(st.state === 'IDLE'
+        ? 'TV가 재생을 거부했어요. (IDLE/ERROR) 이 파일 코덱을 TV가 못 받는 것으로 보여요. 다른 파일로도 확인해 주세요.'
+        : '전송이 종료됐어요. ' + (st.closeReason || st.lastError || ''), false);
       return;
     }
     if (st.position >= 0) state.position = st.position;

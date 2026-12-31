@@ -1318,8 +1318,9 @@ function ensureCastFirewall() {
   try {
     const { execFile } = require('child_process');
     execFile('netsh', ['advfirewall', 'firewall', 'add', 'rule',
-      'name=ToDa Player Cast', 'dir=in', 'action=allow',
-      'program=' + process.execPath, 'enable=yes', 'profile=private'],
+      'name=ToDa Player Cast', 'dir=in', 'action=allow', 'protocol=TCP',
+      'localport=' + (dlnaCast.CAST_PORT || 47822),
+      'enable=yes', 'profile=private,public'],
     { windowsHide: true, timeout: 8000 }, (err, stdout) => {
       todaLogLine('[cast] firewall rule ' + (err
         ? 'fail(관리자 권한 필요할 수 있음) ' + String(stdout || err.message).trim().slice(0, 160)
@@ -1331,8 +1332,37 @@ if (dlnaCast.setLogger) dlnaCast.setLogger((m) => todaLogLine(m));
 ipcMain.handle('cast:start', async (_e, device, payload) => {
   ensureCastFirewall();
   try { return await dlnaCast.startCast(device, payload || {}); }
-  catch (e) { todaLogLine('[cast] start fail ' + (e && e.message || e));
-    return { ok: false, error: String(e && e.message || e) }; }
+  catch (e) { const msg = String(e && e.message || e);
+    todaLogLine('[cast] start fail ' + msg);
+    return { ok: false, error: msg,
+      firewall: /방화벽|접속하지 못/.test(msg) }; }
+});
+/* 포터블/미등록 환경: 사용자가 눌러 UAC 승인으로 방화벽 규칙을 등록한다. */
+ipcMain.handle('cast:firewallAllow', async () => {
+  if (process.platform !== 'win32') return { ok: false, error: '윈도우 전용이에요.' };
+  const port = dlnaCast.CAST_PORT || 47822;
+  const ps = "Start-Process netsh -Verb RunAs -Wait -WindowStyle Hidden "
+    + "-ArgumentList 'advfirewall','firewall','add','rule',"
+    + "'name=ToDa Player Cast','dir=in','action=allow','protocol=TCP',"
+    + "'localport=" + port + "','enable=yes','profile=private,public'";
+  return new Promise((resolve) => {
+    const { execFile } = require('child_process');
+    execFile('powershell.exe', ['-NoProfile', '-Command', ps],
+      { windowsHide: true, timeout: 120000 }, (err) => {
+        todaLogLine('[cast] firewall allow (elevated) ' + (err ? 'fail ' + err.message : 'ok'));
+        castFirewallTried = false;
+        resolve(err ? { ok: false, error: '허용이 취소됐거나 실패했어요.' }
+          : { ok: true });
+      });
+  });
+});
+ipcMain.handle('cast:openFirewallSettings', async () => {
+  try {
+    const { execFile } = require('child_process');
+    execFile('rundll32.exe', ['shell32.dll,Control_RunDLL', 'firewall.cpl'],
+      { windowsHide: true }, () => {});
+    return { ok: true };
+  } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('cast:control', async (_e, action, value) => {
   try { return await dlnaCast.control(action, value); }

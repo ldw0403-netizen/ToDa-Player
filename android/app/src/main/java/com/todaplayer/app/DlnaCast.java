@@ -148,10 +148,6 @@ public final class DlnaCast {
             if (u.getPort() > 0) sb.append(':').append(port);
             sb.append("\r\nUser-Agent: ToDaPlayer/1.9.5 UPnP/1.0\r\n");
             sb.append("Connection: close\r\n");
-            // 크롬캐스트 수신기는 자막 트랙(WebVTT)을 CORS로 가져간다.
-            // 이 헤더가 없으면 LOAD는 성공해도 TV에 자막이 안 뜬다.
-            sb.append("Access-Control-Allow-Origin: *\r\n");
-            sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
             if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
                 sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
             if (data != null) sb.append("Content-Length: ").append(data.length).append("\r\n");
@@ -509,6 +505,7 @@ public final class DlnaCast {
                 if ("OPTIONS".equalsIgnoreCase(method)) {
                     OutputStream o = new BufferedOutputStream(c.getOutputStream());
                     Map<String, String> cors = new LinkedHashMap<>();
+                    cors.put("Access-Control-Allow-Origin", "*");
                     cors.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
                     cors.put("Access-Control-Allow-Headers", "Range, Content-Type");
                     cors.put("Access-Control-Max-Age", "86400");
@@ -536,7 +533,7 @@ public final class DlnaCast {
             long total = e.file != null ? e.file.length() : e.bytes != null ? e.bytes.length : e.size;
             long[] r = parseRange(range, total);
             long start = r[0], end = r[1];
-            boolean partial = range != null && (start > 0 || end < total - 1);
+            boolean partial = range != null;
             Map<String, String> extra = new LinkedHashMap<>();
             extra.put("Accept-Ranges", "bytes");
             extra.put("transferMode.dlna.org", "Streaming");
@@ -609,6 +606,10 @@ public final class DlnaCast {
             sb.append("Content-Type: ").append(mime).append("\r\n");
             if (len >= 0) sb.append("Content-Length: ").append(len).append("\r\n");
             sb.append("Connection: close\r\n");
+            // 크롬캐스트 수신기는 자막 트랙(WebVTT)을 CORS로 가져간다.
+            // 이 헤더가 없으면 LOAD는 성공해도 TV에 자막이 안 뜬다.
+            sb.append("Access-Control-Allow-Origin: *\r\n");
+            sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
             if (extra != null) for (Map.Entry<String, String> e : extra.entrySet())
                 sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
             sb.append("\r\n");

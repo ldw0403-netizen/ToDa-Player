@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld('toda', {
   castStart: (device, payload) => ipcRenderer.invoke('cast:start', device, payload),
   castControl: (action, value) => ipcRenderer.invoke('cast:control', action, value),
   castStatus: () => ipcRenderer.invoke('cast:status'),
+  castFirewallAllow: () => ipcRenderer.invoke('cast:firewallAllow'),
+  castOpenFirewallSettings: () => ipcRenderer.invoke('cast:openFirewallSettings'),
   captureGif: (file, pos) => ipcRenderer.invoke('gif:capture', file, pos),
   saveScreenshot: (name, bytes) => ipcRenderer.invoke('screenshot:save', name, bytes),
   powerBlock: (on) => ipcRenderer.invoke('power:block', !!on),

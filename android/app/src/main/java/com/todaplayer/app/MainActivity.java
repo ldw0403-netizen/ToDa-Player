@@ -4611,11 +4611,29 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         long sec = Math.max(0, ms / 1000);
         return String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60);
     }
+    /** 블링블링 글로시: 그라데이션 + 상단 광택 레이어. */
+    private android.graphics.drawable.Drawable castGlossy(int c1, int c2, int radiusDp) {
+        GradientDrawable base = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, new int[]{c1, c2});
+        base.setCornerRadius(dp(radiusDp));
+        base.setStroke(Math.max(1, dp(1)), Color.argb(90, 255, 255, 255));
+        GradientDrawable shine = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(110, 255, 255, 255), Color.argb(0, 255, 255, 255)});
+        shine.setCornerRadius(dp(radiusDp));
+        android.graphics.drawable.LayerDrawable layer =
+            new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{base, shine});
+        layer.setLayerInset(1, dp(3), dp(2), dp(3), dp(26));
+        return layer;
+    }
     private Button castRemoteBtn(String label, int textSp) {
         Button b = btn(label); b.setTextSize(textSp);
         b.setTypeface(Typeface.DEFAULT_BOLD); b.setTextColor(Color.WHITE);
-        b.setBackground(rounded(Color.argb(46, 255, 255, 255), 16,
-            Color.argb(70, 255, 255, 255)));
+        b.setBackground(castGlossy(Color.rgb(0x3B, 0x4A, 0x63),
+            Color.rgb(0x14, 0x1E, 0x33), 999));
+        b.setElevation(dp(6));
+        b.setPadding(0, 0, 0, 0); b.setMinWidth(0); b.setMinimumWidth(0);
         return b;
     }
     /** 전송 중 폰 전체화면 리모컨. MX를 복사하지 않은 ToDa 그린/네이비 아이덴티티. */
@@ -4624,14 +4642,18 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             castRemoteView = new LinearLayout(this);
             castRemoteView.setOrientation(LinearLayout.VERTICAL);
             castRemoteView.setGravity(Gravity.CENTER_HORIZONTAL);
-            castRemoteView.setPadding(dp(22), dp(36), dp(22), dp(28));
+            castRemoteView.setPadding(dp(24), dp(40), dp(24), dp(30));
             castRemoteView.setClickable(true);
             castRemoteView.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.rgb(10, 26, 20), Color.rgb(11, 18, 32),
-                    Color.rgb(5, 7, 10)}));
-            TextView icon = new TextView(this); icon.setText("📺");
-            icon.setTextSize(44); icon.setGravity(Gravity.CENTER);
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.rgb(8, 47, 32), Color.rgb(10, 25, 47),
+                    Color.rgb(24, 10, 43), Color.rgb(4, 7, 12)}));
+            TextView icon = new TextView(this); icon.setText("TD");
+            icon.setTextSize(20); icon.setTypeface(Typeface.DEFAULT_BOLD);
+            icon.setTextColor(Color.WHITE); icon.setGravity(Gravity.CENTER);
+            icon.setBackground(castGlossy(Color.rgb(0x2E, 0xD9, 0x6B), Color.rgb(0x0E, 0x6B, 0x04), 18)); icon.setElevation(dp(8));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(58), dp(58));
+            ilp.gravity = Gravity.CENTER_HORIZONTAL; icon.setLayoutParams(ilp);
             castRemoteView.addView(icon);
             castRemoteDevice = new TextView(this);
             castRemoteDevice.setTextSize(21);
@@ -4650,7 +4672,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             castRemoteView.addView(castRemoteTitle,
                 new LinearLayout.LayoutParams(-1, -2));
             View spacer = new View(this);
-            castRemoteView.addView(spacer, new LinearLayout.LayoutParams(-1, 0, 1));
+            castRemoteView.addView(spacer, new LinearLayout.LayoutParams(-1, 0, 0.55f));
             castRemoteSeek = new SeekBar(this); castRemoteSeek.setMax(1000);
             castRemoteSeek.setProgressTintList(
                 android.content.res.ColorStateList.valueOf(Color.rgb(0x22, 0xC5, 0x5E)));
@@ -4677,65 +4699,79 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             castRemoteTime.setTextColor(Color.rgb(203, 213, 225));
             castRemoteTime.setGravity(Gravity.CENTER);
             castRemoteView.addView(castRemoteTime);
-            // 이전 / -10초 / 재생·일시정지 / +10초 / 다음
+            // 이전 / -10초 / 재생·일시정지 / +10초 / 다음 (가중치로 좌우 여백 안에 수납)
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER);
-            row.setPadding(0, dp(18), 0, 0);
-            Button prev = castRemoteBtn("⏮", 20);
+            row.setPadding(0, dp(20), 0, 0);
+            Button prev = castRemoteBtn("◀◀", 15);
             prev.setOnClickListener(v -> castSkip(-1));
-            row.addView(prev, new LinearLayout.LayoutParams(dp(58), dp(58)));
-            Button back = castRemoteBtn("-10초", 14);
+            row.addView(prev, new LinearLayout.LayoutParams(0, dp(56), 1));
+            Button back = castRemoteBtn("-10초", 13);
             back.setOnClickListener(v -> castSeekTo(Math.max(0, positionMs - 10000)));
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(66), dp(58));
-            blp.leftMargin = dp(10); row.addView(back, blp);
-            castRemotePlayBtn = btn("⏸");
-            castRemotePlayBtn.setTextSize(26);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(56), 1.15f);
+            blp.leftMargin = dp(8); row.addView(back, blp);
+            castRemotePlayBtn = btn("❚❚");
+            castRemotePlayBtn.setTextSize(24);
             castRemotePlayBtn.setTypeface(Typeface.DEFAULT_BOLD);
             castRemotePlayBtn.setTextColor(Color.WHITE);
-            castRemotePlayBtn.setBackground(rounded(Color.rgb(0x15, 0x9B, 0x06), 999, 0));
+            castRemotePlayBtn.setPadding(0, 0, 0, 0);
+            castRemotePlayBtn.setMinWidth(0); castRemotePlayBtn.setMinimumWidth(0);
+            castRemotePlayBtn.setBackground(castGlossy(Color.rgb(0x34, 0xE0, 0x72), Color.rgb(0x0E, 0x6B, 0x04), 999)); castRemotePlayBtn.setElevation(dp(10));
             castRemotePlayBtn.setOnClickListener(v -> castToggle());
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(78), dp(78));
-            plp.leftMargin = dp(12); plp.rightMargin = dp(12);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dp(72), 1.35f);
+            plp.leftMargin = dp(10); plp.rightMargin = dp(10);
             row.addView(castRemotePlayBtn, plp);
-            Button fwd = castRemoteBtn("+10초", 14);
+            Button fwd = castRemoteBtn("+10초", 13);
             fwd.setOnClickListener(v -> castSeekTo(positionMs + 10000));
-            row.addView(fwd, new LinearLayout.LayoutParams(dp(66), dp(58)));
-            Button next = castRemoteBtn("⏭", 20);
+            row.addView(fwd, new LinearLayout.LayoutParams(0, dp(56), 1.15f));
+            Button next = castRemoteBtn("▶▶", 15);
             next.setOnClickListener(v -> castSkip(1));
-            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(58), dp(58));
-            nlp.leftMargin = dp(10); row.addView(next, nlp);
-            castRemoteView.addView(row);
-            // 볼륨 / 대기열
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(56), 1);
+            nlp.leftMargin = dp(8); row.addView(next, nlp);
+            castRemoteView.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            // 볼륨 - / % / + 한 행
             LinearLayout row2 = new LinearLayout(this);
             row2.setGravity(Gravity.CENTER);
-            row2.setPadding(0, dp(16), 0, 0);
-            Button volDn = castRemoteBtn("볼륨 −", 14);
+            row2.setPadding(dp(36), dp(18), dp(36), 0);
+            Button volDn = castRemoteBtn("−", 20);
             volDn.setOnClickListener(v -> castVolume(-0.1));
-            row2.addView(volDn, new LinearLayout.LayoutParams(0, dp(50), 1));
+            row2.addView(volDn, new LinearLayout.LayoutParams(dp(52), dp(52)));
             castRemoteVol = new TextView(this);
-            castRemoteVol.setTextSize(14); castRemoteVol.setTextColor(Color.WHITE);
+            castRemoteVol.setTextSize(15); castRemoteVol.setTextColor(Color.WHITE);
+            castRemoteVol.setTypeface(Typeface.DEFAULT_BOLD);
             castRemoteVol.setGravity(Gravity.CENTER);
-            row2.addView(castRemoteVol, new LinearLayout.LayoutParams(dp(64), -2));
-            Button volUp = castRemoteBtn("볼륨 +", 14);
+            row2.addView(castRemoteVol, new LinearLayout.LayoutParams(0, -2, 1));
+            Button volUp = castRemoteBtn("+", 20);
             volUp.setOnClickListener(v -> castVolume(0.1));
-            row2.addView(volUp, new LinearLayout.LayoutParams(0, dp(50), 1));
+            row2.addView(volUp, new LinearLayout.LayoutParams(dp(52), dp(52)));
+            castRemoteView.addView(row2, new LinearLayout.LayoutParams(-1, -2));
+            TextView volLabel = new TextView(this);
+            volLabel.setText("볼륨"); volLabel.setTextSize(12);
+            volLabel.setTextColor(Color.rgb(148, 163, 184));
+            volLabel.setGravity(Gravity.CENTER); volLabel.setPadding(0, dp(4), 0, 0);
+            castRemoteView.addView(volLabel);
             Button queue = castRemoteBtn("재생 대기열", 14);
+            queue.setBackground(castGlossy(Color.rgb(0x3B, 0x4A, 0x63),
+                Color.rgb(0x14, 0x1E, 0x33), 16));
             queue.setOnClickListener(v -> showCastQueue());
-            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(0, dp(50), 1);
-            qlp.leftMargin = dp(10); row2.addView(queue, qlp);
-            castRemoteView.addView(row2);
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(dp(200), dp(48));
+            qlp.gravity = Gravity.CENTER_HORIZONTAL; qlp.topMargin = dp(16);
+            castRemoteView.addView(queue, qlp);
             Button stop = btn("전송 중지 (연결 해제)");
-            stop.setTextSize(16); stop.setTypeface(Typeface.DEFAULT_BOLD);
+            stop.setTextSize(15); stop.setTypeface(Typeface.DEFAULT_BOLD);
             stop.setTextColor(Color.WHITE);
-            stop.setBackground(grad(Color.rgb(0xFF, 0x3B, 0x30),
-                Color.rgb(0xC8, 0x1E, 0x1E)));
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, dp(56));
-            slp.topMargin = dp(18);
+            stop.setBackground(castGlossy(Color.rgb(0xFF, 0x6B, 0x5E),
+                Color.rgb(0xB0, 0x14, 0x14), 16));
+            stop.setElevation(dp(8));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(220), dp(48));
+            slp.gravity = Gravity.CENTER_HORIZONTAL; slp.topMargin = dp(14);
             stop.setOnClickListener(v -> {
                 stopCast(true);
                 toast("전송을 중지했어요. 폰에서 이어 재생해요.");
             });
             castRemoteView.addView(stop, slp);
+            View spacer2 = new View(this);
+            castRemoteView.addView(spacer2, new LinearLayout.LayoutParams(-1, 0, 0.45f));
             root.addView(castRemoteView, new FrameLayout.LayoutParams(-1, -1));
         }
         castRemoteView.setVisibility(View.VISIBLE);
@@ -4751,7 +4787,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         String name = !castName().isEmpty() ? castName() : castPendingName;
         String kind = castCcDevice != null ? "크롬캐스트"
             : castDevice != null ? "DLNA" : castPendingKind;
-        castRemoteDevice.setText("📺 " + name
+        castRemoteDevice.setText(name
             + (isCasting() ? " 전송 중" : " 연결 중…")
             + (kind.isEmpty() ? "" : " · " + kind));
         castRemoteTitle.setText(currentTitle == null ? "" : currentTitle);
@@ -4761,7 +4797,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             castRemoteTime.setText(fmtTime(positionMs) + " / "
                 + (durationMs > 0 ? fmtTime(durationMs) : "--:--"));
         }
-        castRemotePlayBtn.setText(castPlaying ? "⏸" : "▶");
+        castRemotePlayBtn.setText(castPlaying ? "❚❚" : "▶");
         double vol = castCc != null ? castCc.volumeLevel : -1;
         castRemoteVol.setText(vol >= 0 ? Math.round(vol * 100) + "%" : "");
     }
@@ -4951,9 +4987,18 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 cc.load(at[0], at[1], currentTitle, at[2],
                     startPos / 1000.0, dur / 1000.0, hits, expectHit);
                 if (at[2] != null) {
-                    try { cc.editTracks(1); } catch (Exception ignored) {}
-                    log("cast subtitle track active, subHits="
+                    // LOAD의 activeTrackIds로 이미 활성화됨. EDIT_TRACKS는 재생이
+                    // 안정된 뒤에만 보내 세션을 깨지 않게 하고, 자막 요청 수로 확인한다.
+                    log("cast subtitle via LOAD activeTrackIds, subHits="
                         + (castServer != null ? castServer.subHits : -1));
+                    new Thread(() -> {
+                        try { Thread.sleep(2500); } catch (Exception ignored) {}
+                        if (cc.isOpen() && "PLAYING".equals(cc.playerState)) {
+                            try { cc.editTracks(1); } catch (Exception ignored) {}
+                            log("cast subtitle editTracks delayed, subHits="
+                                + (castServer != null ? castServer.subHits : -1));
+                        }
+                    }).start();
                 }
                 return at[2] != null;
             } catch (Exception e) {

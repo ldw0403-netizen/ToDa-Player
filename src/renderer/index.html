@@ -80,6 +80,7 @@
       <div><h1 id="nowTitle">동영상을 선택하세요</h1></div>
       <div class="header-actions"><button id="sideToggleBtn" title="왼쪽 메뉴 전체 보이기/숨기기">☰ 왼쪽 메뉴</button><button id="themeBtn" title="테마 변경">테마 <span id="themeVal">시스템</span></button><button id="castBtn" title="TV로 전송 (DLNA)">📺 전송</button><button id="aspectBtn" title="화면비율 선택">화면비율 <span id="aspectVal">원본</span></button></div>
     </header>
+    <div id="castErrorBanner" hidden><span id="castErrorText"></span><button id="castFirewallBtn" class="primary" hidden>방화벽 허용하기</button><button id="castFirewallSettingsBtn" hidden>방화벽 설정 열기</button><button id="castErrorClose" title="닫기">✕</button></div>
     <div id="updateBanner" hidden><span id="updateBannerText"></span><button id="updateDownloadBtn" class="primary">다운로드</button><button id="updatePageBtn">릴리스 페이지</button><button id="updateBannerClose" title="닫기">✕</button></div>
     <section id="stage">
       <video id="fallbackVideo" playsinline preload="auto"></video><canvas id="freezeFrame" hidden></canvas>

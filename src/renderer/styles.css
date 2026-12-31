@@ -824,6 +824,10 @@ body.side-collapsed #sidebar{display:none}
 #updateBanner[hidden]{display:none}
 #updateBanner span{flex:1 1 auto;min-width:0}
 #updateBanner button{padding:6px 12px}
+#castErrorBanner{display:flex;align-items:center;gap:8px;padding:9px 14px;background:#fef2f2;border-bottom:1px solid #fecaca;font-size:13px;font-weight:700;color:#991b1b;white-space:normal}
+#castErrorBanner[hidden]{display:none}
+#castErrorBanner span{flex:1 1 auto;min-width:0;line-height:1.45}
+#castErrorBanner button{padding:6px 12px;flex:none}
 #drawer label.check-label{display:flex;align-items:center;gap:9px;font-weight:700}
 #drawer label.check-label input{width:auto;flex:none;accent-color:var(--accent)}
 #subLayer{transform:translateX(var(--sub-x,0%))}
