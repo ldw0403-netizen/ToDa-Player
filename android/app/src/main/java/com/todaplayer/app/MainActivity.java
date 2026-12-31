@@ -104,7 +104,8 @@ import org.json.JSONObject;
 public class MainActivity extends Activity implements MPVLib.EventObserver {
     private static final String VERSION = "1.9.4";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
-            REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20;
+            REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20,
+            REQ_AUDIO_FOLDER = 21, REQ_WIDGET_MORNYE = 22, REQ_WIDGET_MUSIC = 23;
     private static final Pattern MEDIA_RE = Pattern.compile("(?i)\\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|webm|flv|mpg|mpeg|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$");
     private static final Pattern BOOK_RE = Pattern.compile("(?i)\\.(pdf|epub|cbz|zip|txt)$");
     private static final Pattern IMAGE_RE = Pattern.compile("(?i)\\.(jpg|jpeg|png|webp|gif|bmp|avif)$");
@@ -1354,7 +1355,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case "recent": showStored("recent", "최근 재생"); break;
             case "folder": pickTree(REQ_FOLDER); break;
             case "favorite": showStored("favorites", "즐겨찾기"); break;
-            case "audioFolder": pickTree(REQ_FOLDER); break;
+            case "audioFolder": pickTree(REQ_AUDIO_FOLDER); break;
             case "reset": confirmReset(); break;
             case "video": showMediaFolders(false); break;
             case "audio": showAudioMenu(); break;
@@ -1625,7 +1626,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case REQ_AUDIO: return "음원 파일 열기";
             case REQ_SUBTITLE: return "자막 파일 열기";
             case REQ_BOOK: return "책·만화 파일 열기";
-            case REQ_MORNYE: return "Mornye 라이브러리 폴더";
+            case REQ_MORNYE: case REQ_WIDGET_MORNYE: return "Mornye 라이브러리 폴더";
+            case REQ_AUDIO_FOLDER: case REQ_WIDGET_MUSIC: return "음악 지정폴더";
             case REQ_SUB_FOLDER: return "자막 폴더 선택";
             case REQ_SAVE_AI: return "AI 번역 자막 저장 폴더";
             case REQ_SAVE_OS: return "OpenSubtitles 자막 저장 폴더";
@@ -1639,7 +1641,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case REQ_AUDIO: return AUDIO_RE.matcher(name).find();
             case REQ_SUBTITLE: return SUB_RE.matcher(name).find();
             case REQ_BOOK: return BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find();
-            case REQ_MORNYE: return AUDIO_RE.matcher(name).find() || SUB_RE.matcher(name).find();
+            case REQ_MORNYE: case REQ_WIDGET_MORNYE:
+            case REQ_AUDIO_FOLDER: case REQ_WIDGET_MUSIC:
+                return AUDIO_RE.matcher(name).find() || SUB_RE.matcher(name).find();
             case REQ_SUB_FOLDER: return SUB_RE.matcher(name).find() || VIDEO_RE2.matcher(name).find() || AUDIO_RE.matcher(name).find();
             case REQ_FOLDER: return MEDIA_RE.matcher(name).find() || BOOK_RE.matcher(name).find() || IMAGE_RE.matcher(name).find();
             default: return true; // 저장 폴더·로그: 전부 보여줘 위치를 알아보기 쉽게
@@ -1755,6 +1759,24 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void handlePickedFolder(int req, File dir) {
         if (req == REQ_FOLDER) loadFolderFile(dir, "재생 리스트");
+        else if (req == REQ_AUDIO_FOLDER) {
+            // 음원 폴더 지정은 위젯 음악 지정폴더와 같은 저장값을 쓴다.
+            prefs.edit().putString("musicFolderTree", dir.getAbsolutePath())
+                .putString("browserDir" + REQ_FOLDER, dir.getAbsolutePath()).apply();
+            loadFolderFile(dir, "재생 리스트");
+        }
+        else if (req == REQ_WIDGET_MORNYE) {
+            prefs.edit().putString("mornyeTree", dir.getAbsolutePath())
+                .putString("browserDir" + REQ_MORNYE, dir.getAbsolutePath()).apply();
+            toast("Mornye 폴더를 바꿨어요: " + dir.getAbsolutePath());
+            showWidgetSettings();
+        }
+        else if (req == REQ_WIDGET_MUSIC) {
+            prefs.edit().putString("musicFolderTree", dir.getAbsolutePath())
+                .putString("browserDir" + REQ_FOLDER, dir.getAbsolutePath()).apply();
+            toast("음악 지정폴더를 바꿨어요: " + dir.getAbsolutePath());
+            showWidgetSettings();
+        }
         else if (req == REQ_SUB_FOLDER) loadSubtitleFolderFile(dir);
         else if (req == REQ_MORNYE) {
             prefs.edit().putString("mornyeTree", dir.getAbsolutePath()).apply();
@@ -1796,6 +1818,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         else if (req == REQ_SUB_FOLDER) loadSubtitleFolder(uri);
         else if (req == REQ_BOOK) { Item bi = new Item(nameOf(uri), uri.toString(), bookKind(nameOf(uri))); openBook(bi, Collections.singletonList(bi)); }
         else if (req == REQ_FOLDER) loadFolder(uri, "재생 리스트");
+        else if (req == REQ_AUDIO_FOLDER) { prefs.edit().putString("musicFolderTree", uri.toString()).apply(); loadFolder(uri, "재생 리스트"); }
+        else if (req == REQ_WIDGET_MORNYE) { prefs.edit().putString("mornyeTree", uri.toString()).apply(); toast("Mornye 폴더를 바꿨어요."); showWidgetSettings(); }
+        else if (req == REQ_WIDGET_MUSIC) { prefs.edit().putString("musicFolderTree", uri.toString()).apply(); toast("음악 지정폴더를 바꿨어요."); showWidgetSettings(); }
         else if (req == REQ_MORNYE) { prefs.edit().putString("mornyeTree", uri.toString()).apply(); loadMornyeTree(uri, true); }
         else if (req == REQ_SAVE_AI) saveDirSet("ai", uri);
         else if (req == REQ_SAVE_OS) saveDirSet("opensub", uri);
@@ -2523,8 +2548,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         });
     }
     // 위젯·알림·잠금화면 공통: 재생 중이면 토글/이동, 홈이거나 아무것도
-    // 안 잡혀 있으면 최근 음악부터 재생한다. 앱이 실행 중이어도, 꺼진
-    // 상태에서 위젯으로 깨워졌어도 같은 경로로 노래가 나온다.
+    // 안 잡혀 있으면 설정한 위젯 재생 소스(Mornye/음악 지정폴더/최근 재생)
+    // 목록을 불러와 바로 재생한다. 앱이 실행 중이어도, 꺼진 상태에서
+    // 위젯으로 깨워졌어도 같은 경로로 노래가 나온다.
     private void widgetControl(String action) {
         boolean active = !homeVisible && currentItem != null
             && currentPath != null && !currentPath.isEmpty();
@@ -2535,11 +2561,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 log("widget resume current audio " + currentTitle);
                 playRecent(currentItem); return;
             }
-            startRecentAudio(0);
+            startWidgetAudio(0);
         } else if (PlaybackService.ACTION_NEXT.equals(action)) {
-            if (active && !playlist.isEmpty()) playStep(1); else startRecentAudio(1);
+            if (active && !playlist.isEmpty()) playStep(1); else startWidgetAudio(1);
         } else if (PlaybackService.ACTION_PREV.equals(action)) {
-            if (active && !playlist.isEmpty()) playStep(-1); else startRecentAudio(-1);
+            if (active && !playlist.isEmpty()) playStep(-1); else startWidgetAudio(-1);
         } else if (PlaybackService.ACTION_FAV.equals(action)) {
             if (currentItem != null && currentPath != null && !currentPath.isEmpty()) toggleFav();
             else {
@@ -2565,27 +2591,130 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }
         return items;
     }
-    private void startRecentAudio(int offset) {
+    private interface ItemsCb { void onItems(List<Item> items); }
+    // 위젯 재생 소스 체인: 선택한 소스 먼저, 비어 있으면 나머지 소스로 폴백.
+    private void startWidgetAudio(int offset) {
+        List<String> chain = new ArrayList<>();
+        chain.add(widgetSource());
+        for (String v : new String[]{"mornye", "music", "recent"})
+            if (!chain.contains(v)) chain.add(v);
+        tryWidgetSource(chain, 0, offset);
+    }
+    private void tryWidgetSource(List<String> chain, int at, int offset) {
+        if (at >= chain.size()) {
+            toast("재생할 음악이 없어요. 설정 > 위젯에서 재생 소스와 지정폴더를 확인해 주세요.");
+            return;
+        }
+        String source = chain.get(at);
+        collectWidgetSource(source, items -> runOnUiThread(() -> {
+            if (items == null || items.isEmpty()) {
+                log("widget source empty " + source + ", fallback next");
+                tryWidgetSource(chain, at + 1, offset);
+                return;
+            }
+            startWidgetPlaylist(items, source, offset);
+        }));
+    }
+    private void startWidgetPlaylist(List<Item> items, String source, int offset) {
+        sortItems(items);
+        int last = lastWidgetIndex(items);
+        int start;
+        if (offset == 0) {
+            // 마지막으로 듣던 곡부터. 없으면 첫 곡, 셔플이면 무작위 곡.
+            start = last >= 0 ? last
+                : (shuffle && items.size() > 1 ? new Random().nextInt(items.size()) : 0);
+        } else if (shuffle && offset > 0 && items.size() > 1) {
+            do { start = new Random().nextInt(items.size()); } while (start == last);
+        } else {
+            start = Math.floorMod((last >= 0 ? last : 0) + offset, items.size());
+        }
+        playlist = items; playIndex = start;
+        history.clear(); shuffleBag.clear(); shuffleRoundDone = false;
+        log("widget start source=" + source + " idx=" + start + " size=" + items.size()
+            + " " + items.get(start).title);
+        playRecent(items.get(start));
+    }
+    private int lastWidgetIndex(List<Item> items) {
+        List<String> paths = new ArrayList<>();
+        if (currentPath != null && !currentPath.isEmpty()) paths.add(currentPath);
+        List<Item> recent = recentAudioItems();
+        if (!recent.isEmpty() && recent.get(0).path != null) paths.add(recent.get(0).path);
+        String wp = prefs.getString("widgetPath", "");
+        if (!wp.isEmpty()) paths.add(wp);
+        for (String path : paths)
+            for (int i = 0; i < items.size(); i++)
+                if (path.equals(items.get(i).path)) return i;
+        // 경로가 달라도(기본 라이브러리 content:// vs 지정폴더 파일 경로)
+        // 같은 파일명이면 마지막 곡으로 본다.
+        for (String path : paths) {
+            String name = path.substring(path.lastIndexOf('/') + 1);
+            try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (Exception ignored) {}
+            if (!AUDIO_RE.matcher(name).find()) continue;
+            for (int i = 0; i < items.size(); i++)
+                if (name.equals(items.get(i).title)) return i;
+        }
+        return -1;
+    }
+    private void collectWidgetSource(String source, ItemsCb cb) {
+        if ("recent".equals(source)) { cb.onItems(recentWidgetItems()); return; }
+        if ("music".equals(source)) { collectFolderAudio(musicFolderPath(), cb); return; }
+        String tree = prefs.getString("mornyeTree", "");
+        if (!tree.isEmpty()) { collectFolderAudio(tree, cb); return; }
+        collectMornyeDefault(cb);
+    }
+    private List<Item> recentWidgetItems() {
         List<Item> items = recentAudioItems();
-        if (items.isEmpty()) {
-            // 최근 음악이 없으면 최근 재생 첫 항목이라도 연다.
-            JSONArray a = storedList("recent");
-            for (int i = 0; i < a.length() && items.isEmpty(); i++) {
-                JSONObject o = a.optJSONObject(i);
-                if (o != null && !o.optString("p").isEmpty()) {
-                    Item ri = new Item(o.optString("t"), o.optString("p"), o.optString("kind", "local"));
-                    if (!o.optString("sp").isEmpty()) { ri.subPath = o.optString("sp"); ri.subTitle = o.optString("st"); }
-                    items.add(ri);
-                }
+        if (!items.isEmpty()) return items;
+        // 최근 음악이 없으면 최근 재생 첫 항목이라도 연다.
+        JSONArray a = storedList("recent");
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null && !o.optString("p").isEmpty()) {
+                Item ri = new Item(o.optString("t"), o.optString("p"), o.optString("kind", "local"));
+                if (!o.optString("sp").isEmpty()) { ri.subPath = o.optString("sp"); ri.subTitle = o.optString("st"); }
+                items.add(ri);
+                break;
             }
         }
-        if (items.isEmpty()) { toast("재생할 음악이 없어요. 음악을 한 번 재생하면 위젯으로 이어 들을 수 있어요."); return; }
-        playlist = items;
-        playIndex = Math.floorMod(offset, items.size());
-        history.clear(); shuffleBag.clear(); shuffleRoundDone = false;
-        log("widget start recent audio idx=" + playIndex + " size=" + items.size()
-            + " " + items.get(playIndex).title);
-        playRecent(items.get(playIndex));
+        return items;
+    }
+    // 지정폴더(실제 경로 또는 SAF 트리) 하위 폴더까지 음원·가사를 모아 짝짓는다.
+    // Mornye 라이브러리 읽기와 같은 방식이라 가사 페어링·정렬이 동일하다.
+    private void collectFolderAudio(String path, ItemsCb cb) {
+        if (path == null || path.isEmpty()) { cb.onItems(new ArrayList<>()); return; }
+        bg.execute(() -> {
+            List<Item> items = new ArrayList<>();
+            List<Item> lyricFiles = new ArrayList<>();
+            try {
+                if (path.startsWith("/")) {
+                    File dir = new File(path);
+                    if (dir.isDirectory()) walkMornyeFile(dir, 0, items, lyricFiles);
+                } else {
+                    Uri tree = Uri.parse(path);
+                    walkMornyeTree(tree, DocumentsContract.getTreeDocumentId(tree), 0, items, lyricFiles);
+                }
+            } catch (Exception e) { log("widget folder collect fail " + e); }
+            fillAudioMetadata(items);
+            pairMornyeLyrics(items, lyricFiles);
+            cb.onItems(items);
+        });
+    }
+    private void fillAudioMetadata(List<Item> items) {
+        if (items.size() > 500) return; // 큰 라이브러리는 위젯 시작을 늦추지 않는다
+        for (Item it : items) {
+            if (it.artist != null && !it.artist.isEmpty()) continue;
+            try {
+                MediaMetadataRetriever r = new MediaMetadataRetriever();
+                if (it.path.startsWith("content://")) r.setDataSource(this, Uri.parse(it.path));
+                else r.setDataSource(it.path);
+                it.metaTitle = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                it.artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                it.album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                String dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (dur != null) it.durMs = Long.parseLong(dur);
+                r.release();
+            } catch (Exception ignored) {}
+        }
     }
     // 재생이 없을 때 위젯에 최근 음악 제목·앨범아트를 미리 연동해 둔다.
     // 앱을 껐다 켜도, 홈으로 나와도 위젯이 마지막 노래를 보여준다.
@@ -3110,7 +3239,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void showAudioMenu() {
         String[] items = {"기기 음악 폴더 목록", "음원 파일 열기", "폴더 직접 지정해 열기", "Mornye"};
-        pretty().setTitle("음원").setItems(items, (d, w) -> { if (w == 0) showMediaFolders(true); else if (w == 1) pick(REQ_AUDIO, "audio/*"); else if (w == 2) pickTree(REQ_FOLDER); else showMornye(); })
+        pretty().setTitle("음원").setItems(items, (d, w) -> { if (w == 0) showMediaFolders(true); else if (w == 1) pick(REQ_AUDIO, "audio/*"); else if (w == 2) pickTree(REQ_AUDIO_FOLDER); else showMornye(); })
             .setNegativeButton("닫기", null).show();
     }
     private void showMornye() {
@@ -3243,6 +3372,17 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             requestPermissions(new String[]{"android.permission.READ_MEDIA_AUDIO"}, 77); return;
         }
         showProgress("Mornye 라이브러리 읽는 중…", -1);
+        collectMornyeDefault(items -> { hideProgress(); openMornyePlaylist(items, playNow); });
+    }
+    // 기본 Mornye 라이브러리 수집만 분리: 위젯 재생 소스에서도 같은 목록을 쓴다.
+    // 권한이 없으면 빈 목록을 돌려줘 위젯이 다음 소스로 폴백하게 한다.
+    private void collectMornyeDefault(ItemsCb cb) {
+        if (checkSelfPermission("android.permission.READ_MEDIA_AUDIO")
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            log("mornye default collect no permission");
+            cb.onItems(new ArrayList<>());
+            return;
+        }
         bg.execute(() -> {
             List<Item> items = new ArrayList<>();
             List<Item> lyricFiles = new ArrayList<>();
@@ -3307,8 +3447,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 } catch (Exception e) { log("mornye files fallback fail " + e); }
             }
             pairMornyeLyrics(items, lyricFiles);
-            hideProgress();
-            openMornyePlaylist(items, playNow);
+            cb.onItems(items);
         });
     }
     private void loadMornyeTree(Uri tree, boolean playNow) {
@@ -4614,18 +4753,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
 
     // ---------- 설정 (Windows 아코디언과 같은 그룹) ----------
     private void showSettings() {
-        String[] items = {"화면", "오디오 · HDR · 디코딩", "자막", "재생 도구 · 정보", "Mornye", "NAS 연결", "AI 자막 · 자막 받기 · 토렌트 받기",
+        String[] items = {"화면", "위젯", "오디오 · HDR · 디코딩", "자막", "재생 도구 · 정보", "Mornye", "NAS 연결", "AI 자막 · 자막 받기 · 토렌트 받기",
             (prefs.getBoolean("startLast", true) ? "☑ " : "☐ ") + "시작 시 이전 재생",
             "백그라운드 제한 없애기 (배터리 최적화 제외)", "초기화", "업데이트 확인", "정보"};
         pretty().setTitle("설정").setItems(items, (d, w) -> {
-            switch (w) { case 0: showScreenSettings(); break; case 1: showAudioHdrSettings(); break; case 2: showSubtitleSettings(); break;
-                case 3: showMore(); break; case 4: showMornye(); break; case 5: showNasMenu(); break; case 6: showAiMenu(); break;
-                case 7: { boolean on = !prefs.getBoolean("startLast", true);
+            switch (w) { case 0: showScreenSettings(); break; case 1: showWidgetSettings(); break;
+                case 2: showAudioHdrSettings(); break; case 3: showSubtitleSettings(); break;
+                case 4: showMore(); break; case 5: showMornye(); break; case 6: showNasMenu(); break; case 7: showAiMenu(); break;
+                case 8: { boolean on = !prefs.getBoolean("startLast", true);
                     prefs.edit().putBoolean("startLast", on).apply();
                     toast("시작 시 이전 재생 " + (on ? "켬" : "끔")); showSettings(); break; }
-                case 8: requestBatteryExemption(); break;
-                case 9: confirmReset(); break; case 10: checkForUpdate(true); break;
-                case 11: showAbout(); break; }
+                case 9: requestBatteryExemption(); break;
+                case 10: confirmReset(); break; case 11: checkForUpdate(true); break;
+                case 12: showAbout(); break; }
         }).setNegativeButton("닫기", null).show();
     }
     // 설정 체크박스: 지금 켜져 있는 항목은 ☑, 나머지는 ☐로 한눈에 구분한다.
@@ -4691,14 +4831,52 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void showScreenSettings() {
         String[] items = {"테마", "화면 비율", "화면 크기 미세 조정 · 꽉 찬 비율",
-            "영상 보정 (명도·대비·채도·감마·색상)", "밝기",
-            "홈 위젯 투명도", "홈 위젯 테마"};
+            "영상 보정 (명도·대비·채도·감마·색상)", "밝기"};
         pretty().setTitle("화면").setItems(items, (d, w) -> {
             if (w == 0) showThemePick();
             else if (w == 1) showAspect();
             else if (w == 2) showAspectFine();
             else if (w == 3) showVideoAdjust();
-            else if (w == 5) { String[] b = {"불투명 (100%)", "85%", "70%", "50%", "30% (많이 투명)"};
+            else { String[] b = {"50%", "75%", "100%", "125%", "150%"}; int[] bv = {50, 75, 100, 125, 150};
+                int curB = 2; for (int i = 0; i < bv.length; i++) if (bv[i] == prefs.getInt("brightness", 100)) curB = i;
+                showCheckedPick("밝기", b, curB, w2 -> { prefs.edit().putInt("brightness", bv[w2]).apply();
+                    WindowManager.LayoutParams lp = getWindow().getAttributes(); lp.screenBrightness = bv[w2] / 150f; getWindow().setAttributes(lp); }); }
+        }).setNegativeButton("닫기", null).show();
+    }
+    // ---------- 위젯 설정 카테고리 ----------
+    // 투명도·테마·재생 소스·지정폴더를 한곳에 모은다. 폴더 저장값은
+    // Mornye 메뉴(mornyeTree)·음원 폴더 지정(musicFolderTree)과 같은 값을 쓴다.
+    private String widgetSource() {
+        String v = prefs.getString("widgetSource", "mornye");
+        return "music".equals(v) || "recent".equals(v) ? v : "mornye";
+    }
+    private String widgetSourceLabel(String v) {
+        return "music".equals(v) ? "음악 지정폴더" : "recent".equals(v) ? "최근 재생" : "Mornye 라이브러리";
+    }
+    private String musicFolderPath() {
+        String v = prefs.getString("musicFolderTree", "");
+        if (v.isEmpty()) v = prefs.getString("browserDir" + REQ_FOLDER, "");
+        return v;
+    }
+    private String folderLabel(String path, String emptyLabel) {
+        if (path == null || path.isEmpty()) return emptyLabel;
+        if (path.startsWith("/")) return path;
+        try { return nameOf(Uri.parse(path)); } catch (Exception e) { return path; }
+    }
+    private void showWidgetSettings() {
+        String[] items = {
+            "위젯 재생 소스 · " + widgetSourceLabel(widgetSource()),
+            "Mornye 폴더 · " + folderLabel(prefs.getString("mornyeTree", ""), "기본 (Music/Mornye)"),
+            "음악 지정폴더 · " + folderLabel(musicFolderPath(), "지정 안 됨"),
+            "홈 위젯 투명도", "홈 위젯 테마"};
+        pretty().setTitle("위젯").setItems(items, (d, w) -> {
+            if (w == 0) pickPref("위젯 재생 소스",
+                new String[]{"Mornye 라이브러리", "음악 지정폴더", "최근 재생"},
+                new String[]{"mornye", "music", "recent"},
+                "widgetSource", () -> toast("위젯 재생 소스: " + widgetSourceLabel(widgetSource())));
+            else if (w == 1) pickTree(REQ_WIDGET_MORNYE);
+            else if (w == 2) pickTree(REQ_WIDGET_MUSIC);
+            else if (w == 3) { String[] b = {"불투명 (100%)", "85%", "70%", "50%", "30% (많이 투명)"};
                 int[] bv = {100, 85, 70, 50, 30};
                 int curB = 0; for (int i = 0; i < bv.length; i++)
                     if (bv[i] == prefs.getInt("widgetAlpha", 100)) curB = i;
@@ -4706,14 +4884,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     prefs.edit().putInt("widgetAlpha", bv[w2]).apply();
                     ToDaWidgetProvider.updateAll(this);
                     toast("홈 위젯 배경 " + bv[w2] + "%"); }); }
-            else if (w == 6) pickPref("홈 위젯 테마",
+            else pickPref("홈 위젯 테마",
                 new String[]{"다크 (기본)", "라이트", "토다 그린", "시네마 네이비", "OLED 블랙"},
                 new String[]{"dark", "light", "green", "navy", "black"},
                 "widgetTheme", () -> ToDaWidgetProvider.updateAll(this));
-            else { String[] b = {"50%", "75%", "100%", "125%", "150%"}; int[] bv = {50, 75, 100, 125, 150};
-                int curB = 2; for (int i = 0; i < bv.length; i++) if (bv[i] == prefs.getInt("brightness", 100)) curB = i;
-                showCheckedPick("밝기", b, curB, w2 -> { prefs.edit().putInt("brightness", bv[w2]).apply();
-                    WindowManager.LayoutParams lp = getWindow().getAttributes(); lp.screenBrightness = bv[w2] / 150f; getWindow().setAttributes(lp); }); }
         }).setNegativeButton("닫기", null).show();
     }
     private void applyTheme() {
