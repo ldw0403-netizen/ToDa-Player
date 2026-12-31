@@ -1,0 +1,881 @@
+'use strict';
+/* 네트워크 영상 전송. 크롬캐스트(mDNS 탐색 + Cast 프로토콜)와
+   DLNA/UPnP(SSDP + AVTransport)를 공개 표준만으로 새로 구현했다.
+   Node 표준 모듈만 쓴다. */
+const dgram = require('dgram');
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const tls = require('tls');
+
+const AVT_TYPE = 'urn:schemas-upnp-org:service:AVTransport:1';
+const RENDERER_TYPE = 'urn:schemas-upnp-org:device:MediaRenderer:1';
+
+function xmlEscape(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+function xmlUnescape(s) {
+  return String(s == null ? '' : s).replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+function tagText(xml, tag) {
+  const m = new RegExp('<(?:[A-Za-z0-9_-]+:)?' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?' + tag + '>', 'i').exec(xml || '');
+  return m ? m[1] : null;
+}
+function buildSearch(st, mx) {
+  return 'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: '
+    + mx + '\r\nST: ' + st + '\r\nUSER-AGENT: ToDaPlayer/1.9.5 UPnP/1.0\r\n\r\n';
+}
+function parseSsdpHeaders(text) {
+  const h = {};
+  for (const line of String(text || '').split(/\r\n|\n/)) {
+    const i = line.indexOf(':');
+    if (i > 0) h[line.slice(0, i).trim().toUpperCase()] = line.slice(i + 1).trim();
+  }
+  return h;
+}
+function httpRequest(method, url, data, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch (e) { reject(e); return; }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.request({
+      hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search, method,
+      headers: Object.assign({ 'User-Agent': 'ToDaPlayer/1.9.5 UPnP/1.0', Connection: 'close' },
+        headers || {}, data ? { 'Content-Length': Buffer.byteLength(data) } : {}),
+      timeout: timeoutMs || 10000, rejectUnauthorized: false,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => { chunks.push(c); });
+      res.on('end', () => resolve({ code: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+function parseDescription(location, xml) {
+  if (!xml) return null;
+  let host = '';
+  try { host = new URL(location).hostname; } catch {}
+  let base = tagText(xml, 'URLBase');
+  if (!base || !base.trim()) base = location;
+  let name = tagText(xml, 'friendlyName');
+  name = name ? xmlUnescape(name.trim()) : host;
+  const services = xml.match(/<service>[\s\S]*?<\/service>/gi) || [];
+  for (const block of services) {
+    const type = tagText(block, 'serviceType');
+    if (!type || !type.includes('AVTransport')) continue;
+    const control = tagText(block, 'controlURL');
+    if (!control || !control.trim()) continue;
+    let controlUrl;
+    try { controlUrl = new URL(control.trim(), base.trim()).toString(); }
+    catch { controlUrl = control.trim(); }
+    return { name, location, controlUrl, serviceType: type.trim(), host };
+  }
+  return null;
+}
+async function fetchDescription(location) {
+  try {
+    const r = await httpRequest('GET', location, null, null, 3000);
+    if (r.code !== 200) return null;
+    return parseDescription(location, r.body);
+  } catch { return null; }
+}
+function discoverDlna(timeoutMs) {
+  return new Promise((resolve) => {
+    const found = new Map();
+    const locations = new Set();
+    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let done = false;
+    const finish = () => {
+      if (done) return; done = true;
+      try { sock.close(); } catch {}
+      resolve([...found.values()].map((d) => Object.assign({ kind: 'dlna' }, d)));
+    };
+    sock.on('error', finish);
+    sock.on('message', async (msg) => {
+      const h = parseSsdpHeaders(msg.toString('utf8'));
+      const loc = h.LOCATION;
+      if (!loc || locations.has(loc)) return;
+      locations.add(loc);
+      const d = await fetchDescription(loc);
+      if (d && d.controlUrl) found.set(d.controlUrl, d);
+    });
+    sock.bind(0, () => {
+      for (const st of [RENDERER_TYPE, AVT_TYPE]) {
+        const data = Buffer.from(buildSearch(st, 2), 'utf8');
+        sock.send(data, 1900, '239.255.255.250', () => {});
+      }
+    });
+    setTimeout(finish, timeoutMs || 3500);
+  });
+}
+function buildSoap(serviceType, action, args) {
+  let body = '<?xml version="1.0" encoding="utf-8"?>'
+    + '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"'
+    + ' s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+    + '<u:' + action + ' xmlns:u="' + serviceType + '">';
+  for (const [k, v] of Object.entries(args || {}))
+    body += '<' + k + '>' + xmlEscape(v) + '</' + k + '>';
+  return body + '</u:' + action + '></s:Body></s:Envelope>';
+}
+async function soap(device, action, args) {
+  const data = buildSoap(device.serviceType || AVT_TYPE, action, args);
+  const r = await httpRequest('POST', device.controlUrl, data, {
+    'Content-Type': 'text/xml; charset="utf-8"',
+    SOAPACTION: '"' + (device.serviceType || AVT_TYPE) + '#' + action + '"',
+  }, 10000);
+  if (r.code >= 400) {
+    const err = tagText(r.body, 'errorDescription');
+    const code = tagText(r.body, 'errorCode');
+    throw new Error('TV가 거부했어요'
+      + (err && err.trim() ? ': ' + xmlUnescape(err.trim()) : '')
+      + (code ? ' (' + code.trim() + ')' : ' (HTTP ' + r.code + ')'));
+  }
+  return r.body;
+}
+function formatTime(ms) {
+  ms = Math.max(0, Math.round(ms || 0));
+  const s = Math.floor(ms / 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return Math.floor(s / 3600) + ':' + p(Math.floor(s % 3600 / 60)) + ':' + p(s % 60);
+}
+function parseTime(t) {
+  const m = /(\d+):(\d{1,2}):(\d{1,2})(?:\.(\d+))?/.exec(String(t || '').trim());
+  if (!m) return -1;
+  let ms = (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000;
+  if (m[4]) ms += Number((m[4] + '000').slice(0, 3));
+  return ms;
+}
+function mimeOf(name) {
+  const n = String(name || '').toLowerCase().split('?')[0];
+  if (/\.(mp4|m4v)$/.test(n)) return 'video/mp4';
+  if (/\.mkv$/.test(n)) return 'video/x-matroska';
+  if (/\.avi$/.test(n)) return 'video/x-msvideo';
+  if (/\.mov$/.test(n)) return 'video/quicktime';
+  if (/\.wmv$/.test(n)) return 'video/x-ms-wmv';
+  if (/\.(ts|m2ts|mts)$/.test(n)) return 'video/mp2t';
+  if (/\.webm$/.test(n)) return 'video/webm';
+  if (/\.mp3$/.test(n)) return 'audio/mpeg';
+  if (/\.flac$/.test(n)) return 'audio/flac';
+  if (/\.(m4a|aac)$/.test(n)) return 'audio/mp4';
+  if (/\.(ogg|opus)$/.test(n)) return 'audio/ogg';
+  if (/\.wav$/.test(n)) return 'audio/wav';
+  if (/\.srt$/.test(n)) return 'text/srt';
+  if (/\.vtt$/.test(n)) return 'text/vtt';
+  return 'video/mp4';
+}
+function buildMetadata(title, uri, mime, size, durationMs, subtitleUri) {
+  let s = '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"'
+    + ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    + ' xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"'
+    + ' xmlns:sec="http://www.sec.co.kr/" xmlns:pv="http://www.pv.com/pvns/">'
+    + '<item id="0" parentID="-1" restricted="1">'
+    + '<dc:title>' + xmlEscape(title || 'ToDa Player') + '</dc:title>'
+    + '<upnp:class>object.item.videoItem</upnp:class>'
+    + '<res protocolInfo="http-get:*:' + mime
+    + ':DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"';
+  if (size > 0) s += ' size="' + size + '"';
+  if (durationMs > 0) s += ' duration="' + formatTime(durationMs) + '"';
+  s += '>' + xmlEscape(uri) + '</res>';
+  if (subtitleUri) {
+    s += '<res protocolInfo="http-get:*:text/srt:*">' + xmlEscape(subtitleUri) + '</res>'
+      + '<sec:CaptionInfoEx sec:type="srt">' + xmlEscape(subtitleUri) + '</sec:CaptionInfoEx>'
+      + '<pv:subtitleFileUri>' + xmlEscape(subtitleUri) + '</pv:subtitleFileUri>';
+  }
+  return s + '</item></DIDL-Lite>';
+}
+function cuesToSrt(cues) {
+  const t = (ms) => {
+    ms = Math.max(0, Math.round(ms || 0));
+    const s = Math.floor(ms / 1000); const p = (n) => String(n).padStart(2, '0');
+    return p(Math.floor(s / 3600)) + ':' + p(Math.floor(s % 3600 / 60)) + ':' + p(s % 60)
+      + ',' + String(ms % 1000).padStart(3, '0');
+  };
+  return (cues || []).filter((c) => c && String(c.text || '').trim())
+    .map((c, i) => (i + 1) + '\n' + t(c.start) + ' --> '
+      + t(c.end > c.start ? c.end : c.start + 2000) + '\n'
+      + String(c.text).replace(/<[^>]+>/g, '').trim() + '\n').join('\n');
+}
+function cuesToVtt(cues) {
+  const f = (ms) => formatTime(ms).replace(',', '.');
+  let out = 'WEBVTT\n\n';
+  for (const c of cues || []) {
+    const text = String(c.text || '').trim();
+    if (!text) continue;
+    const end = c.end > c.start ? c.end : c.start + 2000;
+    out += f(c.start) + ' --> ' + f(end) + '\n' + text + '\n\n';
+  }
+  return Buffer.from(out, 'utf8');
+}
+function parseSmi(text) {
+  const cues = [];
+  const re = /<SYNC\s+Start\s*=\s*(\d+)[^>]*>([\s\S]*?)(?=<SYNC\s+Start\s*=|$)/gi;
+  let m; const raw = [];
+  while ((m = re.exec(String(text || '')))) {
+    const txt = m[2].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ').trim();
+    raw.push({ start: Number(m[1]), text: txt });
+  }
+  for (let i = 0; i < raw.length; i++) {
+    if (!raw[i].text) continue;
+    cues.push({ start: raw[i].start,
+      end: i + 1 < raw.length ? raw[i + 1].start : raw[i].start + 3000,
+      text: raw[i].text });
+  }
+  return cues;
+}
+function lanIp() {
+  const ifs = os.networkInterfaces();
+  let fallback = '';
+  for (const list of Object.values(ifs)) {
+    for (const a of list || []) {
+      if (a.internal || a.family !== 'IPv4') continue;
+      if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) return a.address;
+      if (!fallback) fallback = a.address;
+    }
+  }
+  return fallback;
+}
+function parseRange(range, total) {
+  if (!total || total <= 0) return [0, -1];
+  const m = /bytes=(\d*)-(\d*)/.exec(String(range || '').trim());
+  if (!m) return [0, total - 1];
+  if (!m[1] && m[2]) return [Math.max(0, total - Number(m[2])), total - 1];
+  let start = m[1] ? Number(m[1]) : 0;
+  let end = m[2] ? Number(m[2]) : total - 1;
+  start = Math.max(0, Math.min(start, total - 1));
+  end = Math.max(start, Math.min(end, total - 1));
+  return [start, end];
+}
+
+/* LAN 전용 토큰 경로 미디어 서버. 전송 종료 시 닫는다. */
+class MediaServer {
+  constructor() { this.entries = new Map(); this.server = null; this.ip = ''; }
+  start() {
+    if (this.server) return Promise.resolve(true);
+    this.ip = lanIp();
+    if (!this.ip) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      this.server = http.createServer((req, res) => this.handle(req, res));
+      this.server.on('error', () => resolve(false));
+      this.server.listen(0, '0.0.0.0', () => resolve(true));
+    });
+  }
+  stop() {
+    this.entries.clear();
+    if (this.server) { try { this.server.close(); } catch {} this.server = null; }
+  }
+  register(entry, fileName) {
+    const token = crypto.randomUUID().replace(/-/g, '');
+    this.entries.set(token, entry);
+    let fn = String(fileName || 'stream.mp4').replace(/[^A-Za-z0-9._-]/g, '_');
+    if (!fn.includes('.')) fn += '.mp4';
+    return 'http://' + this.ip + ':' + this.server.address().port + '/t/' + token + '/' + fn;
+  }
+  serveFile(file, fileName) {
+    const st = fs.statSync(file);
+    return this.register({ file, size: st.size, mime: mimeOf(fileName || file) },
+      fileName || path.basename(file));
+  }
+  serveBytes(data, fileName, mime) {
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    return this.register({ bytes: buf, size: buf.length, mime }, fileName);
+  }
+  serveRemote(url, fileName, headers) {
+    return this.register({ remoteUrl: url, headers: headers || {}, mime: mimeOf(fileName) },
+      fileName);
+  }
+  handle(req, res) {
+    const m = /^\/t\/([0-9a-fA-F-]{16,})\//.exec(req.url || '');
+    const e = m ? this.entries.get(m[1]) : null;
+    if (!e) { res.writeHead(404, { 'Content-Length': 0 }); res.end(); return; }
+    const dlna = {
+      'Accept-Ranges': 'bytes',
+      'transferMode.dlna.org': 'Streaming',
+      'contentFeatures.dlna.org':
+        'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
+    };
+    if (e.remoteUrl) { this.proxy(e, req, res, dlna); return; }
+    const total = e.file ? fs.statSync(e.file).size : e.bytes.length;
+    const [start, end] = parseRange(req.headers.range, total);
+    const partial = !!req.headers.range && (start > 0 || end < total - 1);
+    const headers = Object.assign({}, dlna, {
+      'Content-Type': e.mime, 'Content-Length': end - start + 1,
+    });
+    if (partial) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + total;
+    res.writeHead(partial ? 206 : 200, headers);
+    if (req.method === 'HEAD') { res.end(); return; }
+    if (e.file) fs.createReadStream(e.file, { start, end }).pipe(res);
+    else res.end(e.bytes.subarray(start, end + 1));
+  }
+  proxy(e, req, res, dlna) {
+    let u;
+    try { u = new URL(e.remoteUrl); } catch { res.writeHead(502); res.end(); return; }
+    const lib = u.protocol === 'https:' ? https : http;
+    const headers = Object.assign({ 'User-Agent': 'ToDaPlayer/1.9.5' }, e.headers);
+    if (req.headers.range) headers.Range = req.headers.range;
+    const up = lib.request({
+      hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search, method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers, rejectUnauthorized: false, timeout: 30000,
+    }, (upRes) => {
+      if ([301, 302, 303, 307, 308].includes(upRes.statusCode)
+          && upRes.headers.location) {
+        upRes.resume();
+        const next = Object.assign({}, e, {
+          remoteUrl: new URL(upRes.headers.location, u).toString() });
+        this.proxy(next, req, res, dlna);
+        return;
+      }
+      const headers2 = Object.assign({}, dlna, {
+        'Content-Type': upRes.headers['content-type'] || e.mime,
+      });
+      if (upRes.headers['content-length'])
+        headers2['Content-Length'] = upRes.headers['content-length'];
+      if (upRes.headers['content-range'])
+        headers2['Content-Range'] = upRes.headers['content-range'];
+      res.writeHead(upRes.statusCode === 206 ? 206 : 200, headers2);
+      if (req.method === 'HEAD') { upRes.resume(); res.end(); return; }
+      upRes.pipe(res);
+    });
+    up.on('error', () => { try { res.writeHead(502); res.end(); } catch {} });
+    up.end();
+  }
+}
+
+let castState = null; // { device, server, title, playing }
+async function startCast(device, payload) {
+  const server = new MediaServer();
+  if (!(await server.start()))
+    throw new Error('Wi-Fi 주소를 찾지 못했어요. 같은 Wi-Fi인지 확인해 주세요.');
+  const file = String(payload.file || '');
+  const title = payload.title || path.basename(file) || 'ToDa Player';
+  let fileName = path.basename(file.split('?')[0]) || 'stream.mp4';
+  if (!fileName.includes('.')) fileName = 'stream.mp4';
+  let uri; let size = -1;
+  if (/^https?:\/\//i.test(file)) {
+    let needProxy = /^https:/i.test(file) || /googlevideo/i.test(file)
+      || /127\.0\.0\.1|localhost/i.test(file);
+    try { if (new URL(file).username) needProxy = true; } catch {}
+    uri = needProxy ? server.serveRemote(file, fileName, payload.headers || {}) : file;
+  } else if (fs.existsSync(file)) {
+    size = fs.statSync(file).size;
+    uri = server.serveFile(file, fileName);
+  } else {
+    server.stop();
+    throw new Error('이 파일은 전송할 수 없어요. 로컬·NAS 영상을 재생해 주세요.');
+  }
+  let subtitleUri = null;
+  let cues = Array.isArray(payload.cues) ? payload.cues : [];
+  if (!cues.length && fs.existsSync(file)) {
+    const base = file.replace(/\.[^.]+$/, '');
+    for (const ext of ['.srt', '.vtt', '.smi', '.ass', '.ssa']) {
+      const side = base + ext;
+      if (!fs.existsSync(side)) continue;
+      try {
+        const raw = fs.readFileSync(side);
+        let text = raw.toString('utf8');
+        if (text.includes('\uFFFD')) {
+          try { text = new TextDecoder('euc-kr').decode(raw); } catch {}
+        }
+        if (ext === '.smi') cues = parseSmi(text);
+        else if (ext === '.srt' || ext === '.vtt') {
+          subtitleUri = server.serveBytes(raw, 'subtitle' + ext,
+            ext === '.vtt' ? 'text/vtt' : 'text/srt');
+        }
+      } catch {}
+      if (subtitleUri || cues.length) break;
+    }
+  }
+  if (!subtitleUri && cues.length)
+    subtitleUri = server.serveBytes(cuesToSrt(cues), 'subtitle.srt', 'text/srt');
+  let vttUri = null;
+  if (cues.length) vttUri = server.serveBytes(cuesToVtt(cues), 'subtitle.vtt', 'text/vtt');
+  else if (subtitleUri && subtitleUri.includes('.vtt')) vttUri = subtitleUri;
+  if (device && device.kind === 'chromecast') {
+    const cc = new ChromecastClient(device);
+    try {
+      await cc.connect();
+      await cc.launch();
+      await cc.load(uri, mimeOf(fileName), title, vttUri,
+        payload.position || 0, payload.duration || 0);
+    } catch (e) { try { cc.disconnect(); } catch {} server.stop(); throw e; }
+    if (castState && castState.server) castState.server.stop();
+    if (castState && castState.cc) try { castState.cc.disconnect(); } catch {}
+    castState = { device, server, title, playing: true, cc,
+      hasSubtitle: !!vttUri };
+    return { ok: true, device: device.name, kind: 'chromecast',
+      hasSubtitle: !!vttUri };
+  }
+  const meta = buildMetadata(title, uri, mimeOf(fileName), size,
+    Math.round((payload.duration || 0) * 1000), subtitleUri);
+  try {
+    await soap(device, 'SetAVTransportURI',
+      { InstanceID: 0, CurrentURI: uri, CurrentURIMetaData: meta });
+    await soap(device, 'Play', { InstanceID: 0, Speed: 1 });
+    if (payload.position > 3) {
+      await new Promise((r) => setTimeout(r, 900));
+      try {
+        await soap(device, 'Seek', { InstanceID: 0, Unit: 'REL_TIME',
+          Target: formatTime(payload.position * 1000) });
+      } catch {}
+    }
+  } catch (e) {
+    server.stop();
+    throw e;
+  }
+  if (castState && castState.server) castState.server.stop();
+  castState = { device, server, title, playing: true, hasSubtitle: !!subtitleUri };
+  return { ok: true, device: device.name, hasSubtitle: !!subtitleUri };
+}
+async function control(action, value) {
+  if (!castState) throw new Error('전송 중이 아니에요.');
+  if (castState.cc) {
+    const cc = castState.cc;
+    if (action === 'play') { await cc.play(); castState.playing = true; }
+    else if (action === 'pause') { await cc.pause(); castState.playing = false; }
+    else if (action === 'seek') await cc.seek(value || 0);
+    else if (action === 'volume') await cc.setVolume(value);
+    else if (action === 'stop') {
+      try { cc.disconnect(); } catch {}
+      castState.server.stop(); castState = null;
+      return { ok: true, stopped: true };
+    }
+    return { ok: true, playing: castState ? castState.playing : false,
+      volume: cc.volumeLevel };
+  }
+  const d = castState.device;
+  if (action === 'play') { await soap(d, 'Play', { InstanceID: 0, Speed: 1 }); castState.playing = true; }
+  else if (action === 'pause') { await soap(d, 'Pause', { InstanceID: 0 }); castState.playing = false; }
+  else if (action === 'seek') {
+    await soap(d, 'Seek', { InstanceID: 0, Unit: 'REL_TIME',
+      Target: formatTime((value || 0) * 1000) });
+  } else if (action === 'stop') {
+    try { await soap(d, 'Stop', { InstanceID: 0 }); } catch {}
+    castState.server.stop(); castState = null;
+    return { ok: true, stopped: true };
+  }
+  return { ok: true, playing: castState ? castState.playing : false };
+}
+async function status() {
+  if (!castState) return { active: false };
+  if (castState.cc) {
+    const cc = castState.cc;
+    cc.requestStatus();
+    await new Promise((r) => setTimeout(r, 350));
+    if (cc.playerState) castState.playing = cc.isPlaying();
+    return { active: true, device: castState.device.name, kind: 'chromecast',
+      title: castState.title, playing: castState.playing,
+      position: cc.currentTimeSec, duration: cc.durationSec,
+      state: cc.playerState, volume: cc.volumeLevel };
+  }
+  let position = -1; let duration = -1; let state = '';
+  try {
+    const r = await soap(castState.device, 'GetPositionInfo', { InstanceID: 0 });
+    position = parseTime(tagText(r, 'RelTime')) / 1000;
+    duration = parseTime(tagText(r, 'TrackDuration')) / 1000;
+  } catch {}
+  try {
+    const r = await soap(castState.device, 'GetTransportInfo', { InstanceID: 0 });
+    state = (tagText(r, 'CurrentTransportState') || '').trim();
+    if (state === 'PLAYING') castState.playing = true;
+    else if (state === 'PAUSED_PLAYBACK') castState.playing = false;
+  } catch {}
+  return { active: true, device: castState.device.name, title: castState.title,
+    playing: castState.playing, position, duration, state };
+}
+function stopAll() {
+  if (castState) {
+    if (castState.cc) try { castState.cc.disconnect(); } catch {}
+    castState.server.stop(); castState = null;
+  }
+}
+async function discover(timeoutMs) {
+  const [cc, dlna] = await Promise.all([
+    discoverChromecast(timeoutMs || 3500).catch(() => []),
+    discoverDlna(timeoutMs || 3500).catch(() => []),
+  ]);
+  return [...cc, ...dlna];
+}
+
+
+/* ================= 크롬캐스트 (mDNS + Cast 프로토콜 자체 구현) ================= */
+const CC_NS = {
+  connection: 'urn:x-cast:com.google.cast.tp.connection',
+  heartbeat: 'urn:x-cast:com.google.cast.tp.heartbeat',
+  receiver: 'urn:x-cast:com.google.cast.receiver',
+  media: 'urn:x-cast:com.google.cast.media',
+};
+function ccVarint(v) {
+  const bytes = [];
+  let n = v >>> 0;
+  while (true) {
+    const cur = n & 0x7f; n >>>= 7;
+    if (!n) { bytes.push(cur); break; }
+    bytes.push(cur | 0x80);
+  }
+  return Buffer.from(bytes);
+}
+function ccStringField(field, s) {
+  const data = Buffer.from(String(s == null ? '' : s), 'utf8');
+  return Buffer.concat([ccVarint((field << 3) | 2), ccVarint(data.length), data]);
+}
+function ccEncode(source, dest, ns, payload) {
+  const body = Buffer.concat([
+    Buffer.from([0x08, 0x00]),
+    ccStringField(2, source), ccStringField(3, dest), ccStringField(4, ns),
+    Buffer.from([0x28, 0x00]), ccStringField(6, payload || ''),
+  ]);
+  const hdr = Buffer.alloc(4); hdr.writeUInt32BE(body.length, 0);
+  return Buffer.concat([hdr, body]);
+}
+function ccDecode(buf) {
+  const m = { source: '', dest: '', ns: '', payload: '' };
+  let pos = 0;
+  const readVarint = () => {
+    let v = 0; let shift = 0;
+    while (pos < buf.length) {
+      const cur = buf[pos++];
+      v |= (cur & 0x7f) << shift;
+      if (!(cur & 0x80)) break;
+      shift += 7;
+    }
+    return v >>> 0;
+  };
+  while (pos < buf.length) {
+    const tag = readVarint();
+    const field = tag >>> 3; const wire = tag & 7;
+    if (wire === 0) readVarint();
+    else if (wire === 2) {
+      const len = readVarint();
+      if (pos + len > buf.length) break;
+      const s = buf.slice(pos, pos + len).toString('utf8');
+      pos += len;
+      if (field === 2) m.source = s;
+      else if (field === 3) m.dest = s;
+      else if (field === 4) m.ns = s;
+      else if (field === 6) m.payload = s;
+    } else if (wire === 1) pos += 8;
+    else if (wire === 5) pos += 4;
+    else break;
+  }
+  return m;
+}
+function ccBuildLoad(requestId, url, mime, title, subtitleUrl, startSec, durationSec) {
+  const media = {
+    contentId: url, contentType: mime || 'video/mp4', streamType: 'BUFFERED',
+    metadata: { type: 0, title: title || '' },
+  };
+  if (durationSec > 0) media.duration = durationSec;
+  const req = { type: 'LOAD', requestId, autoplay: true, media };
+  if (startSec > 1) req.currentTime = startSec;
+  if (subtitleUrl) {
+    req.activeTrackIds = [1];
+    media.tracks = [{ trackId: 1, type: 'TEXT', trackContentId: subtitleUrl,
+      trackContentType: 'text/vtt', subtype: 'SUBTITLES', name: '한국어',
+      language: 'ko' }];
+    media.textTrackStyle = { backgroundColor: '#00000000', edgeType: 'OUTLINE',
+      edgeColor: '#000000FF', fontScale: 1.0 };
+  }
+  return JSON.stringify(req);
+}
+class ChromecastClient {
+  constructor(device) {
+    this.device = device; this.open = false; this.transportId = null;
+    this.sessionId = null; this.mediaSessionId = 0; this.requestSeq = 1;
+    this.playerState = ''; this.currentTimeSec = -1; this.durationSec = -1;
+    this.volumeLevel = -1; this.lastError = ''; this.buf = Buffer.alloc(0);
+    this.waiters = [];
+  }
+  connect() {
+    return new Promise((resolve, reject) => {
+      const sock = tls.connect({
+        host: this.device.host, port: this.device.port || 8009,
+        rejectUnauthorized: false, timeout: 8000,
+      }, () => {
+        this.open = true;
+        this.send('receiver-0', CC_NS.connection, '{"type":"CONNECT"}')
+          .then(resolve, reject);
+        this.heartbeat = setInterval(() => {
+          this.send('receiver-0', CC_NS.heartbeat, '{"type":"PING"}').catch(() => {});
+        }, 5000);
+      });
+      this.sock = sock;
+      sock.on('data', (chunk) => this.onData(chunk));
+      sock.on('error', (e) => {
+        if (!this.open) reject(new Error('TV에 연결하지 못했어요. (' + e.message + ')'));
+        this.open = false; this.notify();
+      });
+      sock.on('close', () => { this.open = false; this.notify(); });
+      sock.on('timeout', () => { sock.destroy(); });
+    });
+  }
+  send(dest, ns, payload) {
+    if (!this.open || !this.sock) return Promise.reject(new Error('TV 연결이 끊겼어요.'));
+    return new Promise((resolve, reject) => {
+      this.sock.write(ccEncode('sender-0', dest, ns, payload),
+        (e) => (e ? reject(e) : resolve()));
+    });
+  }
+  onData(chunk) {
+    this.buf = Buffer.concat([this.buf, chunk]);
+    while (this.buf.length >= 4) {
+      const len = this.buf.readUInt32BE(0);
+      if (len <= 0 || len > 1024 * 1024) { this.buf = Buffer.alloc(0); return; }
+      if (this.buf.length < 4 + len) return;
+      const body = this.buf.slice(4, 4 + len);
+      this.buf = this.buf.slice(4 + len);
+      this.onMessage(ccDecode(body));
+    }
+  }
+  onMessage(m) {
+    let p = {};
+    try { p = JSON.parse(m.payload || '{}'); } catch {}
+    if (m.ns === CC_NS.heartbeat) {
+      if (p.type === 'PING')
+        this.send('receiver-0', CC_NS.heartbeat, '{"type":"PONG"}').catch(() => {});
+      return;
+    }
+    if (m.ns === CC_NS.receiver && p.type === 'RECEIVER_STATUS' && p.status) {
+      const app = (p.status.applications || [])[0];
+      if (app) {
+        if (app.transportId) this.transportId = app.transportId;
+        if (app.sessionId) this.sessionId = app.sessionId;
+      }
+      if (p.status.volume && typeof p.status.volume.level === 'number')
+        this.volumeLevel = p.status.volume.level;
+    }
+    if (m.ns === CC_NS.media) {
+      if (p.type === 'MEDIA_STATUS' && p.status && p.status[0]) {
+        const st = p.status[0];
+        if (st.playerState) this.playerState = st.playerState;
+        if (typeof st.currentTime === 'number') this.currentTimeSec = st.currentTime;
+        if (st.media && typeof st.media.duration === 'number')
+          this.durationSec = st.media.duration;
+        if (st.mediaSessionId) this.mediaSessionId = st.mediaSessionId;
+        if (st.volume && typeof st.volume.level === 'number')
+          this.volumeLevel = st.volume.level;
+      } else if (['LOAD_FAILED', 'LOAD_CANCELLED', 'INVALID_REQUEST',
+        'INVALID_PLAYER_STATE'].includes(p.type)) {
+        this.lastError = p.type + (p.reason ? ' ' + p.reason : '');
+      }
+    }
+    this.notify();
+  }
+  notify() { this.waiters.splice(0).forEach((w) => w()); }
+  waitFor(cond, timeoutMs) {
+    return new Promise((resolve) => {
+      const end = Date.now() + timeoutMs;
+      const check = () => {
+        if (cond()) { resolve(true); return; }
+        if (Date.now() >= end || !this.open) { resolve(cond()); return; }
+        this.waiters.push(() => setTimeout(check, 30));
+        setTimeout(check, 400);
+      };
+      check();
+    });
+  }
+  async launch() {
+    if (!this.open) await this.connect();
+    this.transportId = null;
+    await this.send('receiver-0', CC_NS.receiver, JSON.stringify({
+      type: 'LAUNCH', appId: 'CC1AD845', requestId: this.requestSeq++ }));
+    const ok = await this.waitFor(() => !!this.transportId, 20000);
+    if (!ok) throw new Error('TV 수신기가 응답하지 않아요. TV 전원과 같은 Wi-Fi인지 확인해 주세요.');
+    await this.send(this.transportId, CC_NS.connection, '{"type":"CONNECT"}');
+  }
+  async load(url, mime, title, subtitleUrl, startSec, durationSec) {
+    if (!this.transportId) await this.launch();
+    this.lastError = ''; this.playerState = '';
+    if (durationSec > 0) this.durationSec = durationSec;
+    await this.send(this.transportId, CC_NS.media,
+      ccBuildLoad(this.requestSeq++, url, mime, title, subtitleUrl, startSec, durationSec));
+    const ok = await this.waitFor(() =>
+      ['PLAYING', 'BUFFERING', 'PAUSED'].includes(this.playerState) || !!this.lastError,
+      30000);
+    if (this.lastError)
+      throw new Error('TV가 재생을 거부했어요. (' + this.lastError + ') 코덱이 TV와 안 맞을 수 있어요.');
+    if (!ok) throw new Error('TV 재생 시작이 확인되지 않아요. 잠시 뒤 다시 시도해 주세요.');
+  }
+  mediaCmd(obj) {
+    obj.mediaSessionId = this.mediaSessionId;
+    obj.requestId = this.requestSeq++;
+    return this.send(this.transportId, CC_NS.media, JSON.stringify(obj));
+  }
+  play() { return this.mediaCmd({ type: 'PLAY' }); }
+  pause() { return this.mediaCmd({ type: 'PAUSE' }); }
+  seek(sec) {
+    this.currentTimeSec = Math.max(0, sec);
+    return this.mediaCmd({ type: 'SEEK', currentTime: Math.max(0, sec),
+      resumeState: 'PLAYBACK_START' });
+  }
+  setVolume(level) {
+    const lv = Math.max(0, Math.min(1, level));
+    this.volumeLevel = lv;
+    return this.send('receiver-0', CC_NS.receiver, JSON.stringify({
+      type: 'SET_VOLUME', volume: { level: lv }, requestId: this.requestSeq++ }));
+  }
+  requestStatus() {
+    if (!this.open) return;
+    this.send(this.transportId || 'receiver-0', CC_NS.media,
+      JSON.stringify({ type: 'GET_STATUS', requestId: this.requestSeq++ })).catch(() => {});
+    this.send('receiver-0', CC_NS.receiver,
+      JSON.stringify({ type: 'GET_STATUS', requestId: this.requestSeq++ })).catch(() => {});
+  }
+  isPlaying() { return this.playerState === 'PLAYING' || this.playerState === 'BUFFERING'; }
+  disconnect() {
+    try {
+      if (this.open && this.sessionId)
+        this.send('receiver-0', CC_NS.receiver, JSON.stringify({
+          type: 'STOP', sessionId: this.sessionId,
+          requestId: this.requestSeq++ })).catch(() => {});
+      if (this.open)
+        this.send('receiver-0', CC_NS.connection, '{"type":"CLOSE"}').catch(() => {});
+    } catch {}
+    this.open = false;
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    try { if (this.sock) this.sock.destroy(); } catch {}
+  }
+}
+
+/* mDNS(_googlecast._tcp) 탐색: DNS 패킷 직접 구성/파싱 */
+function mdnsQuery(name) {
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0, 0); header.writeUInt16BE(0, 2);
+  header.writeUInt16BE(1, 4);
+  const labels = name.split('.').filter(Boolean).map((l) => {
+    const b = Buffer.from(l, 'utf8');
+    return Buffer.concat([Buffer.from([b.length]), b]);
+  });
+  const tail = Buffer.alloc(5);
+  tail.writeUInt16BE(12, 1); // PTR
+  tail.writeUInt16BE(1, 3);  // IN
+  return Buffer.concat([header, ...labels, tail]);
+}
+function mdnsName(buf, offset) {
+  const labels = [];
+  let pos = offset; let jumped = false; let endPos = offset;
+  for (let guard = 0; guard < 32; guard++) {
+    if (pos >= buf.length) break;
+    const len = buf[pos];
+    if (len === 0) { if (!jumped) endPos = pos + 1; break; }
+    if ((len & 0xc0) === 0xc0) {
+      if (!jumped) endPos = pos + 2;
+      pos = ((len & 0x3f) << 8) | buf[pos + 1];
+      jumped = true;
+      continue;
+    }
+    labels.push(buf.slice(pos + 1, pos + 1 + len).toString('utf8'));
+    pos += 1 + len;
+    if (!jumped) endPos = pos;
+  }
+  return { name: labels.join('.'), end: endPos };
+}
+function parseMdns(buf) {
+  if (!buf || buf.length < 12) return [];
+  const qd = buf.readUInt16BE(4);
+  const counts = [buf.readUInt16BE(6), buf.readUInt16BE(8), buf.readUInt16BE(10)];
+  let pos = 12;
+  for (let i = 0; i < qd; i++) {
+    pos = mdnsName(buf, pos).end + 4;
+  }
+  const records = [];
+  for (const count of counts) {
+    for (let i = 0; i < count && pos + 10 <= buf.length; i++) {
+      const nm = mdnsName(buf, pos); pos = nm.end;
+      const type = buf.readUInt16BE(pos);
+      const rdlen = buf.readUInt16BE(pos + 8);
+      const rdata = pos + 10;
+      const rec = { name: nm.name, type };
+      if (type === 12) rec.ptr = mdnsName(buf, rdata).name;
+      else if (type === 33 && rdlen >= 7) {
+        rec.port = buf.readUInt16BE(rdata + 4);
+        rec.target = mdnsName(buf, rdata + 6).name;
+      } else if (type === 16) {
+        rec.txt = {};
+        let p = rdata;
+        while (p < rdata + rdlen) {
+          const l = buf[p];
+          const kv = buf.slice(p + 1, p + 1 + l).toString('utf8');
+          const eq = kv.indexOf('=');
+          if (eq > 0) rec.txt[kv.slice(0, eq)] = kv.slice(eq + 1);
+          p += 1 + l;
+        }
+      } else if (type === 1 && rdlen === 4) {
+        rec.address = [...buf.slice(rdata, rdata + 4)].join('.');
+      }
+      records.push(rec);
+      pos = rdata + rdlen;
+    }
+  }
+  return records;
+}
+function discoverChromecast(timeoutMs) {
+  return new Promise((resolve) => {
+    const instances = new Map(); // instance -> {name, host, port, target}
+    const addresses = new Map(); // hostname -> ip
+    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let done = false;
+    const finish = () => {
+      if (done) return; done = true;
+      try { sock.close(); } catch {}
+      const out = [];
+      for (const inst of instances.values()) {
+        const host = inst.host || addresses.get(inst.target);
+        if (!host) continue;
+        out.push({ kind: 'chromecast', name: inst.name || inst.instance,
+          host, port: inst.port || 8009 });
+      }
+      resolve(out);
+    };
+    sock.on('error', finish);
+    sock.on('message', (msg, rinfo) => {
+      let records;
+      try { records = parseMdns(msg); } catch { return; }
+      for (const r of records) {
+        if (r.type === 1 && r.address) addresses.set(r.name, r.address);
+        if (r.type === 12 && r.ptr && r.ptr.includes('_googlecast')) {
+          if (!instances.has(r.ptr)) instances.set(r.ptr, { instance: r.ptr });
+        }
+        if (r.type === 33 && r.name.includes('_googlecast')) {
+          const inst = instances.get(r.name) || { instance: r.name };
+          inst.port = r.port; inst.target = r.target;
+          instances.set(r.name, inst);
+        }
+        if (r.type === 16 && r.name.includes('_googlecast') && r.txt) {
+          const inst = instances.get(r.name) || { instance: r.name };
+          if (r.txt.fn) inst.name = r.txt.fn;
+          instances.set(r.name, inst);
+        }
+      }
+      // 응답 송신 주소도 후보로 기록(같은 기기일 때)
+      for (const inst of instances.values())
+        if (!inst.host && inst.target && addresses.has(inst.target))
+          inst.host = addresses.get(inst.target);
+      void rinfo;
+    });
+    sock.bind(0, () => {
+      try { sock.setMulticastTTL(255); } catch {}
+      const q = mdnsQuery('_googlecast._tcp.local');
+      sock.send(q, 5353, '224.0.0.251', () => {});
+      setTimeout(() => { try { sock.send(q, 5353, '224.0.0.251', () => {}); } catch {} }, 1200);
+    });
+    setTimeout(finish, timeoutMs || 3500);
+  });
+}
+
+module.exports = {
+  discover, startCast, control, status, stopAll,
+  _test: { buildSearch, parseSsdpHeaders, parseDescription, buildSoap,
+    buildMetadata, formatTime, parseTime, parseRange, cuesToSrt, cuesToVtt,
+    parseSmi, mimeOf, MediaServer, soap, ccEncode, ccDecode, ccBuildLoad,
+    mdnsQuery, parseMdns, ChromecastClient, discoverChromecast },
+};

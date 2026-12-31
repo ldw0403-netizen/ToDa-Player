@@ -70,7 +70,8 @@ const { searchFirstPage, fetchNextPage, searchYouTubeVideos, YT_USER_AGENT, YT_A
 const { nasConnect } = require('./nas');
 // 자막 싱크 자동수정 코어(에너지 VAD + 오프셋/드리프트 추정)
 const subtitleSync = require('./subtitle-sync');
-const aiCtx = require('./ai-context'); // v1.8.3 맥락 번역 분류·프롬프트·가사 순위 공용 로직
+const aiCtx = require('./ai-context');
+const dlnaCast = require('./cast'); // DLNA 네트워크 전송(표준 방식 자체 구현) // v1.8.3 맥락 번역 분류·프롬프트·가사 순위 공용 로직
 
 
 /* NAS 릴레이 세션 레지스트리: 자격증명·쿠키는 메인 프로세스에만 둔다(재생목록·localStorage 미노출).
@@ -1301,6 +1302,24 @@ app.on('before-quit', stopMpv);
 
 /* v1.6.4 스크린샷 즉시 저장: 렌더러 PNG 바이트를 다운로드/ToDaPlayer에 바로 쓴다.
    브라우저 다운로드 매니저를 거치지 않아 2~3초 지연이 사라진다. */
+/* DLNA 네트워크 전송: 탐색·전송·제어는 메인 프로세스 cast.js가 맡는다.
+   자격증명은 NAS 릴레이 세션 안에만 있고 TV에는 토큰 주소만 보인다. */
+ipcMain.handle('cast:discover', async () => {
+  try { return { ok: true, devices: await dlnaCast.discover(3500) }; }
+  catch (e) { return { ok: false, error: String(e && e.message || e), devices: [] }; }
+});
+ipcMain.handle('cast:start', async (_e, device, payload) => {
+  try { return await dlnaCast.startCast(device, payload || {}); }
+  catch (e) { todaLogLine('[cast] start fail ' + (e && e.message || e));
+    return { ok: false, error: String(e && e.message || e) }; }
+});
+ipcMain.handle('cast:control', async (_e, action, value) => {
+  try { return await dlnaCast.control(action, value); }
+  catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+});
+ipcMain.handle('cast:status', async () => {
+  try { return await dlnaCast.status(); } catch { return { active: false }; }
+});
 ipcMain.handle('screenshot:save', (_e, name, bytes) => {
   try {
     const safe = String(name || 'toda-shot.png').replace(/[^\w.-]/g, '_');
@@ -2615,7 +2634,7 @@ ipcMain.handle('lyrics:find', async (_e, payload) => {
     const title0 = String((payload && payload.title) || '').trim();
     const duration = Number(payload && payload.duration) || 0;
     if (!title0) return { ok: false, cues: [] };
-    const headers = { 'User-Agent': 'ToDaPlayer/1.9.4 (https://github.com/ldw0403-netizen/ToDa-Player)' };
+    const headers = { 'User-Agent': 'ToDaPlayer/1.9.5 (https://github.com/ldw0403-netizen/ToDa-Player)' };
     // 제목 정리: (feat. ..), [OST], - Remaster 등 검색을 방해하는 꼬리 제거
     const clean = (s) => String(s || '')
       .replace(/\((?:feat\.?|featuring|with)[^)]*\)/gi, '')

@@ -102,7 +102,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity implements MPVLib.EventObserver {
-    private static final String VERSION = "1.9.4";
+    private static final String VERSION = "1.9.5";
     private static final int REQ_VIDEO = 10, REQ_SUBTITLE = 11, REQ_AUDIO = 12, REQ_FOLDER = 13,
             REQ_MORNYE = 14, REQ_SAVE_AI = 16, REQ_SAVE_OS = 17, REQ_LOG = 18, REQ_SUB_FOLDER = 19, REQ_BOOK = 20,
             REQ_AUDIO_FOLDER = 21, REQ_WIDGET_MORNYE = 22, REQ_WIDGET_MUSIC = 23;
@@ -212,6 +212,18 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private String currentUaKind = "";
     private final java.util.concurrent.Semaphore relaySem = new java.util.concurrent.Semaphore(8);
     private String ytLastError = ""; private long abLoopA = -1;
+    // DLNA 네트워크 전송 상태. castDevice가 있으면 하단 재생/탐색이 TV를 제어한다.
+    private volatile DlnaCast.Device castDevice = null;
+    private volatile Chromecast.Device castCcDevice = null;
+    private volatile Chromecast castCc = null;
+    private boolean isCasting() { return castDevice != null || castCcDevice != null; }
+    private String castName() {
+        if (castCcDevice != null) return castCcDevice.name;
+        return castDevice != null ? castDevice.name : "";
+    }
+    private DlnaCast.MediaServer castServer = null;
+    private volatile boolean castPlaying = false;
+    private ImageButton castBtn = null;
     private String eqFilter = "", normFilter = ""; private Button dlChip; private Button dlBadge; private final ExecutorService thumbBg = Executors.newFixedThreadPool(4);
     static class DlTask { long id; String title, kind, status = "진행 중", saved = "", error = "";
         volatile long done = 0, total = -1; volatile boolean cancelled = false, finished = false;
@@ -396,6 +408,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             case "note": c.drawCircle(38*u,72*u,11*u,paint); c.drawCircle(72*u,66*u,11*u,paint);
                 paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(7*u); paint.setStrokeCap(Paint.Cap.ROUND);
                 c.drawLine(49*u,72*u,49*u,28*u,paint); c.drawLine(83*u,66*u,83*u,22*u,paint); c.drawLine(49*u,28*u,83*u,22*u,paint); break;
+            case "cast": // TV + 전송 파동
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(7*u); paint.setStrokeJoin(Paint.Join.ROUND);
+                c.drawRoundRect(30*u,24*u,86*u,72*u,7*u,7*u,paint);
+                c.drawArc(new android.graphics.RectF(6*u,44*u,46*u,84*u),-90,90,false,paint);
+                c.drawArc(new android.graphics.RectF(16*u,54*u,46*u,84*u),-90,90,false,paint);
+                paint.setStyle(Paint.Style.FILL); c.drawCircle(22*u,78*u,6*u,paint); break;
             case "gear": { // 설정 기어: 이빨 8개 + 몸통 원 + 가운데 구멍
                 for (int i=0;i<8;i++){ c.save(); c.rotate(i*45, 50*u, 50*u);
                     c.drawRoundRect(43*u,14*u,57*u,32*u,4*u,4*u,paint); c.restore(); }
@@ -935,6 +953,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         Button ccBtn = btn("CC"); ccBtn.setTypeface(Typeface.DEFAULT_BOLD); ccBtn.setTextColor(Color.WHITE); ccBtn.setTextSize(13);
         ccBtn.setBackground(rounded(Color.argb(70,0,0,0), 18, Color.argb(120,255,255,255)));
         ccBtn.setOnClickListener(v -> showSubtitleSettings()); topBar.addView(ccBtn, new LinearLayout.LayoutParams(dp(46), dp(36)));
+        castBtn = iconBtn("cast", Color.WHITE);
+        castBtn.setContentDescription("TV로 전송");
+        castBtn.setOnClickListener(v -> showCast());
+        topBar.addView(castBtn, new LinearLayout.LayoutParams(dp(48), dp(46)));
         ImageButton listBtn = iconBtn("list", Color.WHITE);
         listBtn.setOnClickListener(v -> showListMenu()); topBar.addView(listBtn, new LinearLayout.LayoutParams(dp(48), dp(46)));
         ImageButton gearTop = iconBtn("gear", Color.WHITE);
@@ -1270,7 +1292,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 try { MPVLib.INSTANCE.setPropertyString("vo", "null"); MPVLib.INSTANCE.setOptionString("force-window", "no"); MPVLib.INSTANCE.detachSurface(); } catch (Throwable ignored) {} }
         });
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int p, boolean fromUser) { if (fromUser && durationMs > 0) MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(durationMs * p / 1000000.0), "absolute"}); }
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) { if (!fromUser || durationMs <= 0) return;
+                if (isCasting()) castSeekTo(durationMs * p / 1000);
+                else MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(durationMs * p / 1000000.0), "absolute"}); }
             public void onStartTrackingTouch(SeekBar s) {} public void onStopTrackingTouch(SeekBar s) {}
         });
         applyAspect(); applyDecoding(); applyHdrUpscale(); applyAudioMode();
@@ -2794,10 +2818,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         super.onBackPressed();
     }
     @Override protected void onPause() { saveResume(); super.onPause(); }
-    private void stopPlayback() { exitImmersive(); wantPlay = false; stopPlaybackService(); invalidateYouTubePlayback("stop"); hideRotationCoverNow(); saveResume(); if (prefs.getBoolean("screenLock", false)) setLock(false); if (mpvReady) try { MPVLib.INSTANCE.setPropertyBoolean("pause", true); } catch (Throwable ignored) {} currentPath = ""; title.setText("동영상을 선택하세요"); subtitle.setText("");
+    private void stopPlayback() { stopCast(false); exitImmersive(); wantPlay = false; stopPlaybackService(); invalidateYouTubePlayback("stop"); hideRotationCoverNow(); saveResume(); if (prefs.getBoolean("screenLock", false)) setLock(false); if (mpvReady) try { MPVLib.INSTANCE.setPropertyBoolean("pause", true); } catch (Throwable ignored) {} currentPath = ""; title.setText("동영상을 선택하세요"); subtitle.setText("");
         homeVisible = true; homeView.setVisibility(View.VISIBLE); fabBtn.setVisibility(View.VISIBLE); if (musicFab != null) musicFab.setVisibility(View.VISIBLE);
         topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE); refreshSideList(); syncWidgetIdle(); }
-    private void toggle() { if (!mpvReady) { toast("재생 엔진이 준비되지 않았어요."); return; }
+    private void toggle() { if (isCasting()) { castToggle(); return; }
+        if (!mpvReady) { toast("재생 엔진이 준비되지 않았어요."); return; }
         // 파일이 안 잡힌 채 멈춰 있으면 cycle pause가 무반응이다. 다시 연다.
         if (durationMs <= 0 && currentItem != null && !currentPath.isEmpty()
                 && System.currentTimeMillis() - loadStartMs > 4000) {
@@ -2816,7 +2841,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         wantPlay = paused;
         try { MPVLib.INSTANCE.setPropertyBoolean("pause", !wantPlay); } catch (Throwable ignored) {}
         paused = !wantPlay; setPlayIcon(); updatePlaybackService(); }
-    private void seekBy(int ms) { if (!mpvReady) return; try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(ms / 1000.0), "relative"}); } catch (Throwable ignored) {} }
+    private void seekBy(int ms) { if (isCasting()) { castSeekTo(Math.max(0, positionMs + ms)); return; }
+        if (!mpvReady) return; try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(ms / 1000.0), "relative"}); } catch (Throwable ignored) {} }
     private void setSpeed(double s) { speed = Math.max(0.25, Math.min(4, Math.round(s * 4) / 4.0)); MPVLib.INSTANCE.setPropertyDouble("speed", speed); speedLabel.setText((speed == (int) speed ? String.valueOf((int) speed) : String.valueOf(speed)) + "x"); }
     private void setSubDelay(double d) { subDelay = Math.round(d * 10) / 10.0; prefs.edit().putFloat("subtitleDelay", (float) subDelay).apply();
         try { if (mpvReady) MPVLib.INSTANCE.setPropertyDouble("sub-delay", subDelay); } catch (Throwable ignored) {}
@@ -4399,6 +4425,550 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             toast("배터리 설정 화면을 열지 못했어요. 설정 > 앱 > ToDa Player > 배터리에서 제한 없음을 고르세요.");
         }
     }
+
+    // ---------- DLNA 네트워크 전송 (TV 캐스트) ----------
+    // 공개 표준(SSDP + AVTransport)만으로 새로 구현한 DlnaCast를 쓴다.
+    private void showCast() {
+        keepPlaying();
+        if (isCasting()) { showCastControl(); return; }
+        if (currentPath == null || currentPath.isEmpty() || homeVisible) {
+            toast("먼저 영상을 재생한 뒤 전송을 눌러 주세요."); return;
+        }
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(6), dp(2), dp(6), dp(4));
+        TextView status = new TextView(this);
+        status.setText("같은 Wi-Fi에서 TV를 찾는 중…");
+        status.setTextColor(mutedColor()); status.setTextSize(14);
+        status.setPadding(dp(6), dp(6), dp(6), dp(10));
+        box.addView(status);
+        LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
+        box.addView(list);
+        Button refresh = btn("다시 찾기"); refresh.setTextSize(14);
+        refresh.setTextColor(textColor());
+        refresh.setBackground(rounded(cardColor(), 14, borderColor()));
+        box.addView(refresh, new LinearLayout.LayoutParams(-1, dp(46)));
+        Dialog[] dlg = new Dialog[1];
+        Runnable search = () -> {
+            status.setText("같은 Wi-Fi에서 TV를 찾는 중…");
+            list.removeAllViews();
+            final List<Chromecast.Device> ccFound =
+                Collections.synchronizedList(new ArrayList<>());
+            final List<DlnaCast.Device> dlnaFound =
+                Collections.synchronizedList(new ArrayList<>());
+            final boolean[] rendered = {false};
+            // 크롬캐스트 탐색: Android NSD(_googlecast._tcp)
+            android.net.nsd.NsdManager nsd = null;
+            android.net.nsd.NsdManager.DiscoveryListener[] dl =
+                new android.net.nsd.NsdManager.DiscoveryListener[1];
+            try {
+                nsd = (android.net.nsd.NsdManager) getSystemService(NSD_SERVICE);
+                final android.net.nsd.NsdManager nsdF = nsd;
+                final java.util.Queue<android.net.nsd.NsdServiceInfo> resolveQ =
+                    new java.util.concurrent.ConcurrentLinkedQueue<>();
+                final boolean[] resolving = {false};
+                Runnable[] resolveNext = new Runnable[1];
+                resolveNext[0] = () -> {
+                    android.net.nsd.NsdServiceInfo info = resolveQ.poll();
+                    if (info == null) { resolving[0] = false; return; }
+                    resolving[0] = true;
+                    try {
+                        nsdF.resolveService(info, new android.net.nsd.NsdManager.ResolveListener() {
+                            public void onResolveFailed(android.net.nsd.NsdServiceInfo i, int e) {
+                                resolveNext[0].run();
+                            }
+                            public void onServiceResolved(android.net.nsd.NsdServiceInfo i) {
+                                try {
+                                    String friendly = null;
+                                    Map<String, byte[]> attrs = i.getAttributes();
+                                    if (attrs != null && attrs.containsKey("fn")
+                                            && attrs.get("fn") != null)
+                                        friendly = new String(attrs.get("fn"), "UTF-8");
+                                    if (friendly == null || friendly.isEmpty())
+                                        friendly = i.getServiceName();
+                                    if (i.getHost() != null) {
+                                        Chromecast.Device d = new Chromecast.Device(
+                                            friendly, i.getHost().getHostAddress(), i.getPort());
+                                        synchronized (ccFound) {
+                                            boolean dup = false;
+                                            for (Chromecast.Device x : ccFound)
+                                                if (x.host.equals(d.host)) dup = true;
+                                            if (!dup) ccFound.add(d);
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                                resolveNext[0].run();
+                            }
+                        });
+                    } catch (Throwable t) { resolveNext[0].run(); }
+                };
+                dl[0] = new android.net.nsd.NsdManager.DiscoveryListener() {
+                    public void onDiscoveryStarted(String t) {}
+                    public void onDiscoveryStopped(String t) {}
+                    public void onStartDiscoveryFailed(String t, int e) {}
+                    public void onStopDiscoveryFailed(String t, int e) {}
+                    public void onServiceLost(android.net.nsd.NsdServiceInfo i) {}
+                    public void onServiceFound(android.net.nsd.NsdServiceInfo i) {
+                        if (i.getServiceType() != null
+                                && i.getServiceType().contains("_googlecast")) {
+                            resolveQ.add(i);
+                            if (!resolving[0]) resolveNext[0].run();
+                        }
+                    }
+                };
+                nsd.discoverServices("_googlecast._tcp",
+                    android.net.nsd.NsdManager.PROTOCOL_DNS_SD, dl[0]);
+            } catch (Throwable ignored) {}
+            final android.net.nsd.NsdManager nsdRef = nsd;
+            // DLNA 탐색(보조)
+            bg.execute(() -> {
+                android.net.wifi.WifiManager.MulticastLock lock = null;
+                try {
+                    android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                        getApplicationContext().getSystemService(WIFI_SERVICE);
+                    if (wm != null) {
+                        lock = wm.createMulticastLock("toda-cast");
+                        lock.setReferenceCounted(false); lock.acquire();
+                    }
+                    dlnaFound.addAll(DlnaCast.discover(3200));
+                } catch (Throwable ignored) {}
+                finally { if (lock != null) try { lock.release(); } catch (Throwable ignored) {} }
+            });
+            handler.postDelayed(() -> {
+                if (nsdRef != null && dl[0] != null)
+                    try { nsdRef.stopServiceDiscovery(dl[0]); } catch (Throwable ignored) {}
+                if (rendered[0]) return; rendered[0] = true;
+                if (dlg[0] == null || !dlg[0].isShowing()) return;
+                list.removeAllViews();
+                if (ccFound.isEmpty() && dlnaFound.isEmpty()) {
+                    status.setText("찾은 기기가 없어요. TV 전원과 같은 Wi-Fi인지 확인해 주세요.");
+                    return;
+                }
+                status.setText("전송할 기기를 고르세요.");
+                for (Chromecast.Device d : new ArrayList<>(ccFound)) {
+                    Button row = btn("📺  " + d.name + "  · 크롬캐스트");
+                    row.setTextSize(16); row.setTypeface(Typeface.DEFAULT_BOLD);
+                    row.setTextColor(textColor()); row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(16), 0, dp(16), 0);
+                    row.setBackground(rounded(cardColor(), 14, borderColor()));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
+                    lp.bottomMargin = dp(8);
+                    row.setOnClickListener(v -> {
+                        if (dlg[0] != null) dlg[0].dismiss();
+                        startCastCc(d);
+                    });
+                    list.addView(row, lp);
+                }
+                for (DlnaCast.Device d : new ArrayList<>(dlnaFound)) {
+                    Button row = btn("📺  " + d.name + "  · DLNA");
+                    row.setTextSize(16); row.setTypeface(Typeface.DEFAULT_BOLD);
+                    row.setTextColor(textColor()); row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(16), 0, dp(16), 0);
+                    row.setBackground(rounded(cardColor(), 14, borderColor()));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
+                    lp.bottomMargin = dp(8);
+                    row.setOnClickListener(v -> {
+                        if (dlg[0] != null) dlg[0].dismiss();
+                        startCast(d);
+                    });
+                    list.addView(row, lp);
+                }
+            }, 3800);
+        };
+        refresh.setOnClickListener(v -> search.run());
+        dlg[0] = pretty().setTitle("전송 대상").setView(box)
+            .setNegativeButton("닫기", null).show();
+        search.run();
+    }
+
+    private String fmtTime(long ms) {
+        long sec = Math.max(0, ms / 1000);
+        return String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60);
+    }
+    private void showCastControl() {
+        keepPlaying();
+        if (!isCasting()) return;
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(6), dp(2), dp(6), dp(4));
+        TextView info = new TextView(this);
+        info.setText("📺 " + castName() + " 전송 중"
+            + (castCcDevice != null ? " · 크롬캐스트" : " · DLNA")
+            + "\n지금 재생 중: " + currentTitle
+            + "\n" + fmtTime(positionMs) + " / "
+            + (durationMs > 0 ? fmtTime(durationMs) : "--:--"));
+        info.setTextColor(textColor()); info.setTextSize(15);
+        info.setPadding(dp(6), dp(6), dp(6), dp(12));
+        box.addView(info);
+        Dialog[] dlg = new Dialog[1];
+        // 탐색·재생 행
+        LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER);
+        String[] labels = {"-10초", castPlaying ? "일시정지" : "재생", "+10초"};
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            Button b = btn(labels[i]); b.setTextSize(15);
+            b.setTypeface(Typeface.DEFAULT_BOLD); b.setTextColor(textColor());
+            b.setBackground(rounded(cardColor(), 14, borderColor()));
+            b.setOnClickListener(v -> {
+                if (idx == 0) castSeekTo(Math.max(0, positionMs - 10000));
+                else if (idx == 1) { castToggle();
+                    b.setText(castPlaying ? "일시정지" : "재생"); }
+                else castSeekTo(positionMs + 10000);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1);
+            if (i < 2) lp.rightMargin = dp(8);
+            row.addView(b, lp);
+        }
+        box.addView(row);
+        // 볼륨·이전/다음·대기열 행
+        LinearLayout row2 = new LinearLayout(this); row2.setGravity(Gravity.CENTER);
+        String[] labels2 = {"볼륨 −", "볼륨 +", "이전", "다음", "재생 대기열"};
+        for (int i = 0; i < labels2.length; i++) {
+            final int idx = i;
+            Button b = btn(labels2[i]); b.setTextSize(14);
+            b.setTypeface(Typeface.DEFAULT_BOLD); b.setTextColor(textColor());
+            b.setBackground(rounded(cardColor(), 14, borderColor()));
+            b.setOnClickListener(v -> {
+                if (idx == 0) castVolume(-0.1);
+                else if (idx == 1) castVolume(0.1);
+                else if (idx == 2) castSkip(-1);
+                else if (idx == 3) castSkip(1);
+                else { if (dlg[0] != null) dlg[0].dismiss(); showCastQueue(); }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            if (i < labels2.length - 1) lp.rightMargin = dp(6);
+            row2.addView(b, lp);
+        }
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(-1, -2);
+        r2lp.topMargin = dp(8);
+        box.addView(row2, r2lp);
+        Button stop = btn("전송 중지 (연결 해제)"); stop.setTextSize(15);
+        stop.setTypeface(Typeface.DEFAULT_BOLD); stop.setTextColor(Color.WHITE);
+        stop.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, dp(52));
+        slp.topMargin = dp(10);
+        stop.setOnClickListener(v -> {
+            if (dlg[0] != null) dlg[0].dismiss();
+            stopCast(true);
+            toast("전송을 중지했어요. 폰에서 이어 재생해요.");
+        });
+        box.addView(stop, slp);
+        dlg[0] = pretty().setTitle("전송 대상").setView(box)
+            .setNegativeButton("닫기", null).show();
+    }
+
+    private void showCastQueue() {
+        keepPlaying();
+        if (playlist == null || playlist.isEmpty()) {
+            toast("재생 대기열이 비어 있어요."); return;
+        }
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(6), dp(2), dp(6), dp(4));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(-1, dp(380)));
+        Dialog[] dlg = new Dialog[1];
+        int cur = playlist.indexOf(currentItem);
+        for (int i = 0; i < playlist.size(); i++) {
+            final Item it = playlist.get(i);
+            Button row = btn((i == cur ? "▶ " : "") + (it.title == null ? "" : it.title));
+            row.setTextSize(15);
+            row.setTypeface(i == cur ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            row.setTextColor(textColor()); row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), 0, dp(14), 0);
+            row.setBackground(rounded(cardColor(), 14, borderColor()));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
+            lp.bottomMargin = dp(6);
+            row.setOnClickListener(v -> {
+                if (dlg[0] != null) dlg[0].dismiss();
+                castPlayItem(it);
+            });
+            list.addView(row, lp);
+        }
+        dlg[0] = pretty().setTitle("재생 대기열").setView(box)
+            .setNegativeButton("닫기", null).show();
+    }
+
+    private void castVolume(double delta) {
+        final Chromecast cc = castCc;
+        if (cc == null) { toast("DLNA 전송은 TV 리모컨으로 볼륨을 조절해 주세요."); return; }
+        double cur = cc.volumeLevel >= 0 ? cc.volumeLevel : 0.5;
+        final double next = Math.max(0, Math.min(1, cur + delta));
+        bg.execute(() -> {
+            try { cc.setVolume(next);
+                runOnUiThread(() -> toast("TV 볼륨 " + Math.round(next * 100) + "%"));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("볼륨 조절 실패: " + e.getMessage()));
+            }
+        });
+    }
+    private void castSkip(int dir) {
+        if (playlist == null || playlist.isEmpty() || currentItem == null) {
+            toast("재생 대기열이 비어 있어요."); return;
+        }
+        int cur = playlist.indexOf(currentItem);
+        int next = cur + dir;
+        if (next < 0 || next >= playlist.size()) {
+            toast(dir < 0 ? "이전 항목이 없어요." : "다음 항목이 없어요."); return;
+        }
+        castPlayItem(playlist.get(next));
+    }
+    /** 대기열/이전·다음: 항목을 로컬에 잡고(일시정지) TV에 다시 LOAD 한다. */
+    private void castPlayItem(Item it) {
+        playItem(it);
+        handler.postDelayed(() -> {
+            try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+            catch (Throwable ignored) {}
+            paused = true; wantPlay = false; setPlayIcon();
+            positionMs = 0;
+            castLoadCurrent(0);
+        }, 1400);
+    }
+
+    /** 현재 파일을 전송용 주소로 준비한다. [uri, fileName, size, srtUri, vttUri] */
+    private Object[] prepareCast() throws Exception {
+        final Item it = currentItem;
+        final String path = currentPath;
+        if (castServer == null) castServer = new DlnaCast.MediaServer();
+        if (!castServer.start())
+            throw new DlnaCast.CastException("Wi-Fi 주소를 찾지 못했어요. 같은 Wi-Fi인지 확인해 주세요.");
+        String fileName = it != null && it.title != null && it.title.contains(".")
+            ? it.title : "stream.mp4";
+        String uri; long size = -1;
+        String resolved = resolvePlayPath(path);
+        if (resolved != null && resolved.startsWith("/")) {
+            File f = new File(resolved);
+            if (!f.exists()) throw new DlnaCast.CastException("파일을 찾지 못했어요.");
+            size = f.length();
+            uri = castServer.serveFile(f, fileName);
+        } else if (path != null && path.startsWith("content://")) {
+            android.os.ParcelFileDescriptor pfd =
+                getContentResolver().openFileDescriptor(Uri.parse(path), "r");
+            if (pfd == null) throw new DlnaCast.CastException("파일을 열지 못했어요.");
+            size = pfd.getStatSize();
+            uri = castServer.serveFd(pfd.getFileDescriptor(), fileName, size);
+        } else if (path != null && (path.startsWith("http://") || path.startsWith("https://"))) {
+            String auth = nasAuthForUrl(path);
+            if (auth.isEmpty() && isSavedNasUrl(path)) auth = nasAuthHeader;
+            boolean needProxy = !auth.isEmpty() || path.contains("googlevideo")
+                || path.startsWith("https://")
+                || (isSavedNasUrl(path) && !nasCookie.isEmpty());
+            if (needProxy) {
+                Map<String, String> headers = new HashMap<>();
+                if (!auth.isEmpty()) headers.put("Authorization", auth);
+                if (!nasCookie.isEmpty() && isSavedNasUrl(path))
+                    headers.put("Cookie", nasCookie);
+                if (path.contains("googlevideo"))
+                    headers.put("User-Agent", ytUa(currentUaKind, "20.10.38"));
+                uri = castServer.serveRemote(path, fileName, headers);
+            } else {
+                uri = path; // TV가 직접 닿는 주소는 그대로 보낸다
+            }
+        } else if (path != null && path.startsWith("sftp://")) {
+            uri = castServer.serveRemote(relayUrl(path, fileName), fileName, null);
+        } else {
+            throw new DlnaCast.CastException("이 파일은 전송할 수 없어요. 로컬·NAS 영상을 재생해 주세요.");
+        }
+        // 자막: 이미 읽어 둔 큐(SMI/SRT/ASS 변환 결과)를 SRT(DLNA)/VTT(크롬캐스트)로 보낸다.
+        String srtUri = null, vttUri = null;
+        List<Cue> cs = cues;
+        if (cs != null && !cs.isEmpty() && !isAudioCurrent) {
+            List<long[]> times = new ArrayList<>();
+            List<String> texts = new ArrayList<>();
+            for (Cue c : cs) {
+                if (c.text == null || c.text.trim().isEmpty()) continue;
+                times.add(new long[]{c.start, c.end});
+                texts.add(c.text.replaceAll("<[^>]+>", ""));
+            }
+            if (!times.isEmpty()) {
+                srtUri = castServer.serveBytes(
+                    DlnaCast.cuesToSrt(times, texts), "subtitle.srt", "text/srt");
+                vttUri = castServer.serveBytes(
+                    DlnaCast.cuesToVtt(times, texts), "subtitle.vtt", "text/vtt");
+            }
+        }
+        return new Object[]{uri, fileName, size, srtUri, vttUri};
+    }
+
+    private void castStarted(String name, boolean hasSub) {
+        castPlaying = true;
+        runOnUiThread(() -> {
+            paused = true; wantPlay = false; setPlayIcon();
+            try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+            catch (Throwable ignored) {}
+            if (castBtn != null)
+                castBtn.setImageBitmap(iconBitmap("cast", Color.rgb(0x4A,0xDE,0x80)));
+            toast(name + "에서 재생 중이에요." + (hasSub ? " 자막도 함께 보냈어요." : ""));
+            castPoll();
+        });
+    }
+    private void castFailed(Exception e) {
+        log("cast start fail " + e);
+        runOnUiThread(() -> toast("전송 실패: " + e.getMessage()
+            + " 코덱이 TV와 안 맞으면 재생이 안 될 수 있어요."));
+    }
+
+    private void startCast(DlnaCast.Device device) {
+        final long startPos = positionMs;
+        final long dur = durationMs;
+        toast(device.name + "로 전송을 시작해요…");
+        bg.execute(() -> {
+            try {
+                Object[] pr = prepareCast();
+                String uri = (String) pr[0], fileName = (String) pr[1];
+                long size = (Long) pr[2];
+                String subUri = (String) pr[3];
+                String meta = DlnaCast.buildMetadata(currentTitle, uri,
+                    DlnaCast.mimeOf(fileName), size, dur, subUri, "text/srt");
+                DlnaCast.setUri(device, uri, meta);
+                DlnaCast.play(device);
+                if (startPos > 3000) {
+                    try { Thread.sleep(900); DlnaCast.seek(device, startPos); }
+                    catch (Exception ignored) {}
+                }
+                castDevice = device; castCcDevice = null;
+                castStarted(device.name, subUri != null);
+            } catch (Exception e) { castFailed(e); }
+        });
+    }
+
+    private void startCastCc(Chromecast.Device device) {
+        final long startPos = positionMs;
+        final long dur = durationMs;
+        toast(device.name + "로 전송을 시작해요…");
+        bg.execute(() -> {
+            try {
+                Object[] pr = prepareCast();
+                String uri = (String) pr[0], fileName = (String) pr[1];
+                String vttUri = (String) pr[4];
+                Chromecast cc = new Chromecast(device);
+                cc.connect();
+                cc.launch();
+                cc.load(uri, DlnaCast.mimeOf(fileName), currentTitle, vttUri,
+                    startPos / 1000.0, dur / 1000.0);
+                castCc = cc; castCcDevice = device; castDevice = null;
+                castStarted(device.name, vttUri != null);
+            } catch (Exception e) { castFailed(e); }
+        });
+    }
+
+    /** 전송 중 다른 항목으로 교체(대기열/이전·다음). */
+    private void castLoadCurrent(long startPos) {
+        final long dur = durationMs;
+        bg.execute(() -> {
+            try {
+                Object[] pr = prepareCast();
+                String uri = (String) pr[0], fileName = (String) pr[1];
+                long size = (Long) pr[2];
+                if (castCc != null && castCcDevice != null) {
+                    castCc.load(uri, DlnaCast.mimeOf(fileName), currentTitle,
+                        (String) pr[4], startPos / 1000.0, dur / 1000.0);
+                    castStarted(castCcDevice.name, pr[4] != null);
+                } else if (castDevice != null) {
+                    String meta = DlnaCast.buildMetadata(currentTitle, uri,
+                        DlnaCast.mimeOf(fileName), size, dur, (String) pr[3], "text/srt");
+                    DlnaCast.setUri(castDevice, uri, meta);
+                    DlnaCast.play(castDevice);
+                    castStarted(castDevice.name, pr[3] != null);
+                }
+            } catch (Exception e) { castFailed(e); }
+        });
+    }
+
+    private final Runnable castPollRunnable = new Runnable() {
+        public void run() {
+            if (!isCasting()) return;
+            bg.execute(() -> {
+                if (castCc != null && castCcDevice != null) {
+                    final Chromecast cc = castCc;
+                    cc.requestStatus();
+                    try { Thread.sleep(350); } catch (Exception ignored) {}
+                    runOnUiThread(() -> {
+                        if (castCc != cc) return;
+                        if (cc.currentTimeSec >= 0)
+                            positionMs = (long) (cc.currentTimeSec * 1000);
+                        if (cc.durationSec > 0)
+                            durationMs = (long) (cc.durationSec * 1000);
+                        if (!cc.playerState.isEmpty()) castPlaying = cc.isPlaying();
+                        paused = !castPlaying; setPlayIcon();
+                    });
+                } else if (castDevice != null) {
+                    final DlnaCast.Device d = castDevice;
+                    long[] pos = DlnaCast.position(d);
+                    String state = DlnaCast.transportState(d);
+                    runOnUiThread(() -> {
+                        if (castDevice != d) return;
+                        if (pos[0] >= 0) positionMs = pos[0];
+                        if (pos[1] > 0) durationMs = pos[1];
+                        if ("PLAYING".equals(state)) castPlaying = true;
+                        else if ("PAUSED_PLAYBACK".equals(state)) castPlaying = false;
+                        paused = !castPlaying; setPlayIcon();
+                    });
+                }
+            });
+            handler.postDelayed(this, 2000);
+        }
+    };
+    private void castPoll() {
+        handler.removeCallbacks(castPollRunnable);
+        handler.postDelayed(castPollRunnable, 1500);
+    }
+
+    private void castToggle() {
+        if (!isCasting()) return;
+        final boolean toPlay = !castPlaying;
+        castPlaying = toPlay; paused = !toPlay; setPlayIcon();
+        bg.execute(() -> {
+            try {
+                if (castCc != null) { if (toPlay) castCc.play(); else castCc.pause(); }
+                else if (castDevice != null) {
+                    if (toPlay) DlnaCast.play(castDevice); else DlnaCast.pause(castDevice);
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("전송 제어 실패: " + e.getMessage()));
+            }
+        });
+    }
+    private void castSeekTo(long ms) {
+        if (!isCasting()) return;
+        positionMs = Math.max(0, ms);
+        bg.execute(() -> {
+            try {
+                if (castCc != null) castCc.seek(Math.max(0, ms) / 1000.0);
+                else if (castDevice != null) DlnaCast.seek(castDevice, Math.max(0, ms));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("탐색 실패: " + e.getMessage()));
+            }
+        });
+    }
+    private void stopCast(boolean resumeLocal) {
+        final DlnaCast.Device d = castDevice;
+        final Chromecast cc = castCc;
+        if (d == null && cc == null && castServer == null) return;
+        boolean wasCasting = isCasting();
+        castDevice = null; castCcDevice = null; castCc = null; castPlaying = false;
+        handler.removeCallbacks(castPollRunnable);
+        if (castBtn != null)
+            castBtn.setImageBitmap(iconBitmap("cast", Color.WHITE));
+        final long resumePos = positionMs;
+        bg.execute(() -> {
+            if (cc != null) try { cc.disconnect(); } catch (Exception ignored) {}
+            if (d != null) try { DlnaCast.stop(d); } catch (Exception ignored) {}
+            if (castServer != null) castServer.stop();
+        });
+        if (resumeLocal && wasCasting && currentItem != null
+                && currentPath != null && !currentPath.isEmpty()) {
+            resumeSeekMs = resumePos;
+            paused = false; wantPlay = true; setPlayIcon();
+            try {
+                if (mpvReady) {
+                    MPVLib.INSTANCE.command(new String[]{"seek",
+                        String.valueOf(resumePos / 1000.0), "absolute"});
+                    MPVLib.INSTANCE.setPropertyBoolean("pause", false);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private void showMore() { keepPlaying();
         String[] labels = {"오디오 트랙","자막 트랙","재생 속도","자막 싱크","셔플","반복","즐겨찾기","스크린샷",
             "PiP","영상 정보","EQ","화면 비율","자막 설정","화면 회전","화면 잠금","설정",
@@ -10059,5 +10629,5 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         super.onUserLeaveHint();
         if (!homeVisible && !isAudioCurrent && !paused && durationMs > 0) enterPip();
     }
-    @Override protected void onDestroy() { stopPlaybackService(); PlaybackService.setControl(null); handler.removeCallbacks(tick); MPVLib.removeObserver(this); try { MPVLib.INSTANCE.destroy(); } catch (Exception ignored) {} super.onDestroy(); }
+    @Override protected void onDestroy() { stopCast(true); stopPlaybackService(); PlaybackService.setControl(null); handler.removeCallbacks(tick); MPVLib.removeObserver(this); try { MPVLib.INSTANCE.destroy(); } catch (Exception ignored) {} super.onDestroy(); }
 }

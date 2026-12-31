@@ -1143,6 +1143,8 @@ function playFallback(file) {
   fallback.play().catch(() => toast('이 형식은 mpv 엔진이 필요해요.'));
 }
 function seekTo(t) {
+  if (castState.active) { t = Math.max(0, t); state.position = t; updateTime();
+    window.toda.castControl('seek', t).catch(() => {}); return; }
   if (!state.current) return;
   t = Math.max(0, t);
   if (ytMode()) { ytCmd('seekTo', [t, true]); state.position = t; updateTime(); refreshCue(); return; }   // v1.3.3 [패치2] 시크 시 즉시 재동기화(잔상 제거)
@@ -1188,6 +1190,7 @@ function setSpeed(v, silent) {
 function closeYoutube() { $('ytClick').hidden = true; const f = $('ytEmbed'); f.hidden = true; if (f.src !== 'about:blank') f.src = 'about:blank'; }
 // 영상 종료: 앱은 끄지 않고 재생·화면·세션만 해제 (앱 종료 quitApp과 분리)
 function stopAll() {
+  if (castState.active) stopCastUi(false);
   hideFreeze();
   stopFallbackStream(); closeYoutube();
   if (window.toda) { window.toda.command('stop'); window.toda.hideVideo(); window.toda.setKaraoke(null); }
@@ -2526,8 +2529,158 @@ if ($('mornyeFolderBtn2')) $('mornyeFolderBtn2').onclick = async () => {
 
 // v1.3.3 [패치1] 기존 yt-search-item 이벤트 스트리밍 경로 제거 — 조회·추가수집 모두 IPC 응답으로 단일화
 
+
+/* ============ 네트워크 전송 (크롬캐스트/DLNA TV 캐스트) ============ */
+const castState = { active: false, device: '', deviceObj: null, kind: '', playing: false, timer: null, volume: -1 };
+function castPayload() {
+  return {
+    file: state.current || '',
+    title: ($('nowTitle').textContent || baseName(state.current || '')).trim(),
+    position: state.position || 0,
+    duration: state.duration || 0,
+    cues: (state.lyrics || []).map((c) => ({
+      start: Math.round((c.start || 0) * 1000),
+      end: Math.round((c.end || 0) * 1000), text: c.text || '' })),
+  };
+}
+async function openCastMenu(anchor) {
+  if (!window.toda || !window.toda.castDiscover) { toast('전송 기능을 쓸 수 없어요.'); return; }
+  if (castState.active) {
+    openMenu(anchor, [
+      { labelOnly: true, label: '📺 ' + castState.device + ' 전송 중'
+        + (castState.kind === 'chromecast' ? ' · 크롬캐스트' : ' · DLNA') },
+      { labelOnly: true, label: '지금 재생 중: '
+        + (($('nowTitle').textContent || '').trim() || baseName(state.current || '')) },
+      { labelOnly: true, label: fmt(state.position || 0) + ' / '
+        + (state.duration > 0 ? fmt(state.duration) : '--:--') },
+      { label: castState.playing ? '일시정지' : '재생', action: castToggle },
+      { label: '-10초', action: () => seekBy(-10) },
+      { label: '+10초', action: () => seekBy(10) },
+      { label: '볼륨 −', action: () => castVolume(-0.1) },
+      { label: '볼륨 +', action: () => castVolume(0.1) },
+      { label: '이전', action: () => castSkip(-1) },
+      { label: '다음', action: () => castSkip(1) },
+      { label: '재생 대기열', action: () => openCastQueue(anchor) },
+      { label: '전송 중지 (연결 해제)', danger: true, action: () => stopCastUi(true) },
+    ], '전송 대상');
+    return;
+  }
+  if (!state.current || String(state.current).startsWith('youtube:')) {
+    toast(state.current ? '유튜브 영상은 전송할 수 없어요. 로컬·NAS 영상을 재생해 주세요.'
+      : '먼저 영상을 재생한 뒤 전송을 눌러 주세요.');
+    return;
+  }
+  openMenu(anchor, [{ labelOnly: true, label: '같은 Wi-Fi에서 TV를 찾는 중…' }], '전송 대상');
+  const r = await window.toda.castDiscover().catch(() => null);
+  const devices = (r && r.devices) || [];
+  if (!devices.length) {
+    openMenu(anchor, [
+      { labelOnly: true, label: '찾은 기기가 없어요. TV 전원과 같은 Wi-Fi인지 확인해 주세요.' },
+      { label: '다시 찾기', action: () => openCastMenu(anchor) },
+    ], '전송 대상');
+    return;
+  }
+  openMenu(anchor, devices.map((d) => ({
+    label: '📺 ' + d.name + (d.kind === 'chromecast' ? '  · 크롬캐스트' : '  · DLNA'),
+    action: async () => {
+      toast(d.name + '로 전송을 시작해요…');
+      const res = await window.toda.castStart(d, castPayload()).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+      if (!res || !res.ok) {
+        toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류')
+          + ' 코덱이 TV와 안 맞으면 재생이 안 될 수 있어요.');
+        return;
+      }
+      castState.active = true; castState.device = res.device; castState.deviceObj = d;
+      castState.kind = d.kind || ''; castState.playing = true;
+      state.paused = false; setPlayIcon(false);
+      if (window.toda) window.toda.command('pause').catch(() => {});
+      try { fallback.pause(); } catch {}
+      $('castBtn').classList.add('active');
+      toast(res.device + '에서 재생 중이에요.' + (res.hasSubtitle ? ' 자막도 함께 보냈어요.' : ''));
+      castPollStart();
+    },
+  })), '전송 대상');
+}
+function castVolume(delta) {
+  if (castState.kind !== 'chromecast') {
+    toast('DLNA 전송은 TV 리모컨으로 볼륨을 조절해 주세요.'); return;
+  }
+  const cur = castState.volume >= 0 ? castState.volume : 0.5;
+  const next = Math.max(0, Math.min(1, cur + delta));
+  castState.volume = next;
+  window.toda.castControl('volume', next).catch(() => {});
+  toast('TV 볼륨 ' + Math.round(next * 100) + '%');
+}
+function castPlayFile(file) {
+  play(file);
+  setTimeout(async () => {
+    if (!castState.active || !castState.deviceObj) return;
+    if (window.toda) window.toda.command('pause').catch(() => {});
+    try { fallback.pause(); } catch {}
+    state.position = 0;
+    const res = await window.toda.castStart(castState.deviceObj,
+      Object.assign(castPayload(), { position: 0 })).catch(() => null);
+    if (res && res.ok) {
+      castState.playing = true; state.paused = false; setPlayIcon(false);
+      toast(castState.device + '에서 재생 중이에요.');
+    } else toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류'));
+  }, 1400);
+}
+function castSkip(dir) {
+  if (!playlist || !playlist.length) { toast('재생 대기열이 비어 있어요.'); return; }
+  let cur = playlist.indexOf(state.current);
+  if (cur < 0) cur = playIndex;
+  const next = cur + dir;
+  if (next < 0 || next >= playlist.length) {
+    toast(dir < 0 ? '이전 항목이 없어요.' : '다음 항목이 없어요.'); return;
+  }
+  castPlayFile(playlist[next]);
+}
+function openCastQueue(anchor) {
+  if (!playlist || !playlist.length) { toast('재생 대기열이 비어 있어요.'); return; }
+  openMenu(anchor, playlist.map((f) => ({
+    label: (f === state.current ? '▶ ' : '') + baseName(f),
+    action: () => castPlayFile(f),
+  })), '재생 대기열');
+}
+function castToggle() {
+  const toPlay = !castState.playing;
+  castState.playing = toPlay; state.paused = !toPlay; setPlayIcon(!toPlay);
+  window.toda.castControl(toPlay ? 'play' : 'pause').catch(() => {});
+}
+function castPollStart() {
+  clearInterval(castState.timer);
+  castState.timer = setInterval(async () => {
+    if (!castState.active) { clearInterval(castState.timer); return; }
+    const st = await window.toda.castStatus().catch(() => null);
+    if (!st || !st.active) return;
+    if (st.position >= 0) state.position = st.position;
+    if (st.duration > 0) state.duration = st.duration;
+    castState.playing = !!st.playing; state.paused = !st.playing;
+    if (typeof st.volume === 'number' && st.volume >= 0) castState.volume = st.volume;
+    setPlayIcon(state.paused); updateTime(); refreshCue();
+  }, 2000);
+}
+async function stopCastUi(resumeLocal) {
+  const pos = state.position || 0;
+  castState.active = false; castState.playing = false;
+  clearInterval(castState.timer);
+  $('castBtn').classList.remove('active');
+  if (window.toda) await window.toda.castControl('stop').catch(() => {});
+  if (resumeLocal && state.current) {
+    state.paused = false; setPlayIcon(false);
+    if (mpvMode() && window.toda) {
+      window.toda.command('seek', pos);
+      window.toda.command('play').catch(() => {});
+    } else { try { fallback.currentTime = pos; fallback.play().catch(() => {}); } catch {} }
+    toast('전송을 중지했어요. PC에서 이어 재생해요.');
+  }
+}
+$('castBtn').onclick = (e) => openCastMenu(e.currentTarget);
+
 /* ============ 컨트롤바 ============ */
 $('playBtn').onclick = async () => {
+  if (castState.active) { castToggle(); return; }
   if (!state.current) { if (playlist && playlist.length) play(playlist[0]); else $('openFiles').click(); return; }   // v1.5.7 Mornye 목록만 불러온 상태에서 재생 눌러도 파일창 금지
   if (ytMode()) { ytCmd(state.paused ? 'playVideo' : 'pauseVideo'); state.paused = !state.paused; setPlayIcon(state.paused); return; }
   if (!mpvMode()) {
