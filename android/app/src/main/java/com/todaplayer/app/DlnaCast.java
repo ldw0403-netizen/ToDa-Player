@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -404,16 +405,23 @@ public final class DlnaCast {
         private final Map<String, Entry> entries = new ConcurrentHashMap<>();
         private ServerSocket server;
         private volatile boolean running = false;
-        private String lanIp = "";
+        private volatile String advertisedIp = "";
+        public volatile int hits = 0, mediaHits = 0;
+        public volatile long lastHitAt = 0;
 
-        public synchronized boolean start() {
-            if (running) return true;
-            lanIp = lanIp();
-            if (lanIp.isEmpty()) return false;
+        public synchronized boolean start() { return start(null); }
+
+        /** targetHost(TV 주소)로 라우팅되는 로컬 주소를 골라 서버를 연다.
+         *  서버는 0.0.0.0에 바인딩하고, TV에 보내는 URL 호스트만 이 주소로 맞춘다. */
+        public synchronized boolean start(String targetHost) {
+            String ip = findLanIp(targetHost);
+            if (ip.isEmpty()) return false;
+            if (running) { advertisedIp = ip; return true; }
             try {
                 server = new ServerSocket();
                 server.bind(new InetSocketAddress("0.0.0.0", 0), 50);
             } catch (IOException e) { return false; }
+            advertisedIp = ip;
             running = true;
             Thread t = new Thread(() -> {
                 while (running) {
@@ -435,7 +443,7 @@ public final class DlnaCast {
             server = null;
         }
         public boolean isRunning() { return running; }
-        public String lanIp() { return lanIp; }
+        public String lanIp() { return advertisedIp; }
 
         private String register(Entry e, String fileName) {
             String token = UUID.randomUUID().toString().replace("-", "");
@@ -443,7 +451,7 @@ public final class DlnaCast {
             String fn = fileName == null ? "stream.mp4"
                 : fileName.replaceAll("[^A-Za-z0-9._-]", "_");
             if (!fn.contains(".")) fn += ".mp4";
-            return "http://" + lanIp + ":" + server.getLocalPort()
+            return "http://" + advertisedIp + ":" + server.getLocalPort()
                 + "/t/" + token + "/" + fn;
         }
         public String serveFile(File f, String fileName) {
@@ -458,6 +466,17 @@ public final class DlnaCast {
         public String serveBytes(byte[] data, String fileName, String mime) {
             Entry e = new Entry(); e.bytes = data; e.size = data.length; e.mime = mime;
             return register(e, fileName);
+        }
+        /** 같은 항목을 다른 파일명/타입으로 재등록(MKV→MP4 표기 재시도용) */
+        public String alias(String uri, String fileName, String mime) {
+            Matcher m = Pattern.compile("/t/([0-9a-fA-F-]+)/").matcher(uri == null ? "" : uri);
+            Entry e = m.find() ? entries.get(m.group(1)) : null;
+            if (e == null) return uri;
+            Entry copy = new Entry();
+            copy.file = e.file; copy.bytes = e.bytes; copy.remoteUrl = e.remoteUrl;
+            copy.fd = e.fd; copy.headers = e.headers; copy.size = e.size;
+            copy.mime = mime != null ? mime : e.mime;
+            return register(copy, fileName);
         }
         public String serveRemote(String url, String fileName,
                                   Map<String, String> headers) {
@@ -485,6 +504,8 @@ public final class DlnaCast {
                 }
                 Matcher m = Pattern.compile("^/t/([0-9a-fA-F-]{16,})/").matcher(path);
                 Entry e = m.find() ? entries.get(m.group(1)) : null;
+                if (e != null) { hits++; lastHitAt = System.currentTimeMillis();
+                    if (e.bytes == null) mediaHits++; }
                 OutputStream out = new BufferedOutputStream(c.getOutputStream());
                 if (e == null) {
                     writeHead(out, 404, "Not Found", "text/plain", 0, null);
@@ -618,26 +639,120 @@ public final class DlnaCast {
         } catch (NumberFormatException e) { return new long[]{0, total - 1}; }
     }
 
-    public static String lanIp() {
+    public static String lanIp() { return findLanIp(null); }
+
+    /** TV 주소로 가는 라우팅 인터페이스의 로컬 IPv4를 찾는다.
+     *  1) UDP 소켓을 TV 주소에 connect해 커널이 고른 로컬 주소
+     *  2) 인터페이스 열거 점수제(wlan/eth·사설·같은 서브넷 우대, VPN/모바일 제외)
+     *  WifiManager.getConnectionInfo는 최신 Android에서 0이 나올 수 있어 쓰지 않는다. */
+    public static String findLanIp(String targetHost) {
+        String routed = routedLocalIp(targetHost);
+        if (!routed.isEmpty()) return routed;
+        List<String> candidates = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
-            String fallback = "";
-            while (ifs.hasMoreElements()) {
+            while (ifs != null && ifs.hasMoreElements()) {
                 NetworkInterface ni = ifs.nextElement();
+                boolean up = false, virtual = false;
+                try { up = ni.isUp(); virtual = ni.isVirtual(); } catch (Exception ignored) {}
                 if (ni.isLoopback()) continue;
                 Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress a = addrs.nextElement();
-                    if (a.isLoopbackAddress() || a.getHostAddress() == null
-                        || a.getHostAddress().contains(":")) continue;
                     String ip = a.getHostAddress();
-                    if (ip.startsWith("192.168.") || ip.startsWith("10.")
-                        || ip.matches("172\\.(1[6-9]|2\\d|3[01])\\..*")) return ip;
-                    if (fallback.isEmpty()) fallback = ip;
+                    if (ip == null) continue;
+                    int zone = ip.indexOf('%');
+                    if (zone > 0) ip = ip.substring(0, zone);
+                    candidates.add(ni.getName() + "|" + ip + "|" + up + "|" + virtual);
                 }
             }
-            return fallback;
-        } catch (Exception e) { return ""; }
+        } catch (Exception ignored) {}
+        return chooseLanIp(candidates, targetHost);
+    }
+
+    static String routedLocalIp(String targetHost) {
+        if (targetHost == null || targetHost.isEmpty()) return "";
+        DatagramSocket sock = null;
+        try {
+            InetAddress target = InetAddress.getByName(targetHost);
+            if (!(target instanceof java.net.Inet4Address)) return "";
+            sock = new DatagramSocket();
+            sock.connect(target, 8009);
+            InetAddress local = sock.getLocalAddress();
+            String ip = local == null ? "" : local.getHostAddress();
+            return isUsableIpv4(ip) ? ip : "";
+        } catch (Exception e) {
+            return "";
+        } finally {
+            if (sock != null) try { sock.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** 후보 "이름|ip|up|virtual" 중 가장 좋은 LAN IPv4를 고른다. 단위 테스트용 순수 함수. */
+    public static String chooseLanIp(List<String> candidates, String targetHost) {
+        String best = ""; int bestScore = Integer.MIN_VALUE;
+        if (candidates == null) return "";
+        for (String c : candidates) {
+            if (c == null) continue;
+            String[] f = c.split("\\|", -1);
+            if (f.length < 2) continue;
+            boolean up = f.length < 3 || "true".equals(f[2]);
+            boolean virtual = f.length >= 4 && "true".equals(f[3]);
+            int score = lanScore(f[0], f[1], targetHost, up, virtual);
+            if (score > bestScore) { bestScore = score; best = f[1]; }
+        }
+        return bestScore <= -1000 ? "" : best;
+    }
+
+    public static int lanScore(String name, String ip, String targetHost,
+                               boolean up, boolean virtual) {
+        if (!isUsableIpv4(ip)) return -1000;
+        String n = name == null ? "" : name.toLowerCase(Locale.US);
+        int score = 0;
+        if (!up) score -= 200;
+        if (virtual) score -= 30;
+        if (isPrivateIpv4(ip)) score += 50;
+        if (n.startsWith("wlan") || n.contains("wifi") || n.contains("wi-fi")
+                || n.startsWith("eth") || n.startsWith("en")) score += 40;
+        if (n.startsWith("tun") || n.startsWith("ppp") || n.contains("vpn")
+                || n.startsWith("rmnet") || n.startsWith("ccmni")
+                || n.startsWith("p2p") || n.startsWith("awdl")
+                || n.contains("tailscale") || n.startsWith("utun")) score -= 80;
+        int[] a = ipv4Parts(ip), t = ipv4Parts(targetHost);
+        if (a != null && t != null) {
+            if (a[0] == t[0] && a[1] == t[1] && a[2] == t[2]) score += 90;
+            else if (a[0] == t[0] && a[1] == t[1]) score += 35;
+        }
+        return score;
+    }
+
+    public static boolean isUsableIpv4(String ip) {
+        int[] a = ipv4Parts(ip);
+        if (a == null) return false;
+        if (a[0] == 0 || a[0] == 127) return false;
+        if (a[0] == 169 && a[1] == 254) return false; // 링크로컬
+        return true;
+    }
+
+    public static boolean isPrivateIpv4(String ip) {
+        int[] a = ipv4Parts(ip);
+        if (a == null) return false;
+        return a[0] == 10 || (a[0] == 172 && a[1] >= 16 && a[1] <= 31)
+            || (a[0] == 192 && a[1] == 168);
+    }
+
+    static int[] ipv4Parts(String ip) {
+        if (ip == null) return null;
+        String[] f = ip.trim().split("\\.");
+        if (f.length != 4) return null;
+        int[] out = new int[4];
+        try {
+            for (int i = 0; i < 4; i++) {
+                out[i] = Integer.parseInt(f[i]);
+                if (out[i] < 0 || out[i] > 255) return null;
+            }
+        } catch (NumberFormatException e) { return null; }
+        return out;
     }
 
     // ---------- 자막 SRT 변환 ----------

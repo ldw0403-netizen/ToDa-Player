@@ -51,6 +51,9 @@ public class Chromecast {
     public volatile double currentTimeSec = -1, durationSec = -1, volumeLevel = -1;
     public volatile boolean volumeMuted = false;
     public volatile String lastError = "";
+    public volatile String closeReason = "", idleReason = "";
+    public volatile boolean receiverExited = false;
+    public volatile long lastMessageAt = 0;
 
     public Chromecast(Device device) { this.device = device; }
     public Device device() { return device; }
@@ -216,8 +219,15 @@ public class Chromecast {
     }
     private void heartbeatLoop() {
         while (open) {
-            try { Thread.sleep(5000); if (open) send(RECEIVER, NS_HEARTBEAT, "{\"type\":\"PING\"}"); }
-            catch (Exception e) { return; }
+            try {
+                Thread.sleep(5000);
+                if (open && lastMessageAt > 0
+                        && System.currentTimeMillis() - lastMessageAt > 20000) {
+                    closeReason = "TV 응답이 끊겼어요(heartbeat).";
+                    closeQuietly(); return;
+                }
+                if (open) send(RECEIVER, NS_HEARTBEAT, "{\"type\":\"PING\"}");
+            } catch (Exception e) { return; }
         }
     }
     private void readLoop() {
@@ -233,8 +243,12 @@ public class Chromecast {
                 Message m = decodeMessage(body);
                 onMessage(m);
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            if (closeReason.isEmpty()) closeReason = "TV 연결 오류: " + e.getMessage();
+        }
+        if (closeReason.isEmpty()) closeReason = "TV가 연결을 종료했어요.";
         open = false;
+        synchronized (this) { notifyAll(); }
     }
     private boolean readFully(byte[] buf) throws IOException {
         int off = 0;
@@ -246,6 +260,7 @@ public class Chromecast {
         return true;
     }
     private void onMessage(Message m) {
+        lastMessageAt = System.currentTimeMillis();
         String p = m.payload == null ? "" : m.payload;
         String type = jsonStr(p, "type");
         if (NS_HEARTBEAT.equals(m.ns)) {
@@ -258,15 +273,25 @@ public class Chromecast {
         if (NS_RECEIVER.equals(m.ns) && "RECEIVER_STATUS".equals(type)) {
             String tid = jsonStr(p, "transportId");
             String sid = jsonStr(p, "sessionId");
+            if (tid == null && transportId != null && !p.contains("\"applications\"")) {
+                // applications가 비어 수신기 앱이 종료된 상태
+            }
             if (tid != null) transportId = tid;
             if (sid != null) sessionId = sid;
             double lv = jsonNum(p, "level", -1);
             if (lv >= 0) volumeLevel = lv;
             volumeMuted = p.contains("\"muted\":true");
+            if (transportId != null && p.replace(" ", "").contains("\"applications\":[]")) {
+                receiverExited = true;
+                closeReason = "TV 수신기 앱이 종료됐어요.";
+                transportId = null;
+            }
         }
         if (NS_MEDIA.equals(m.ns)) {
             if ("MEDIA_STATUS".equals(type)) {
                 String ps = jsonStr(p, "playerState");
+                String idle = jsonStr(p, "idleReason");
+                if (idle != null) idleReason = idle;
                 if (ps != null) playerState = ps;
                 double ct = jsonNum(p, "currentTime", -1);
                 if (ct >= 0) currentTimeSec = ct;
@@ -312,18 +337,40 @@ public class Chromecast {
     /** 영상 LOAD. 재생/버퍼링 상태가 될 때까지 기다리고, 거부되면 사유를 던진다. */
     public void load(String url, String mime, String title, String subtitleUrl,
                      double startSec, double durationSec) throws CastException {
+        load(url, mime, title, subtitleUrl, startSec, durationSec, null, false);
+    }
+
+    /** mediaHits: 로컬 서버 영상 요청 수 공급자(서버 접속 불가/방화벽 구분용) */
+    public void load(String url, String mime, String title, String subtitleUrl,
+                     double startSec, double durationSec,
+                     java.util.function.IntSupplier mediaHits,
+                     boolean expectServerHit) throws CastException {
         if (transportId == null) launch();
-        lastError = ""; playerState = "";
+        lastError = ""; playerState = ""; idleReason = "";
         if (durationSec > 0) this.durationSec = durationSec;
         send(transportId, NS_MEDIA,
             buildLoadJson(requestSeq++, url, mime, title, subtitleUrl, startSec, durationSec));
-        boolean ok = waitFor(30000, () ->
-            "PLAYING".equals(playerState) || "BUFFERING".equals(playerState)
-            || "PAUSED".equals(playerState) || !lastError.isEmpty());
-        if (!lastError.isEmpty())
-            throw new CastException("TV가 재생을 거부했어요. (" + lastError
-                + ") 코덱이 TV와 안 맞을 수 있어요.");
-        if (!ok) throw new CastException("TV 재생 시작이 확인되지 않아요. 잠시 뒤 다시 시도해 주세요.");
+        long t0 = System.currentTimeMillis();
+        while (System.currentTimeMillis() - t0 < 25000) {
+            if (!lastError.isEmpty())
+                throw new CastException("TV가 재생을 거부했어요. (" + lastError
+                    + ") 코덱·컨테이너가 TV와 안 맞을 수 있어요.");
+            if (!open || receiverExited)
+                throw new CastException(closeReason.isEmpty()
+                    ? "TV가 연결을 종료했어요." : closeReason);
+            if ("PLAYING".equals(playerState) || "PAUSED".equals(playerState)) return;
+            long elapsed = System.currentTimeMillis() - t0;
+            int hits = mediaHits != null ? mediaHits.getAsInt() : -1;
+            if ("BUFFERING".equals(playerState) && elapsed > 3000
+                    && (!expectServerHit || hits > 0)) return;
+            if (expectServerHit && hits == 0 && elapsed > 12000)
+                throw new CastException("TV가 파일 주소에 접속하지 못했어요. "
+                    + "같은 Wi-Fi인지 확인해 주세요.");
+            waitFor(300, () -> false);
+        }
+        throw new CastException("TV 재생 시작이 확인되지 않아요. (상태 "
+            + (playerState.isEmpty() ? "없음" : playerState) + ", 서버 접속 "
+            + (mediaHits != null && mediaHits.getAsInt() > 0 ? "있음" : "없음") + ")");
     }
 
     private void mediaCmd(String json) throws CastException {

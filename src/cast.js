@@ -232,17 +232,81 @@ function parseSmi(text) {
   }
   return cues;
 }
-function lanIp() {
-  const ifs = os.networkInterfaces();
-  let fallback = '';
-  for (const list of Object.values(ifs)) {
+function ipv4Parts(ip) {
+  const f = String(ip || '').trim().split('.');
+  if (f.length !== 4) return null;
+  const out = f.map((x) => (/^\d+$/.test(x) ? Number(x) : NaN));
+  return out.every((x) => x >= 0 && x <= 255) ? out : null;
+}
+function isUsableIpv4(ip) {
+  const a = ipv4Parts(ip);
+  if (!a || a[0] === 0 || a[0] === 127) return false;
+  if (a[0] === 169 && a[1] === 254) return false;
+  return true;
+}
+function isPrivateIpv4(ip) {
+  const a = ipv4Parts(ip);
+  return !!a && (a[0] === 10 || (a[0] === 172 && a[1] >= 16 && a[1] <= 31)
+    || (a[0] === 192 && a[1] === 168));
+}
+function lanScore(name, ip, targetHost) {
+  if (!isUsableIpv4(ip)) return -1000;
+  const n = String(name || '').toLowerCase();
+  let score = 0;
+  if (isPrivateIpv4(ip)) score += 50;
+  if (/wi-?fi|wlan|ethernet|^eth|^en\d/.test(n)) score += 40;
+  if (/vpn|tailscale|virtual|vmware|vbox|hyper-v|docker|wsl|tun|ppp/.test(n)) score -= 80;
+  const a = ipv4Parts(ip); const t = ipv4Parts(targetHost);
+  if (a && t) {
+    if (a[0] === t[0] && a[1] === t[1] && a[2] === t[2]) score += 90;
+    else if (a[0] === t[0] && a[1] === t[1]) score += 35;
+  }
+  return score;
+}
+/* 후보 [{name,address}] 중 TV와 같은 LAN인 IPv4를 고른다. 단위 테스트용 순수 함수. */
+function chooseLanIp(candidates, targetHost) {
+  let best = ''; let bestScore = -Infinity;
+  for (const c of candidates || []) {
+    const score = lanScore(c && c.name, c && c.address, targetHost);
+    if (score > bestScore) { bestScore = score; best = c.address; }
+  }
+  return bestScore <= -1000 ? '' : best;
+}
+function interfaceCandidates() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
     for (const a of list || []) {
-      if (a.internal || a.family !== 'IPv4') continue;
-      if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) return a.address;
-      if (!fallback) fallback = a.address;
+      if (!a.internal && a.family === 'IPv4') out.push({ name, address: a.address });
     }
   }
-  return fallback;
+  return out;
+}
+/* UDP 소켓을 TV 주소에 connect해 커널이 고른 로컬 주소를 얻는다. */
+function routedLocalIp(targetHost) {
+  return new Promise((resolve) => {
+    if (!ipv4Parts(targetHost)) { resolve(''); return; }
+    const sock = dgram.createSocket('udp4');
+    let done = false;
+    const finish = (ip) => {
+      if (done) return; done = true;
+      try { sock.close(); } catch {}
+      resolve(isUsableIpv4(ip) ? ip : '');
+    };
+    sock.on('error', () => finish(''));
+    try {
+      sock.connect(8009, targetHost, () => {
+        try { finish(sock.address().address); } catch { finish(''); }
+      });
+    } catch { finish(''); }
+    setTimeout(() => finish(''), 1500);
+  });
+}
+async function findLanIp(targetHost) {
+  const routed = await routedLocalIp(targetHost);
+  return routed || chooseLanIp(interfaceCandidates(), targetHost);
+}
+function lanIp(targetHost) {
+  return chooseLanIp(interfaceCandidates(), targetHost);
 }
 function parseRange(range, total) {
   if (!total || total <= 0) return [0, -1];
@@ -258,11 +322,13 @@ function parseRange(range, total) {
 
 /* LAN 전용 토큰 경로 미디어 서버. 전송 종료 시 닫는다. */
 class MediaServer {
-  constructor() { this.entries = new Map(); this.server = null; this.ip = ''; }
-  start() {
-    if (this.server) return Promise.resolve(true);
-    this.ip = lanIp();
-    if (!this.ip) return Promise.resolve(false);
+  constructor() { this.entries = new Map(); this.server = null; this.ip = '';
+    this.hits = 0; this.mediaHits = 0; this.lastHitAt = 0; this.lastRemote = ''; }
+  async start(targetHost) {
+    const ip = await findLanIp(targetHost);
+    if (!ip) return false;
+    this.ip = ip; // 서버는 0.0.0.0 바인딩, URL 호스트만 이 주소로 맞춘다
+    if (this.server) return true;
     return new Promise((resolve) => {
       this.server = http.createServer((req, res) => this.handle(req, res));
       this.server.on('error', () => resolve(false));
@@ -293,10 +359,22 @@ class MediaServer {
     return this.register({ remoteUrl: url, headers: headers || {}, mime: mimeOf(fileName) },
       fileName);
   }
+  /* 같은 항목을 다른 파일명/타입으로 다시 등록(MKV→MP4 표기 재시도용) */
+  alias(uri, fileName, mime) {
+    const m = /\/t\/([0-9a-fA-F-]+)\//.exec(uri || '');
+    const e = m ? this.entries.get(m[1]) : null;
+    if (!e) return uri;
+    return this.register(Object.assign({}, e, { mime: mime || e.mime }), fileName);
+  }
   handle(req, res) {
     const m = /^\/t\/([0-9a-fA-F-]{16,})\//.exec(req.url || '');
     const e = m ? this.entries.get(m[1]) : null;
     if (!e) { res.writeHead(404, { 'Content-Length': 0 }); res.end(); return; }
+    this.hits++; this.lastHitAt = Date.now();
+    this.lastRemote = req.socket && req.socket.remoteAddress || '';
+    if (!e.bytes) this.mediaHits++; // 자막 바이트가 아닌 영상 요청만 센다
+    console.log('[cast] media server hit', req.method, this.lastRemote,
+      req.headers.range || '');
     const dlna = {
       'Accept-Ranges': 'bytes',
       'transferMode.dlna.org': 'Streaming',
@@ -354,8 +432,8 @@ class MediaServer {
 let castState = null; // { device, server, title, playing }
 async function startCast(device, payload) {
   const server = new MediaServer();
-  if (!(await server.start()))
-    throw new Error('Wi-Fi 주소를 찾지 못했어요. 같은 Wi-Fi인지 확인해 주세요.');
+  if (!(await server.start(device && device.host)))
+    throw new Error('[주소] Wi-Fi 주소를 찾지 못했어요.');
   const file = String(payload.file || '');
   const title = payload.title || path.basename(file) || 'ToDa Player';
   let fileName = path.basename(file.split('?')[0]) || 'stream.mp4';
@@ -403,10 +481,31 @@ async function startCast(device, payload) {
   if (device && device.kind === 'chromecast') {
     const cc = new ChromecastClient(device);
     try {
-      await cc.connect();
-      await cc.launch();
-      await cc.load(uri, mimeOf(fileName), title, vttUri,
-        payload.position || 0, payload.duration || 0);
+      try { await cc.connect(); await cc.launch(); }
+      catch (e) { throw new Error('[연결] ' + e.message); }
+      const expectHit = uri.startsWith('http://' + server.ip + ':');
+      const attempts = [{ uri, mime: mimeOf(fileName), sub: vttUri }];
+      if (vttUri) attempts.push({ uri, mime: mimeOf(fileName), sub: null });
+      if (/\.mkv$/i.test(fileName))
+        attempts.push({ uri: server.alias(uri, fileName.replace(/\.mkv$/i, '.mp4'),
+          'video/mp4'), mime: 'video/mp4', sub: null });
+      let lastErr = null; let usedSub = !!vttUri;
+      for (const at of attempts) {
+        try {
+          await cc.load(at.uri, at.mime, title, at.sub,
+            payload.position || 0, payload.duration || 0,
+            { server, expectServerHit: expectHit });
+          lastErr = null; usedSub = !!at.sub; break;
+        } catch (e) {
+          lastErr = e;
+          console.log('[cast] LOAD attempt failed', at.mime,
+            at.sub ? 'with-subtitle' : 'no-subtitle', e.message);
+          if (!cc.open || cc.receiverExited) break;
+          if (/파일 주소에 접속하지 못/.test(e.message)) break; // 재시도해도 같음
+        }
+      }
+      if (lastErr) throw new Error('[재생 요청] ' + lastErr.message);
+      vttUri = usedSub ? vttUri : null;
     } catch (e) { try { cc.disconnect(); } catch {} server.stop(); throw e; }
     if (castState && castState.server) castState.server.stop();
     if (castState && castState.cc) try { castState.cc.disconnect(); } catch {}
@@ -418,9 +517,11 @@ async function startCast(device, payload) {
   const meta = buildMetadata(title, uri, mimeOf(fileName), size,
     Math.round((payload.duration || 0) * 1000), subtitleUri);
   try {
-    await soap(device, 'SetAVTransportURI',
-      { InstanceID: 0, CurrentURI: uri, CurrentURIMetaData: meta });
-    await soap(device, 'Play', { InstanceID: 0, Speed: 1 });
+    try {
+      await soap(device, 'SetAVTransportURI',
+        { InstanceID: 0, CurrentURI: uri, CurrentURIMetaData: meta });
+      await soap(device, 'Play', { InstanceID: 0, Speed: 1 });
+    } catch (e) { throw new Error('[재생 요청] ' + e.message); }
     if (payload.position > 3) {
       await new Promise((r) => setTimeout(r, 900));
       try {
@@ -475,7 +576,9 @@ async function status() {
     return { active: true, device: castState.device.name, kind: 'chromecast',
       title: castState.title, playing: castState.playing,
       position: cc.currentTimeSec, duration: cc.durationSec,
-      state: cc.playerState, volume: cc.volumeLevel };
+      state: cc.playerState, volume: cc.volumeLevel,
+      open: cc.open, closeReason: cc.closeReason, lastError: cc.lastError,
+      serverHits: castState.server ? castState.server.mediaHits : 0 };
   }
   let position = -1; let duration = -1; let state = '';
   try {
@@ -593,6 +696,8 @@ class ChromecastClient {
     this.sessionId = null; this.mediaSessionId = 0; this.requestSeq = 1;
     this.playerState = ''; this.currentTimeSec = -1; this.durationSec = -1;
     this.volumeLevel = -1; this.lastError = ''; this.buf = Buffer.alloc(0);
+    this.closeReason = ''; this.lastMessageAt = 0; this.receiverExited = false;
+    this.idleReason = '';
     this.waiters = [];
   }
   connect() {
@@ -604,17 +709,28 @@ class ChromecastClient {
         this.open = true;
         this.send('receiver-0', CC_NS.connection, '{"type":"CONNECT"}')
           .then(resolve, reject);
+        this.lastMessageAt = Date.now();
         this.heartbeat = setInterval(() => {
+          if (this.open && this.lastMessageAt
+              && Date.now() - this.lastMessageAt > 20000) {
+            this.closeReason = 'TV 응답이 끊겼어요(heartbeat).';
+            try { sock.destroy(); } catch {}
+            return;
+          }
           this.send('receiver-0', CC_NS.heartbeat, '{"type":"PING"}').catch(() => {});
         }, 5000);
       });
       this.sock = sock;
       sock.on('data', (chunk) => this.onData(chunk));
       sock.on('error', (e) => {
+        this.closeReason = 'TV 연결 오류: ' + e.message;
         if (!this.open) reject(new Error('TV에 연결하지 못했어요. (' + e.message + ')'));
         this.open = false; this.notify();
       });
-      sock.on('close', () => { this.open = false; this.notify(); });
+      sock.on('close', () => {
+        if (!this.closeReason) this.closeReason = 'TV가 연결을 종료했어요.';
+        this.open = false; this.notify();
+      });
       sock.on('timeout', () => { sock.destroy(); });
     });
   }
@@ -637,6 +753,7 @@ class ChromecastClient {
     }
   }
   onMessage(m) {
+    this.lastMessageAt = Date.now();
     let p = {};
     try { p = JSON.parse(m.payload || '{}'); } catch {}
     if (m.ns === CC_NS.heartbeat) {
@@ -646,6 +763,11 @@ class ChromecastClient {
     }
     if (m.ns === CC_NS.receiver && p.type === 'RECEIVER_STATUS' && p.status) {
       const app = (p.status.applications || [])[0];
+      if (!app && this.transportId) {
+        this.receiverExited = true;
+        this.closeReason = 'TV 수신기 앱이 종료됐어요.';
+        this.transportId = null;
+      }
       if (app) {
         if (app.transportId) this.transportId = app.transportId;
         if (app.sessionId) this.sessionId = app.sessionId;
@@ -661,6 +783,7 @@ class ChromecastClient {
         if (st.media && typeof st.media.duration === 'number')
           this.durationSec = st.media.duration;
         if (st.mediaSessionId) this.mediaSessionId = st.mediaSessionId;
+        if (st.idleReason) this.idleReason = st.idleReason;
         if (st.volume && typeof st.volume.level === 'number')
           this.volumeLevel = st.volume.level;
       } else if (['LOAD_FAILED', 'LOAD_CANCELLED', 'INVALID_REQUEST',
@@ -692,18 +815,36 @@ class ChromecastClient {
     if (!ok) throw new Error('TV 수신기가 응답하지 않아요. TV 전원과 같은 Wi-Fi인지 확인해 주세요.');
     await this.send(this.transportId, CC_NS.connection, '{"type":"CONNECT"}');
   }
-  async load(url, mime, title, subtitleUrl, startSec, durationSec) {
+  async load(url, mime, title, subtitleUrl, startSec, durationSec, opts) {
     if (!this.transportId) await this.launch();
-    this.lastError = ''; this.playerState = '';
+    this.lastError = ''; this.playerState = ''; this.idleReason = '';
     if (durationSec > 0) this.durationSec = durationSec;
+    const server = opts && opts.server;
+    const expectHit = !!(opts && opts.expectServerHit);
+    if (server) server.mediaHits = 0;
+    console.log('[cast] LOAD', mime, subtitleUrl ? 'with-subtitle' : 'no-subtitle');
     await this.send(this.transportId, CC_NS.media,
       ccBuildLoad(this.requestSeq++, url, mime, title, subtitleUrl, startSec, durationSec));
-    const ok = await this.waitFor(() =>
-      ['PLAYING', 'BUFFERING', 'PAUSED'].includes(this.playerState) || !!this.lastError,
-      30000);
-    if (this.lastError)
-      throw new Error('TV가 재생을 거부했어요. (' + this.lastError + ') 코덱이 TV와 안 맞을 수 있어요.');
-    if (!ok) throw new Error('TV 재생 시작이 확인되지 않아요. 잠시 뒤 다시 시도해 주세요.');
+    const t0 = Date.now();
+    while (Date.now() - t0 < 25000) {
+      if (this.lastError)
+        throw new Error('TV가 재생을 거부했어요. (' + this.lastError
+          + ') 코덱·컨테이너가 TV와 안 맞을 수 있어요.');
+      if (!this.open || this.receiverExited)
+        throw new Error(this.closeReason || 'TV가 연결을 종료했어요.');
+      if (['PLAYING', 'PAUSED'].includes(this.playerState)) return this.playerState;
+      if (this.playerState === 'BUFFERING'
+          && (!expectHit || (server && server.mediaHits > 0))
+          && Date.now() - t0 > 3000) return this.playerState;
+      if (expectHit && server && server.mediaHits === 0
+          && Date.now() - t0 > 12000)
+        throw new Error('TV가 파일 주소에 접속하지 못했어요. '
+          + '윈도우 방화벽에서 ToDa Player 허용이 필요할 수 있어요.');
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error('TV 재생 시작이 확인되지 않아요. (상태 '
+      + (this.playerState || '없음') + ', 서버 접속 '
+      + (server && server.mediaHits > 0 ? '있음' : '없음') + ')');
   }
   mediaCmd(obj) {
     obj.mediaSessionId = this.mediaSessionId;
@@ -877,5 +1018,6 @@ module.exports = {
   _test: { buildSearch, parseSsdpHeaders, parseDescription, buildSoap,
     buildMetadata, formatTime, parseTime, parseRange, cuesToSrt, cuesToVtt,
     parseSmi, mimeOf, MediaServer, soap, ccEncode, ccDecode, ccBuildLoad,
-    mdnsQuery, parseMdns, ChromecastClient, discoverChromecast },
+    mdnsQuery, parseMdns, ChromecastClient, discoverChromecast,
+    chooseLanIp, lanScore, isUsableIpv4, findLanIp },
 };

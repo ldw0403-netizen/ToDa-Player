@@ -2531,7 +2531,7 @@ if ($('mornyeFolderBtn2')) $('mornyeFolderBtn2').onclick = async () => {
 
 
 /* ============ 네트워크 전송 (크롬캐스트/DLNA TV 캐스트) ============ */
-const castState = { active: false, device: '', deviceObj: null, kind: '', playing: false, timer: null, volume: -1 };
+const castState = { active: false, device: '', deviceObj: null, kind: '', playing: false, timer: null, volume: -1, connecting: false, phase: '' };
 function castPayload() {
   return {
     file: state.current || '',
@@ -2547,7 +2547,7 @@ async function openCastMenu(anchor) {
   if (!window.toda || !window.toda.castDiscover) { toast('전송 기능을 쓸 수 없어요.'); return; }
   if (castState.active) {
     openMenu(anchor, [
-      { labelOnly: true, label: '📺 ' + castState.device + ' 전송 중'
+      { labelOnly: true, label: '📺 ' + castState.device + (castState.connecting ? ' 연결 중…' : ' 전송 중')
         + (castState.kind === 'chromecast' ? ' · 크롬캐스트' : ' · DLNA') },
       { labelOnly: true, label: '지금 재생 중: '
         + (($('nowTitle').textContent || '').trim() || baseName(state.current || '')) },
@@ -2583,15 +2583,22 @@ async function openCastMenu(anchor) {
   openMenu(anchor, devices.map((d) => ({
     label: '📺 ' + d.name + (d.kind === 'chromecast' ? '  · 크롬캐스트' : '  · DLNA'),
     action: async () => {
+      // 연결 시작 즉시 리모컨 화면을 띄운다(로딩 중 표시 포함)
+      castState.active = true; castState.connecting = true;
+      castState.device = d.name; castState.deviceObj = d;
+      castState.kind = d.kind || ''; castState.playing = false;
+      $('castBtn').classList.add('active');
+      openCastMenu(anchor);
       toast(d.name + '로 전송을 시작해요…');
       const res = await window.toda.castStart(d, castPayload()).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+      castState.connecting = false;
       if (!res || !res.ok) {
-        toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류')
-          + ' 코덱이 TV와 안 맞으면 재생이 안 될 수 있어요.');
+        castState.active = false; castState.deviceObj = null;
+        $('castBtn').classList.remove('active');
+        toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류'));
         return;
       }
-      castState.active = true; castState.device = res.device; castState.deviceObj = d;
-      castState.kind = d.kind || ''; castState.playing = true;
+      castState.device = res.device; castState.playing = true;
       state.paused = false; setPlayIcon(false);
       if (window.toda) window.toda.command('pause').catch(() => {});
       try { fallback.pause(); } catch {}
@@ -2617,13 +2624,17 @@ function castPlayFile(file) {
     if (!castState.active || !castState.deviceObj) return;
     if (window.toda) window.toda.command('pause').catch(() => {});
     try { fallback.pause(); } catch {}
-    state.position = 0;
+    state.position = 0; castState.connecting = true;
     const res = await window.toda.castStart(castState.deviceObj,
       Object.assign(castPayload(), { position: 0 })).catch(() => null);
+    castState.connecting = false;
     if (res && res.ok) {
       castState.playing = true; state.paused = false; setPlayIcon(false);
       toast(castState.device + '에서 재생 중이에요.');
-    } else toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류'));
+    } else {
+      castState.active = false; $('castBtn').classList.remove('active');
+      toast('전송 실패: ' + ((res && res.error) || '알 수 없는 오류'));
+    }
   }, 1400);
 }
 function castSkip(dir) {
@@ -2654,6 +2665,13 @@ function castPollStart() {
     if (!castState.active) { clearInterval(castState.timer); return; }
     const st = await window.toda.castStatus().catch(() => null);
     if (!st || !st.active) return;
+    if (st.open === false) {
+      castState.active = false; castState.playing = false;
+      clearInterval(castState.timer);
+      $('castBtn').classList.remove('active');
+      toast('전송이 종료됐어요. ' + (st.closeReason || st.lastError || ''));
+      return;
+    }
     if (st.position >= 0) state.position = st.position;
     if (st.duration > 0) state.duration = st.duration;
     castState.playing = !!st.playing; state.paused = !st.playing;

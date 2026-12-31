@@ -4725,12 +4725,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
 
     /** 현재 파일을 전송용 주소로 준비한다. [uri, fileName, size, srtUri, vttUri] */
-    private Object[] prepareCast() throws Exception {
+    private Object[] prepareCast(String targetHost) throws Exception {
         final Item it = currentItem;
         final String path = currentPath;
         if (castServer == null) castServer = new DlnaCast.MediaServer();
-        if (!castServer.start())
-            throw new DlnaCast.CastException("Wi-Fi 주소를 찾지 못했어요. 같은 Wi-Fi인지 확인해 주세요.");
+        if (!castServer.start(targetHost))
+            throw new DlnaCast.CastException("[주소] Wi-Fi 주소를 찾지 못했어요.");
         String fileName = it != null && it.title != null && it.title.contains(".")
             ? it.title : "stream.mp4";
         String uri; long size = -1;
@@ -4807,20 +4807,62 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             + " 코덱이 TV와 안 맞으면 재생이 안 될 수 있어요."));
     }
 
+
+    /** 자막 포함 → 자막 없이 → MKV는 MP4 표기로 순서대로 LOAD 재시도. 성공 시 자막 사용 여부 반환. */
+    private boolean castLoadWithFallback(Chromecast cc, String uri, String fileName,
+                                         String vttUri, long startPos, long dur)
+            throws Exception {
+        boolean expectHit = castServer != null
+            && uri.startsWith("http://" + castServer.lanIp() + ":");
+        java.util.function.IntSupplier hits =
+            () -> castServer != null ? castServer.mediaHits : -1;
+        String[][] attempts = vttUri != null
+            ? new String[][]{{uri, DlnaCast.mimeOf(fileName), vttUri},
+                             {uri, DlnaCast.mimeOf(fileName), null}}
+            : new String[][]{{uri, DlnaCast.mimeOf(fileName), null}};
+        Exception last = null;
+        for (String[] at : attempts) {
+            if (castServer != null) castServer.mediaHits = 0;
+            try {
+                cc.load(at[0], at[1], currentTitle, at[2],
+                    startPos / 1000.0, dur / 1000.0, hits, expectHit);
+                return at[2] != null;
+            } catch (Exception e) {
+                last = e; log("cast load attempt fail " + at[1] + " sub="
+                    + (at[2] != null) + " " + e.getMessage());
+                if (!cc.isOpen() || cc.receiverExited) throw e;
+                if (e.getMessage() != null
+                        && e.getMessage().contains("파일 주소에 접속하지 못")) throw e;
+            }
+        }
+        if (fileName.toLowerCase(java.util.Locale.US).endsWith(".mkv")
+                && castServer != null) {
+            String alt = castServer.alias(uri,
+                fileName.substring(0, fileName.length() - 4) + ".mp4", "video/mp4");
+            castServer.mediaHits = 0;
+            cc.load(alt, "video/mp4", currentTitle, null,
+                startPos / 1000.0, dur / 1000.0, hits, expectHit);
+            return false;
+        }
+        throw last != null ? last : new Exception("전송에 실패했어요.");
+    }
+
     private void startCast(DlnaCast.Device device) {
         final long startPos = positionMs;
         final long dur = durationMs;
         toast(device.name + "로 전송을 시작해요…");
         bg.execute(() -> {
             try {
-                Object[] pr = prepareCast();
+                Object[] pr = prepareCast(device.host);
                 String uri = (String) pr[0], fileName = (String) pr[1];
                 long size = (Long) pr[2];
                 String subUri = (String) pr[3];
                 String meta = DlnaCast.buildMetadata(currentTitle, uri,
                     DlnaCast.mimeOf(fileName), size, dur, subUri, "text/srt");
-                DlnaCast.setUri(device, uri, meta);
-                DlnaCast.play(device);
+                try { DlnaCast.setUri(device, uri, meta); DlnaCast.play(device); }
+                catch (Exception e) {
+                    throw new DlnaCast.CastException("[재생 요청] " + e.getMessage());
+                }
                 if (startPos > 3000) {
                     try { Thread.sleep(900); DlnaCast.seek(device, startPos); }
                     catch (Exception ignored) {}
@@ -4837,16 +4879,22 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         toast(device.name + "로 전송을 시작해요…");
         bg.execute(() -> {
             try {
-                Object[] pr = prepareCast();
+                Object[] pr = prepareCast(device.host);
                 String uri = (String) pr[0], fileName = (String) pr[1];
                 String vttUri = (String) pr[4];
                 Chromecast cc = new Chromecast(device);
-                cc.connect();
-                cc.launch();
-                cc.load(uri, DlnaCast.mimeOf(fileName), currentTitle, vttUri,
-                    startPos / 1000.0, dur / 1000.0);
+                try { cc.connect(); cc.launch(); }
+                catch (Exception e) {
+                    throw new DlnaCast.CastException("[연결] " + e.getMessage());
+                }
+                boolean usedSub;
+                try {
+                    usedSub = castLoadWithFallback(cc, uri, fileName, vttUri, startPos, dur);
+                } catch (Exception e) {
+                    throw new DlnaCast.CastException("[재생 요청] " + e.getMessage());
+                }
                 castCc = cc; castCcDevice = device; castDevice = null;
-                castStarted(device.name, vttUri != null);
+                castStarted(device.name, usedSub);
             } catch (Exception e) { castFailed(e); }
         });
     }
@@ -4856,18 +4904,27 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         final long dur = durationMs;
         bg.execute(() -> {
             try {
-                Object[] pr = prepareCast();
+                String targetHost = castCcDevice != null ? castCcDevice.host
+                    : castDevice != null ? castDevice.host : null;
+                Object[] pr = prepareCast(targetHost);
                 String uri = (String) pr[0], fileName = (String) pr[1];
                 long size = (Long) pr[2];
                 if (castCc != null && castCcDevice != null) {
-                    castCc.load(uri, DlnaCast.mimeOf(fileName), currentTitle,
-                        (String) pr[4], startPos / 1000.0, dur / 1000.0);
-                    castStarted(castCcDevice.name, pr[4] != null);
+                    boolean usedSub;
+                    try {
+                        usedSub = castLoadWithFallback(castCc, uri, fileName,
+                            (String) pr[4], startPos, dur);
+                    } catch (Exception e) {
+                        throw new DlnaCast.CastException("[재생 요청] " + e.getMessage());
+                    }
+                    castStarted(castCcDevice.name, usedSub);
                 } else if (castDevice != null) {
                     String meta = DlnaCast.buildMetadata(currentTitle, uri,
                         DlnaCast.mimeOf(fileName), size, dur, (String) pr[3], "text/srt");
-                    DlnaCast.setUri(castDevice, uri, meta);
-                    DlnaCast.play(castDevice);
+                    try { DlnaCast.setUri(castDevice, uri, meta); DlnaCast.play(castDevice); }
+                    catch (Exception e) {
+                        throw new DlnaCast.CastException("[재생 요청] " + e.getMessage());
+                    }
                     castStarted(castDevice.name, pr[3] != null);
                 }
             } catch (Exception e) { castFailed(e); }
@@ -4880,6 +4937,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             bg.execute(() -> {
                 if (castCc != null && castCcDevice != null) {
                     final Chromecast cc = castCc;
+                    if (!cc.isOpen() || cc.receiverExited) {
+                        final String reason = cc.closeReason.isEmpty()
+                            ? cc.lastError : cc.closeReason;
+                        runOnUiThread(() -> {
+                            if (castCc != cc) return;
+                            stopCast(false);
+                            toast("전송이 종료됐어요. " + reason);
+                        });
+                        return;
+                    }
                     cc.requestStatus();
                     try { Thread.sleep(350); } catch (Exception ignored) {}
                     runOnUiThread(() -> {
