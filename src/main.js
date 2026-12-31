@@ -1,5 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, Tray, Menu, nativeImage, shell, protocol, net: electronNet, session, powerSaveBlocker, safeStorage } = require('electron');
 const { pathToFileURL } = require('url');
+app.setName('ToDa Player');
+if (process.platform === 'win32') app.setAppUserModelId('com.todaplayer.app');
 app.disableHardwareAcceleration();
 protocol.registerSchemesAsPrivileged([{ scheme: 'toda', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const path = require('path');
@@ -1236,15 +1238,6 @@ app.whenReady().then(() => {
         res.on('close', () => { clientGone = true; abortProbe(); try{current && current.kill('SIGKILL');}catch{} });   // v1.4.7 [패치 1-2] 시크·전환 시 이전 프로세스 즉시 정리
       });
       };
-      ipcMain.handle('gif:capture', async (_e, file, pos) => {
-  try {
-    if (!file || !fs.existsSync(String(file))) return { ok: false, error: '로컬 파일에서만 GIF 캡처가 돼요.' };
-    const dir = path.join(app.getPath('downloads'), 'ToDaPlayer'); fs.mkdirSync(dir, { recursive: true });
-    const out = path.join(dir, 'toda-gif-' + new Date().toISOString().replace(/[:.]/g, '-') + '.gif');
-    await new Promise((res) => { const pr = spawn(ffmpegPath(), ['-hide_banner','-loglevel','error','-y','-ss',String(Math.max(0,Number(pos)||0)),'-t','3','-i',String(file),'-vf','fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse','-loop','0',out], { windowsHide: true }); pr.on('close', res); pr.on('error', res); });
-    return fs.existsSync(out) ? { ok: true, file: out } : { ok: false, error: 'GIF 생성 실패' };
-  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
-});
 /* v1.7.1 최적화: 같은 파일 시크·재시작마다 ffmpeg -i 진단을 반복하지 않는다.
          파일 경로+크기+수정시각 기준 10분 캐시. */
       let probeKey = '';
@@ -1324,12 +1317,28 @@ ipcMain.handle('screenshot:save', (_e, name, bytes) => {
 });
 ipcMain.handle('gif:capture', async (_e, file, pos) => {
   try {
-    if (!file || !fs.existsSync(String(file))) return { ok: false, error: '로컬 파일에서만 GIF 캡처가 돼요.' };
+    /* v1.9.4 NAS 릴레이(http://127.0.0.1:47821/nasfile/…)·직접 http 주소도
+       ffmpeg 입력으로 받는다. 기존에는 로컬 파일만 통과해 NAS 재생에서
+       캡처 GIF가 반응 없는 것처럼 보였다. 실패 사유도 그대로 돌려준다. */
+    const src = String(file || '');
+    if (!src || (!/^https?:\/\//i.test(src) && !fs.existsSync(src))) return { ok: false, error: 'GIF 캡처할 영상을 찾지 못했어요.' };
     const dir = path.join(app.getPath('downloads'), 'ToDaPlayer'); fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, 'toda-gif-' + new Date().toISOString().replace(/[:.]/g, '-') + '.gif');
-    await new Promise((res) => { const pr = spawn(ffmpegPath(), ['-hide_banner','-loglevel','error','-y','-ss',String(Math.max(0,Number(pos)||0)),'-t','3','-i',String(file),'-vf','fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse','-loop','0',out], { windowsHide: true }); pr.on('close', res); pr.on('error', res); });
-    return fs.existsSync(out) ? { ok: true, file: out } : { ok: false, error: 'GIF 생성 실패' };
-  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+    const ff = ffmpegPath();
+    const r = await new Promise((res) => {
+      let err = '';
+      const pr = spawn(ff, ['-hide_banner','-loglevel','error','-y','-ss',String(Math.max(0,Number(pos)||0)),'-t','3','-i',src,'-an','-vf','fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse','-loop','0',out], { windowsHide: true });
+      const timer = setTimeout(() => { try { pr.kill(); } catch {} }, 90000);
+      if (pr.stderr) pr.stderr.on('data', (d) => { err += d; if (err.length > 4000) err = err.slice(-4000); });
+      pr.on('close', (code) => { clearTimeout(timer); res({ code, err }); });
+      pr.on('error', (e) => { clearTimeout(timer); res({ code: -1, err: String(e && e.message || e) }); });
+    });
+    const size = fs.existsSync(out) ? fs.statSync(out).size : 0;
+    if (size > 0) { todaLogLine('[gif] 저장 ' + out + ' (' + size + 'B)'); return { ok: true, file: out }; }
+    const why = String(r.err || '').trim().split(/\r?\n/).filter(Boolean).pop() || ('ffmpeg 종료 코드 ' + r.code);
+    todaLogLine('[gif] 실패 ' + why);
+    return { ok: false, error: 'GIF 생성 실패 · ' + why.slice(0, 120) };
+  } catch (e) { return { ok: false, error: 'GIF 캡처 실패 · ' + String(e && e.message || e) }; }
 });
 /* v1.7.1 최적화: 재생 중 화면 절전·앱 일시중단 방지, 멈추면 해제 */
 let powerBlockId = null;
@@ -1571,7 +1580,7 @@ ipcMain.handle('player:command', (_e, command, value, value2) => {
   const map = {
     toggle: () => mpvCommand(['cycle', 'pause']), pause: () => mpvCommand(['set_property', 'pause', true]),
     play: () => mpvCommand(['set_property', 'pause', false]), stop: () => { mpvCommand(['stop']); setTray('stopped'); },
-    seek: () => mpvCommand(['seek', value, 'absolute']), seekBy: () => mpvCommand(['seek', value, 'relative']),
+    seek: () => mpvCommand(['seek', value, 'absolute+exact']), osd: () => mpvCommand(['show-text', String(value || ''), 2200]), seekBy: () => mpvCommand(['seek', value, 'relative']),
     volume: () => { settings.volume = value; saveState(); mpvCommand(['set_property', 'volume', value]); },
     speed: () => { settings.speed = value; saveState(); mpvCommand(['set_property', 'speed', value]); },
     audioTrack: () => mpvCommand(['cycle', 'audio']), subtitleTrack: () => mpvCommand(['cycle', 'sub']),

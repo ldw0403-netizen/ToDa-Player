@@ -4,6 +4,7 @@
   "license": "UNLICENSED",
   "main": "src/main.js",
   "name": "toda-player",
+  "productName": "ToDa Player",
   "version": "1.9.4",
   "dependencies": {
     "koffi": "^3.5.1",

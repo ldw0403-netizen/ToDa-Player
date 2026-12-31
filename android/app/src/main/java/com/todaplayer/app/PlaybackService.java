@@ -24,6 +24,13 @@ public class PlaybackService extends Service {
     interface Control { void onControl(String action); }
     private static volatile Control control;
     static void setControl(Control c) { control = c; }
+    // 홈 위젯 버튼용: 컨트롤이 살아 있으면 전달하고 true, 없으면 false(호출 쪽이 앱을 연다).
+    static boolean dispatch(String action) {
+        Control c = control;
+        if (c == null) return false;
+        c.onControl(action);
+        return true;
+    }
 
     static final String ACTION_UPDATE = "com.todaplayer.app.PLAYBACK_UPDATE";
     static final String ACTION_STOP = "com.todaplayer.app.PLAYBACK_STOP";
@@ -31,6 +38,7 @@ public class PlaybackService extends Service {
     static final String ACTION_NEXT = "com.todaplayer.app.PLAYBACK_NEXT";
     static final String ACTION_PREV = "com.todaplayer.app.PLAYBACK_PREV";
     static final String ACTION_CLOSE = "com.todaplayer.app.PLAYBACK_CLOSE";
+    static final String ACTION_FAV = "com.todaplayer.app.PLAYBACK_FAV";
 
     private static final String CHANNEL = "toda_playback";
     private static final int NOTI_ID = 1701;

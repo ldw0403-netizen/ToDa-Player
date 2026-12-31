@@ -45,6 +45,12 @@
             </intent-filter>
         </activity>
         <service android:name=".PlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <receiver android:name=".ToDaWidgetProvider" android:exported="true" android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_toda_info" />
+        </receiver>
         <provider android:name=".UpdateApkProvider" android:authorities="com.todaplayer.app.updateprovider" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

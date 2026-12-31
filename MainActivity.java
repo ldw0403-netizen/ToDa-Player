@@ -1280,7 +1280,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             : "night".equals(nm) ? "dynaudnorm=f=100:g=21:p=0.8,alimiter=limit=0.85" : "";
         applyAudioFilters();
         try { MPVLib.INSTANCE.setPropertyDouble("audio-delay", prefs.getFloat("audioDelay", 0)); } catch (Throwable ignored) {}
+        String widgetAction = getIntent() == null ? null
+            : getIntent().getStringExtra("widgetAction");
         if (getIntent() != null && getIntent().getData() != null) playUri(getIntent().getData());
+        else if (widgetAction != null) {
+            // 위젯에서 앱이 꺼진 상태로 눌린 경우: 최근 음악을 바로 재생한다.
+            handler.postDelayed(() -> onPlaybackControl(widgetAction), 450);
+        }
         else if (prefs.getBoolean("startLast", true)) {
             // 피드백: 시작하면 전에 재생했던 동영상이 바로 나오게.
             // 최근 재생 목록을 재생 리스트로 잡아 다음 곡·셔플도 이어진다.
@@ -1301,6 +1307,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             }, 400);
         }
         handler.post(tick);
+        syncWidgetIdle();
         log("start v" + VERSION);
         // 실행 직후 화면을 막지 않게 늦춰서 조용히 확인한다. 새 버전일 때만 알린다.
         handler.postDelayed(() -> checkForUpdate(false), 600); // v1.9.2 켜자마자 백그라운드로 먼저 확인
@@ -1920,6 +1927,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             subtitle.bringToFront(); gestureLabel.bringToFront(); }
         applySubtitleStyle(); subtitle.bringToFront();
         if (isAudio) loadAlbumArt(it);
+        // 영상 재생으로 위젯 앨범아트를 지우지 않는다: 위젯은 음악 연동이라
+        // 마지막 노래 아트가 남아 있어야 한다.
         // NAS 인증 헤더 (최근 재생 kind=local이어도 저장 서버 주소면 붙인다)
         applyNasHeadersForUrl(it.path);
         if (!"yt".equals(it.kind)) {
@@ -2417,6 +2426,19 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     // 백그라운드 재생 유지: 포그라운드 서비스+웨이크락+미디어 세션.
     // 없으면 화면을 끈 뒤 30~40분쯤 지나 시스템이 프로세스를 정리해 꺼진다.
     private void updatePlaybackService() {
+        // 홈 위젯 상태는 서비스 on/off와 무관하게 항상 최신으로 남긴다.
+        try {
+            String wt = currentItem != null && currentItem.metaTitle != null
+                    && !currentItem.metaTitle.isEmpty() ? currentItem.metaTitle
+                : currentTitle == null ? "" : currentTitle.replaceAll(
+                    "(?i)\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$", "");
+            if (currentPath != null && !currentPath.isEmpty())
+                prefs.edit().putString("widgetPath", currentPath).apply();
+            ToDaWidgetProvider.saveState(this, wt,
+                currentItem != null && currentItem.artist != null ? currentItem.artist : "",
+                !homeVisible && wantPlay && !paused
+                    && currentPath != null && !currentPath.isEmpty());
+        } catch (Throwable ignored) {}
         try {
             if (homeVisible || currentPath == null || currentPath.isEmpty()) {
                 stopPlaybackService(); return;
@@ -2496,11 +2518,115 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void onPlaybackControl(String action) {
         runOnUiThread(() -> {
             log("playback control " + action);
-            if (PlaybackService.ACTION_TOGGLE.equals(action)) toggle();
-            else if (PlaybackService.ACTION_NEXT.equals(action)) playStep(1);
-            else if (PlaybackService.ACTION_PREV.equals(action)) playStep(-1);
-            else if (PlaybackService.ACTION_CLOSE.equals(action)) stopPlayback();
+            if (PlaybackService.ACTION_CLOSE.equals(action)) { stopPlayback(); return; }
+            widgetControl(action);
         });
+    }
+    // 위젯·알림·잠금화면 공통: 재생 중이면 토글/이동, 홈이거나 아무것도
+    // 안 잡혀 있으면 최근 음악부터 재생한다. 앱이 실행 중이어도, 꺼진
+    // 상태에서 위젯으로 깨워졌어도 같은 경로로 노래가 나온다.
+    private void widgetControl(String action) {
+        boolean active = !homeVisible && currentItem != null
+            && currentPath != null && !currentPath.isEmpty();
+        if (PlaybackService.ACTION_TOGGLE.equals(action)) {
+            if (active) { toggle(); return; }
+            if (currentItem != null && isAudioCurrent
+                    && currentPath != null && !currentPath.isEmpty()) {
+                log("widget resume current audio " + currentTitle);
+                playRecent(currentItem); return;
+            }
+            startRecentAudio(0);
+        } else if (PlaybackService.ACTION_NEXT.equals(action)) {
+            if (active && !playlist.isEmpty()) playStep(1); else startRecentAudio(1);
+        } else if (PlaybackService.ACTION_PREV.equals(action)) {
+            if (active && !playlist.isEmpty()) playStep(-1); else startRecentAudio(-1);
+        } else if (PlaybackService.ACTION_FAV.equals(action)) {
+            if (currentItem != null && currentPath != null && !currentPath.isEmpty()) toggleFav();
+            else {
+                List<Item> items = recentAudioItems();
+                if (!items.isEmpty()) toggleFavItem(items.get(0));
+                else toast("즐겨찾기할 음악이 없어요.");
+            }
+            ToDaWidgetProvider.updateAll(this);
+        }
+    }
+    private boolean isAudioItem(Item it) {
+        return it != null && (AUDIO_RE.matcher(it.title == null ? "" : it.title).find()
+            || (it.path != null && AUDIO_RE.matcher(it.path.split("\\?")[0]).find()));
+    }
+    private List<Item> recentAudioItems() {
+        List<Item> items = new ArrayList<>();
+        JSONArray a = storedList("recent");
+        for (int i = 0; i < a.length(); i++) { JSONObject o = a.optJSONObject(i);
+            if (o == null || o.optString("p").isEmpty()) continue;
+            Item ri = new Item(o.optString("t"), o.optString("p"), o.optString("kind", "local"));
+            if (!o.optString("sp").isEmpty()) { ri.subPath = o.optString("sp"); ri.subTitle = o.optString("st"); }
+            if (isAudioItem(ri)) items.add(ri);
+        }
+        return items;
+    }
+    private void startRecentAudio(int offset) {
+        List<Item> items = recentAudioItems();
+        if (items.isEmpty()) {
+            // 최근 음악이 없으면 최근 재생 첫 항목이라도 연다.
+            JSONArray a = storedList("recent");
+            for (int i = 0; i < a.length() && items.isEmpty(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null && !o.optString("p").isEmpty()) {
+                    Item ri = new Item(o.optString("t"), o.optString("p"), o.optString("kind", "local"));
+                    if (!o.optString("sp").isEmpty()) { ri.subPath = o.optString("sp"); ri.subTitle = o.optString("st"); }
+                    items.add(ri);
+                }
+            }
+        }
+        if (items.isEmpty()) { toast("재생할 음악이 없어요. 음악을 한 번 재생하면 위젯으로 이어 들을 수 있어요."); return; }
+        playlist = items;
+        playIndex = Math.floorMod(offset, items.size());
+        history.clear(); shuffleBag.clear(); shuffleRoundDone = false;
+        log("widget start recent audio idx=" + playIndex + " size=" + items.size()
+            + " " + items.get(playIndex).title);
+        playRecent(items.get(playIndex));
+    }
+    // 재생이 없을 때 위젯에 최근 음악 제목·앨범아트를 미리 연동해 둔다.
+    // 앱을 껐다 켜도, 홈으로 나와도 위젯이 마지막 노래를 보여준다.
+    private void syncWidgetIdle() {
+        try {
+            if (!homeVisible && currentPath != null && !currentPath.isEmpty()) return;
+            List<Item> items = recentAudioItems();
+            if (items.isEmpty()) {
+                ToDaWidgetProvider.saveState(this,
+                    prefs.getString("widgetTitle", ""), prefs.getString("widgetArtist", ""), false);
+                return;
+            }
+            Item it = items.get(0);
+            String wt = it.title == null ? "" : it.title.replaceAll(
+                "(?i)\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$", "");
+            prefs.edit().putString("widgetPath", it.path).apply();
+            ToDaWidgetProvider.saveState(this, wt, prefs.getString("widgetArtist", ""), false);
+            loadWidgetArt(it);
+        } catch (Throwable ignored) {}
+    }
+    private void loadWidgetArt(Item it) {
+        if (it == null || it.path == null) return;
+        final String path = it.path;
+        bg.execute(() -> { try {
+            MediaMetadataRetriever r = new MediaMetadataRetriever();
+            if (path.startsWith("content://")) r.setDataSource(this, Uri.parse(path));
+            else if (path.startsWith("http")) r.setDataSource(path, new HashMap<>());
+            else r.setDataSource(path);
+            byte[] pic = r.getEmbeddedPicture();
+            String artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+            String mTitle = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+            r.release();
+            if (homeVisible || currentPath == null || currentPath.isEmpty()) {
+                String wt = mTitle != null && !mTitle.isEmpty() ? mTitle
+                    : (it.title == null ? "" : it.title.replaceAll(
+                        "(?i)\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$", ""));
+                ToDaWidgetProvider.saveState(this, wt, artist == null ? "" : artist, false);
+                if (pic != null) ToDaWidgetProvider.saveArt(this,
+                    BitmapFactory.decodeByteArray(pic, 0, pic.length));
+            }
+        } catch (Throwable ignored) {} });
     }
     // 전체화면(가로 고정) 해제: 뒤로가기·홈·중지 어느 경로로 나가도
     // 가로 고정이 남아 세로로 안 돌아오는 일이 없게 한곳에서 푼다.
@@ -2527,6 +2653,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE);
         if (unlockBtn != null) unlockBtn.setVisibility(View.GONE);
         applyAdaptiveLayout(); refreshSideList(); updateDownloadChip();
+        syncWidgetIdle();
     }
     @Override public void onBackPressed() {
         if (sidebarOpen) { sidebarOpen = false; applyAdaptiveLayout(); return; }
@@ -2540,7 +2667,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     @Override protected void onPause() { saveResume(); super.onPause(); }
     private void stopPlayback() { exitImmersive(); wantPlay = false; stopPlaybackService(); invalidateYouTubePlayback("stop"); hideRotationCoverNow(); saveResume(); if (prefs.getBoolean("screenLock", false)) setLock(false); if (mpvReady) try { MPVLib.INSTANCE.setPropertyBoolean("pause", true); } catch (Throwable ignored) {} currentPath = ""; title.setText("동영상을 선택하세요"); subtitle.setText("");
         homeVisible = true; homeView.setVisibility(View.VISIBLE); fabBtn.setVisibility(View.VISIBLE); if (musicFab != null) musicFab.setVisibility(View.VISIBLE);
-        topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE); refreshSideList(); }
+        topBar.setVisibility(View.GONE); bottomBar.setVisibility(View.GONE); refreshSideList(); syncWidgetIdle(); }
     private void toggle() { if (!mpvReady) { toast("재생 엔진이 준비되지 않았어요."); return; }
         // 파일이 안 잡힌 채 멈춰 있으면 cycle pause가 무반응이다. 다시 연다.
         if (durationMs <= 0 && currentItem != null && !currentPath.isEmpty()
@@ -2713,13 +2840,22 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             if (it.metaTitle == null || it.metaTitle.isEmpty()) it.metaTitle = mTitle0;
             if (it.artist == null || it.artist.isEmpty()) it.artist = artist;
             if (it.album == null || it.album.isEmpty()) it.album = album;
+            if (it.path.equals(currentPath)) ToDaWidgetProvider.saveState(this,
+                it.metaTitle != null && !it.metaTitle.isEmpty() ? it.metaTitle
+                    : (it.title == null ? "" : it.title.replaceAll(
+                        "(?i)\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$", "")),
+                it.artist == null ? "" : it.artist, wantPlay && !paused);
             runOnUiThread(() -> { if (musicArtist != null && it.path.equals(currentPath))
                 musicArtist.setText(it.artist != null && !it.artist.isEmpty()
                     ? it.artist + (it.album != null && !it.album.isEmpty() ? " · " + it.album : "") : "ToDa Music");
                 if (it.path.equals(currentPath)) updateMusicInfo(); });
-            if (pic != null) { Bitmap b = BitmapFactory.decodeByteArray(pic, 0, pic.length); runOnUiThread(() -> albumArt.setImageBitmap(b)); }
-            else runOnUiThread(() -> albumArt.setImageResource(R.mipmap.ic_launcher));
-        } catch (Exception e) { runOnUiThread(() -> albumArt.setImageResource(R.mipmap.ic_launcher)); } });
+            if (pic != null) { Bitmap b = BitmapFactory.decodeByteArray(pic, 0, pic.length);
+                if (it.path.equals(currentPath)) ToDaWidgetProvider.saveArt(this, b);
+                runOnUiThread(() -> albumArt.setImageBitmap(b)); }
+            else { if (it.path.equals(currentPath)) ToDaWidgetProvider.saveArt(this, null);
+                runOnUiThread(() -> albumArt.setImageResource(R.mipmap.ic_launcher)); }
+        } catch (Exception e) { if (it.path.equals(currentPath)) ToDaWidgetProvider.saveArt(this, null);
+            runOnUiThread(() -> albumArt.setImageResource(R.mipmap.ic_launcher)); } });
     }
     // 최근·즐겨찾기
     private JSONArray storedList(String key) { try { return new JSONArray(prefs.getString(key, "[]")); } catch (Exception e) { return new JSONArray(); } }
@@ -2739,15 +2875,21 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private boolean isFav() { JSONArray a = storedList("favorites"); for (int i = 0; i < a.length(); i++) if (a.optJSONObject(i) != null && a.optJSONObject(i).optString("p").equals(currentPath)) return true; return false; }
     private void updateFavBtn() { if (favBtn != null) favBtn.setImageBitmap(iconBitmap(isFav() ? "starOn" : "star", isFav() ? Color.rgb(251,191,36) : Color.WHITE)); }
     private void toggleFav() { if (currentPath.isEmpty()) { toast("재생 중인 파일이 없어요."); return; }
+        toggleFavItem(currentItem != null ? currentItem : new Item(currentTitle, currentPath, "local")); }
+    private void toggleFavItem(Item it) {
+        if (it == null || it.path == null || it.path.isEmpty()) return;
         JSONArray a = storedList("favorites"); JSONArray out = new JSONArray(); boolean removed = false;
-        try { for (int i = 0; i < a.length(); i++) { JSONObject o = a.getJSONObject(i); if (o.optString("p").equals(currentPath)) removed = true; else out.put(o); }
-            if (!removed) { JSONObject rec = new JSONObject().put("t", currentTitle).put("p", currentPath)
-                .put("kind", currentItem == null ? "local" : currentItem.kind);
-                if (currentItem != null && currentItem.subPath != null && !currentItem.subPath.isEmpty())
-                    rec.put("sp", currentItem.subPath).put("st", currentItem.subTitle == null ? "" : currentItem.subTitle);
+        try { for (int i = 0; i < a.length(); i++) { JSONObject o = a.getJSONObject(i); if (o.optString("p").equals(it.path)) removed = true; else out.put(o); }
+            if (!removed) { JSONObject rec = new JSONObject().put("t", it.title).put("p", it.path)
+                .put("kind", it.kind == null ? "local" : it.kind);
+                if (it.subPath != null && !it.subPath.isEmpty())
+                    rec.put("sp", it.subPath).put("st", it.subTitle == null ? "" : it.subTitle);
                 out.put(rec); }
         } catch (Exception ignored) {}
-        prefs.edit().putString("favorites", out.toString()).apply(); updateFavBtn(); toast(removed ? "즐겨찾기에서 뺐어요." : "즐겨찾기에 넣었어요."); }
+        prefs.edit().putString("favorites", out.toString())
+            .putString("widgetPath", it.path).apply();
+        updateFavBtn(); ToDaWidgetProvider.updateAll(this);
+        toast(removed ? "즐겨찾기에서 뺐어요." : "즐겨찾기에 넣었어요."); }
 
     private void showListMenu() {
         String[] items = {"재생 리스트 (" + playlist.size() + ")", "최근 재생", "즐겨찾기", "영상 폴더 직접 지정", "음원 폴더 직접 지정", "초기화 (즐겨찾기 유지)"};
@@ -3648,7 +3790,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     if (!looksLikeSubtitle(text) && !text.contains("[")) { log("paired lyrics empty/broken, embedded fallback " + it.subTitle); return; }
                     runOnUiThread(() -> { if (!it.path.equals(currentPath)) return;
                         parseSubtitleText(text, it.subTitle == null ? ".lrc" : it.subTitle);
-                        toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요"
+                        if (!isAudio) toast("같은 이름 자막을 불러왔어요"
                             + (it.subTitle == null ? "." : ": " + it.subTitle)); });
                     log("mornye paired lyrics " + it.subTitle);
                 } catch (Exception e) { log("paired lyrics fail " + e); }
@@ -3662,7 +3804,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             for (String ext : exts) {
                 File f = new File(base + ext);
                 if (f.exists()) { bg.execute(() -> { try { String text = new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
-                    runOnUiThread(() -> { parseSubtitleText(text, ext); toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요: " + f.getName()); }); } catch (Exception ignored) {} }); return; }
+                    runOnUiThread(() -> { parseSubtitleText(text, ext); if (!isAudio) toast("같은 이름 자막을 불러왔어요: " + f.getName()); }); } catch (Exception ignored) {} }); return; }
             }
             return;
         }
@@ -3692,7 +3834,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                             String hint = cand[1];
                             runOnUiThread(() -> { if (!it.path.equals(currentPath)) return;
                                 parseSubtitleText(text, hint);
-                                toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요"
+                                if (!isAudio) toast("같은 이름 자막을 불러왔어요"
                                     + (it.subTitle == null ? "." : ": " + it.subTitle)); });
                             return;
                         }
@@ -3756,7 +3898,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                             String hint = cand[1];
                             runOnUiThread(() -> { if (!it.path.equals(currentPath)) return;
                                 parseSubtitleText(text, hint);
-                                toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요"
+                                if (!isAudio) toast("같은 이름 자막을 불러왔어요"
                                     + (it.subTitle == null ? "." : ": " + it.subTitle)); });
                             return;
                         }
@@ -3787,7 +3929,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                                 if (in == null) continue;
                                 String text = new String(readAll(in), StandardCharsets.UTF_8);
                                 runOnUiThread(() -> { parseSubtitleText(text, name);
-                                    toast((isAudio ? "가사를" : "같은 이름 자막을") + " 불러왔어요: " + name); });
+                                    if (!isAudio) toast("같은 이름 자막을 불러왔어요: " + name); });
                                 return;
                             } catch (Exception e) { log("sidecar read fail " + name + " " + e); }
                         }
@@ -4306,13 +4448,78 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             applyAudioFilters();
         });
     }
+    // v1.9.4 자막 시간창 실시간 연동: 전체 자막을 보여주고 재생 위치의 줄을
+    // 강조하며 자동으로 따라 스크롤한다. 줄을 누르면 그 구간으로 이동한다.
+    // (기존에는 처음 500줄만 정적으로 떠서 현재 구간을 알 수 없었다)
     private void showSubtitleTimeWindow() {
         if (cues == null || cues.isEmpty()) { toast("자막이 없어요. 자막을 먼저 연결해 주세요."); return; }
-        int n = Math.min(cues.size(), 500); String[] labels = new String[n]; long[] ts = new long[n];
-        for (int i = 0; i < n; i++) { Cue c = cues.get(i); ts[i] = c.start;
-            String t = c.text == null ? "" : c.text.replaceAll("<[^>]+>", "").replace("\n", " ");
-            labels[i] = fmt(c.start) + " ~ " + fmt(c.end) + "  " + (t.length() > 40 ? t.substring(0, 40) : t); }
-        showActionList("자막 시간창", labels, w -> { try { MPVLib.INSTANCE.command(new String[]{"seek", String.valueOf(ts[w] / 1000.0), "absolute"}); } catch (Throwable ignored) {} return null; });
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(10), dp(4), dp(10), dp(4));
+        TextView now = new TextView(this);
+        now.setTextSize(14); now.setPadding(dp(14), dp(8), dp(14), dp(8));
+        now.setTextColor(Color.rgb(255, 209, 102));
+        box.addView(now);
+        LinearLayout listBox = new LinearLayout(this); listBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(listBox);
+        ScrollView scroll = new ScrollView(this); scroll.addView(box);
+        final List<Cue>[] rendered = new List[]{null};
+        final TextView[][] rows = new TextView[1][];
+        final int[] activeIdx = {-2};
+        final long[] manualUntil = {0};
+        scroll.setOnTouchListener((v, e) -> { manualUntil[0] = System.currentTimeMillis() + 5000; return false; });
+        Runnable render = () -> {
+            rendered[0] = cues;
+            activeIdx[0] = -2;
+            listBox.removeAllViews();
+            rows[0] = new TextView[rendered[0].size()];
+            for (int i = 0; i < rendered[0].size(); i++) {
+                Cue c = rendered[0].get(i);
+                String t = c.text == null ? "" : c.text.replaceAll("<[^>]+>", "").replace("\n", " ");
+                TextView row = new TextView(this);
+                row.setText(fmt(c.start) + " ~ " + fmt(c.end) + "  " + t);
+                row.setTextSize(15); row.setPadding(dp(14), dp(11), dp(14), dp(11));
+                row.setTextColor(textColor());
+                final long target = c.start;
+                row.setOnClickListener(v -> {
+                    manualUntil[0] = 0;
+                    try { MPVLib.INSTANCE.command(new String[]{"seek",
+                        String.valueOf(Math.max(0, target - (long) (subDelay * 1000)) / 1000.0), "absolute"}); }
+                    catch (Throwable ignored) {}
+                });
+                rows[0][i] = row;
+                listBox.addView(row);
+            }
+        };
+        render.run();
+        final Dialog[] dlg = new Dialog[1];
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (dlg[0] == null || !dlg[0].isShowing()) return;
+            if (rendered[0] != cues) render.run();
+            List<Cue> cs = rendered[0];
+            long t = positionMs + (long) (subDelay * 1000);
+            now.setText("현재 " + fmt(positionMs));
+            int idx = -1;
+            for (int i = 0; i < cs.size(); i++) { if (cs.get(i).start <= t) idx = i; else break; }
+            if (idx != activeIdx[0]) {
+                if (activeIdx[0] >= 0 && rows[0] != null && activeIdx[0] < rows[0].length) {
+                    rows[0][activeIdx[0]].setBackground(null);
+                    rows[0][activeIdx[0]].setTextColor(textColor());
+                }
+                activeIdx[0] = idx;
+                if (idx >= 0 && rows[0] != null && idx < rows[0].length) {
+                    TextView row = rows[0][idx];
+                    row.setBackground(rounded(Color.argb(82, 21, 155, 6), 12, 0));
+                    row.setTextColor(Color.WHITE);
+                    if (System.currentTimeMillis() >= manualUntil[0])
+                        scroll.post(() -> scroll.smoothScrollTo(0,
+                            Math.max(0, row.getTop() + listBox.getTop() - scroll.getHeight() / 2)));
+                }
+            }
+            handler.postDelayed(tick[0], 250);
+        };
+        dlg[0] = pretty().setTitle("자막 시간창").setView(scroll).setNegativeButton("닫기", null).show();
+        handler.post(tick[0]);
     }
     private void captureGif() {
         toast("GIF 캡처 중... 현재 화면부터 3초");
@@ -4484,12 +4691,25 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void showScreenSettings() {
         String[] items = {"테마", "화면 비율", "화면 크기 미세 조정 · 꽉 찬 비율",
-            "영상 보정 (명도·대비·채도·감마·색상)", "밝기"};
+            "영상 보정 (명도·대비·채도·감마·색상)", "밝기",
+            "홈 위젯 투명도", "홈 위젯 테마"};
         pretty().setTitle("화면").setItems(items, (d, w) -> {
             if (w == 0) showThemePick();
             else if (w == 1) showAspect();
             else if (w == 2) showAspectFine();
             else if (w == 3) showVideoAdjust();
+            else if (w == 5) { String[] b = {"불투명 (100%)", "85%", "70%", "50%", "30% (많이 투명)"};
+                int[] bv = {100, 85, 70, 50, 30};
+                int curB = 0; for (int i = 0; i < bv.length; i++)
+                    if (bv[i] == prefs.getInt("widgetAlpha", 100)) curB = i;
+                showCheckedPick("홈 위젯 투명도", b, curB, w2 -> {
+                    prefs.edit().putInt("widgetAlpha", bv[w2]).apply();
+                    ToDaWidgetProvider.updateAll(this);
+                    toast("홈 위젯 배경 " + bv[w2] + "%"); }); }
+            else if (w == 6) pickPref("홈 위젯 테마",
+                new String[]{"다크 (기본)", "라이트", "토다 그린", "시네마 네이비", "OLED 블랙"},
+                new String[]{"dark", "light", "green", "navy", "black"},
+                "widgetTheme", () -> ToDaWidgetProvider.updateAll(this));
             else { String[] b = {"50%", "75%", "100%", "125%", "150%"}; int[] bv = {50, 75, 100, 125, 150};
                 int curB = 2; for (int i = 0; i < bv.length; i++) if (bv[i] == prefs.getInt("brightness", 100)) curB = i;
                 showCheckedPick("밝기", b, curB, w2 -> { prefs.edit().putInt("brightness", bv[w2]).apply();
@@ -6915,8 +7135,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 boolean synced = item != null && !item.optString("syncedLyrics").isEmpty();
                 runOnUiThread(() -> { if (!it.path.equals(currentPath) || !cues.isEmpty()) return;
                     parseSubtitleText(lyr, ".lrc");
-                    if (!cues.isEmpty()) toast("가사를 자동으로 찾았어요" + (synced ? " (싱크 가사)" : ""));
-                    else prefs.edit().putLong(missKey, System.currentTimeMillis()).apply(); });
+                    if (cues.isEmpty()) prefs.edit().putLong(missKey, System.currentTimeMillis()).apply(); });
             } catch (Exception e) { log("auto lyrics fail " + e); }
         });
     }
@@ -7862,6 +8081,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         return null;
     }
     private void ytPlay(String videoId, String label) {
+        currentTitle = label == null ? "" : label;
+        ToDaWidgetProvider.saveArt(this, null);
+        ToDaWidgetProvider.saveState(this, currentTitle, "YouTube", true);
         ytClickAtMs = System.currentTimeMillis(); ytStartLogged = false;
         ytStreamDispatched = false;
         int sess = ++ytSession; ytStallSwitches = 0; ytLastSwitchAt = 0;
@@ -9637,7 +9859,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         });
         gestureLabel.setClickable(false);
     }
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); if (intent != null && intent.getData() != null) playUri(intent.getData()); }
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent);
+        if (intent != null && intent.getStringExtra("widgetAction") != null)
+            onPlaybackControl(intent.getStringExtra("widgetAction"));
+        else if (intent != null && intent.getData() != null) playUri(intent.getData()); }
     @Override protected void onResume() { super.onResume(); hideSystemBars(); if (topBar != null) showControls();
         // 모든 파일 접근 허용 설정에서 돌아오면 선택창을 이어서 연다 (v1.9.2).
         if (pendingBrowserReq >= 0 && allFilesAccess()) {

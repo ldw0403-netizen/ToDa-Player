@@ -944,3 +944,14 @@ body.audio-mode #subLayer{bottom:12% !important}
 #chapterDots i{position:absolute;width:7px;height:7px;border-radius:50%;background:#ffd166;border:1px solid rgba(0,0,0,.45);transform:translate(-50%,-50%)}
 .sub-time-list{max-height:60vh;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
 .sub-time-list button{text-align:left;white-space:normal}
+
+/* v1.9.4 자막 시간창 실시간 연동 */
+.popup-menu.sub-time-window{width:min(540px,94vw);max-width:min(540px,94vw)}
+.sub-time-now{margin-left:auto;margin-right:8px;color:#ffd166;font-weight:800;font-variant-numeric:tabular-nums}
+.sub-time-list{max-height:min(62vh,560px);overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding-right:2px}
+.sub-time-row{display:flex;gap:10px;align-items:baseline;width:100%;background:none;border:0;color:inherit;padding:6px 8px;border-radius:8px;cursor:pointer;text-align:left;font-size:13px;white-space:normal}
+.sub-time-row:hover{background:rgba(255,255,255,.12)}
+.sub-time-row.active{background:rgba(21,155,6,.32);color:#fff;font-weight:700}
+.sub-time-range{flex:none;color:#94a3b8;font-size:11px;font-variant-numeric:tabular-nums}
+.sub-time-row.active .sub-time-range{color:#ffd166}
+.sub-time-text{flex:1 1 auto;min-width:0}

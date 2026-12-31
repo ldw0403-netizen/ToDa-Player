@@ -12,7 +12,7 @@ const $ = (id) => document.getElementById(id);
 const state = { settings: {}, recent: [], files: [], current: null, duration: 0, position: 0, paused: true, info: {}, cue: { text: '', start: 0, end: 0 }, fs: false, muted: false, miniPip: false, seekBase: 0, realDuration: 0, srcSwitching: false, audioSync: 0, chapters: [], audioTrack: 0, subtitleTrack: -1, tracks: null };
 const fallback = $('fallbackVideo');
 let controlsVisible = true, idleTimer = null, boundsTimer = null, toastTimer = null;
-let locked = false, night = false, ontop = false, abA = null, rot = 0, zoom = 0, trackFlip = false;
+let locked = false, night = false, ontop = false, abA = null, abB = null, abFile = null, abCooldownUntil = 0, rot = 0, zoom = 0, trackFlip = false;
 let subPanel = null;
 
 
@@ -40,7 +40,7 @@ function setMarqueeText(el, text) {
   requestAnimationFrame(measure);
 }
 
-function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200); }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200); if (window.toda && typeof mpvMode === 'function' && mpvMode()) window.toda.command('osd', String(msg)).catch(() => {}); }
 function baseName(p) { const b = String(p).split(/[\\/]/).pop(); try { return decodeURIComponent(b); } catch { return b; } }
 /* v1.5.1 재생 버튼 아이콘: 글리프(▶) 베어링 때문에 중심이 어긋나 SVG로 정중앙 고정 */
 function setPlayIcon(paused) {
@@ -1059,7 +1059,7 @@ async function play(file) {
       return;
     }
   }
-  closeYoutube(); mvChainFile = null;
+  closeYoutube(); mvChainFile = null; resetAb(true);
   state.lyrics = []; state.cue = null; updateKaraoke();   // v1.3.3 [패치2] 곡 변경 시 이전 가사 하이라이트 잔상 즉시 초기화
   const _pi = playlist.indexOf(file); if (_pi >= 0) playIndex = _pi;
   state.settings.subtitleDelay = 0; updateSubSyncLabel(); state.audioSync = 0; if (audioDelayNode) audioDelayNode.delayTime.value = 0;
@@ -1371,8 +1371,38 @@ function setEq(i) {
   toast('EQ ' + eqPresets[eqI][0]);
 }
 function cycleEq() { setEq((eqI + 1) % eqPresets.length); }
-function setAbPoint() { const t = state.position || 0; if (abA == null) { abA = t; if (window.toda) window.toda.command('set', 'ab-loop-a', t); toast('A 지점 ' + fmt(t)); } else { if (window.toda) { window.toda.command('set', 'ab-loop-b', t); } toast('A-B 반복 ' + fmt(abA) + ' ~ ' + fmt(t)); abA = null; } }
-function clearAb() { abA = null; if (window.toda) { window.toda.command('set', 'ab-loop-a', 'no'); window.toda.command('set', 'ab-loop-b', 'no'); } toast('A-B 해제'); }
+/* v1.9.4 구간반복: 더보기 아코디언 안에서 A/B를 각각 명시적으로 설정한다.
+   (기존 한 버튼 토글은 A를 찍었는지 B를 찍었는지 화면에서 알 수 없었다)
+   NAS·유튜브·FFmpeg 폴백은 mpv가 아니라 <video> 재생이라 mpv ab-loop 명령이
+   닿지 않아 반응이 없었다. 재생 방식과 무관하게 렌더러가 위치를 감시해
+   B에 닿으면 A로 되감는다(mpv 네이티브 ab-loop는 쓰지 않는다). */
+function resetAb(silent) {
+  abA = null; abB = null; abFile = null; abCooldownUntil = 0;
+  if (!silent) toast('A-B 반복 해제'); if (typeof syncAbMenuLabels === 'function') syncAbMenuLabels();
+}
+function setAbA() {
+  if (!state.current && !ytMode()) return toast('재생 중인 영상이 없어요.');
+  abA = state.position || 0; abB = null; abFile = state.current || 'youtube';
+  toast('A 지점 ' + fmt(abA) + ' · B 지점을 설정하세요'); syncAbMenuLabels();
+}
+function setAbB() {
+  const t = state.position || 0;
+  if (abA == null || abFile !== (state.current || 'youtube')) { toast('먼저 A 지점을 설정하세요.'); return; }
+  if (t <= abA + 0.5) { toast('B 지점은 A 지점보다 뒤여야 해요.'); return; }
+  abB = t;
+  toast('A-B 구간반복 ' + fmt(abA) + ' ~ ' + fmt(abB)); syncAbMenuLabels();
+}
+function clearAb() { resetAb(false); }
+function syncAbMenuLabels() { document.querySelectorAll('.menu-item').forEach((b) => { const lab = b.querySelector('span:nth-child(2)'); if (!lab) return; if (/^A 지점 설정/.test(lab.textContent)) lab.textContent = 'A 지점 설정 (현재 위치)' + (abA != null ? ' · ' + fmt(abA) : ''); if (/^B 지점 설정/.test(lab.textContent)) lab.textContent = 'B 지점 설정 · A-B 반복 시작' + (abB != null ? ' · ' + fmt(abB) : ''); }); }
+setInterval(() => {
+  if (abA == null || abB == null || state.paused) return;
+  if (abFile !== (state.current || 'youtube')) return;
+  if (Date.now() < abCooldownUntil) return;
+  if ((state.position || 0) >= abB - 0.05) {
+    abCooldownUntil = Date.now() + 2500; // 스트림 재열기 중 중복 시크 방지
+    seekTo(abA);
+  }
+}, 200);
 function favorites() { return store.get('favorites', []); }
 function toggleFavorite() {
   if (ytMode() && state.ytCurrent) {
@@ -1526,15 +1556,77 @@ function renderChapterDots() {
 }
 async function captureGif() {
   if (!window.toda || !window.toda.captureGif) return toast('GIF 캡처를 쓸 수 없어요.');
-  toast('GIF 캡처 중... 현재 위치부터 3초');
-  const r = await window.toda.captureGif(state.current, state.position || 0);
-  toast(r && r.ok ? 'GIF 저장했어요 · 다운로드/ToDaPlayer' : ((r && r.error) || 'GIF 캡처 실패'));
+  if (!state.current || ytMode()) return toast('유튜브 재생에서는 GIF 캡처가 안 돼요. 로컬·NAS 영상에서 써 주세요.');
+  toast('GIF 캡처 중... 현재 위치부터 3초'); document.querySelectorAll('.menu-item').forEach((b) => { const lab = b.querySelector('span:nth-child(2)'); if (lab && /^캡처 GIF/.test(lab.textContent)) lab.textContent = '캡처 GIF 만드는 중…'; });
+  try {
+    const r = await window.toda.captureGif(state.current, state.position || 0);
+    toast(r && r.ok ? 'GIF 저장했어요 · 다운로드/ToDaPlayer' : ((r && r.error) || 'GIF 캡처 실패')); document.querySelectorAll('.menu-item').forEach((b) => { const lab = b.querySelector('span:nth-child(2)'); if (lab && /^캡처 GIF/.test(lab.textContent)) lab.textContent = r && r.ok ? '캡처 GIF 저장했어요 ✓' : '캡처 GIF (현재 위치부터 3초)'; });
+  } catch (e) { toast('GIF 캡처 실패 · ' + (e && e.message || e)); }
 }
-function openSubtitleTimeWindow(anchor) {
-  const cues = state.lyrics || [];
-  if (!cues.length) return toast('자막이 없어요. 자막을 먼저 연결해 주세요.');
-  const items = cues.slice(0, 500).map((c) => ({ label: fmt(c.start) + ' ~ ' + fmt(c.end) + '  ' + String(c.text || '').replace(/<[^>]+>/g, '').slice(0, 60), keepOpen: true, action: () => seekTo(c.start) }));
-  openMenu(anchor, items, '자막 시간창');
+/* v1.9.4 자막 시간창 실시간 연동: 전체 자막을 시간순으로 보여주고, 재생 위치에
+   해당하는 줄을 강조하며 자동으로 따라 스크롤한다. 줄을 누르면 그 구간으로 이동.
+   (기존에는 처음 500줄만 정적으로 떠서 현재 구간을 알 수 없었다) */
+async function openSubtitleTimeWindow(anchor) {
+  if (!(state.lyrics || []).length && state.current && !ytMode()) {
+    toast('자막 불러오는 중…');
+    try { const d = await (await fetch(subtitleUrl(state.current))).json(); if (d && d.cues && d.cues.length) { state.lyrics = d.cues; renderLyricsWindow._sig = null; refreshCue(); } } catch {}
+  }
+  if (!(state.lyrics || []).length) return toast('자막이 없어요. 자막을 먼저 연결해 주세요.');
+  const panel = document.createElement('div');
+  panel.className = 'popup-menu sub-time-window';
+  panel.addEventListener('mousedown', (e) => e.stopPropagation());
+  panel.addEventListener('click', (e) => e.stopPropagation());
+  const head = document.createElement('div'); head.className = 'menu-head';
+  const title = document.createElement('span'); title.textContent = '자막 시간창';
+  const now = document.createElement('span'); now.className = 'sub-time-now';
+  const x = document.createElement('button'); x.textContent = '✕'; x.title = '닫기';
+  x.onclick = () => closePopup();
+  head.appendChild(title); head.appendChild(now); head.appendChild(x);
+  const list = document.createElement('div'); list.className = 'sub-time-list';
+  panel.appendChild(head); panel.appendChild(list);
+  let renderedCues = null, activeIdx = -2, manualUntil = 0;
+  list.addEventListener('wheel', () => { manualUntil = Date.now() + 5000; }, { passive: true });
+  list.addEventListener('touchmove', () => { manualUntil = Date.now() + 5000; }, { passive: true });
+  const render = () => {
+    renderedCues = state.lyrics || [];
+    activeIdx = -2;
+    const frag = document.createDocumentFragment();
+    renderedCues.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = 'sub-time-row'; b.dataset.idx = i;
+      const tm = document.createElement('span'); tm.className = 'sub-time-range';
+      tm.textContent = fmt(c.start) + ' ~ ' + fmt(c.end);
+      const tx = document.createElement('span'); tx.className = 'sub-time-text';
+      tx.textContent = String(c.text || '').replace(/<[^>]+>/g, '');
+      b.appendChild(tm); b.appendChild(tx);
+      b.onclick = () => { manualUntil = 0; seekTo(c.start + subSyncVal()); };
+      frag.appendChild(b);
+    });
+    list.innerHTML = ''; list.appendChild(frag);
+  };
+  const sync = () => {
+    if (!document.contains(panel)) { clearInterval(timer); return; }
+    if (renderedCues !== (state.lyrics || [])) render();
+    const cues = renderedCues || [];
+    const t = (state.position || 0) - subSyncVal();
+    now.textContent = fmt(state.position || 0);
+    let idx = -1;
+    for (let i = 0; i < cues.length; i++) { if (cues[i].start <= t) idx = i; else break; }
+    if (idx === activeIdx) return;
+    const prev = list.querySelector('.sub-time-row.active');
+    if (prev) prev.classList.remove('active');
+    activeIdx = idx;
+    if (idx < 0) return;
+    const row = list.children[idx];
+    if (!row) return;
+    row.classList.add('active');
+    if (Date.now() >= manualUntil) row.scrollIntoView({ block: 'center' });
+  };
+  render();
+  const r = anchor.getBoundingClientRect();
+  showMenuAt(panel, r.left, r.top, 'up', anchor);
+  sync();
+  const timer = setInterval(sync, 250);
 }   // v1.5.3 더보기 스크린샷도 하단 버튼과 같은 실제 캡처 경로
 function toggleLock() { locked = !locked; document.body.classList.toggle('locked', locked); toast(locked ? '화면 잠금 (더보기 메뉴로 해제)' : '화면 잠금 해제'); }
 function showInfo() { openInfoPanel(); }   // v1.5.3 더보기 재생 정보도 ⓘ 영상정보와 같은 패널·데이터
@@ -1694,8 +1786,6 @@ function openMoreMenu(anchor) {
         { label: '챕터 목록', children: state.chapters.map((c) => ({ label: fmt(c.start) + ' · ' + c.title, keepOpen: true, action: () => { seekTo(c.start); toast(c.title); } })) },
         { label: '챕터 다음', keepOpen: true, action: nextChapterReal }
       ] : []),
-      { label: 'A-B 구간 반복 설정', keepOpen: true, action: setAbPoint },
-      { label: 'A-B 해제', keepOpen: true, action: clearAb },
       { label: '북마크 저장', keepOpen: true, action: saveBookmark },
       /* v1.5.3 북마크 목록을 재생 아코디언 안에 한 단계로 바로 펼친다.
          (기존 두 단계 중첩은 목록이 안 펼쳐져 저장해도 안 보였다) */
@@ -1718,8 +1808,11 @@ function openMoreMenu(anchor) {
     { label: '항상 위 (PiP)', checked: ontop, toggle: true, keepOpen: true, action: toggleOntop },
     { label: '스크린샷', keepOpen: true, action: takeShot },
     { label: '캡처 GIF (현재 위치부터 3초)', keepOpen: true, action: captureGif },
-    { label: '구간반복 A-B 설정', keepOpen: true, action: setAbPoint },
-    { label: '구간반복 해제', keepOpen: true, action: clearAb },
+    { label: '구간반복', children: [
+      { label: 'A 지점 설정 (현재 위치)', keepOpen: true, action: setAbA },
+      { label: 'B 지점 설정 · A-B 반복 시작', keepOpen: true, action: setAbB },
+      { label: 'A-B 반복 해제', keepOpen: true, action: clearAb }
+    ] },
     { label: '자막 시간창', keepOpen: true, action: () => openSubtitleTimeWindow(anchor) },
     { label: '재생 정보', action: showInfo },
     { sep: true },
