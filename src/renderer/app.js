@@ -22,14 +22,22 @@ function setMarqueeText(el, text) {
   el.innerHTML = '';
   const span = document.createElement('span'); span.className = 'mq'; span.textContent = text;
   el.appendChild(span);
-  requestAnimationFrame(() => {
+  // 유튜브 목록 행처럼 아직 DOM에 붙기 전에 호출되면 clientWidth가 0이라
+  // 마퀴 판정이 영영 실패한다. 붙어 너비가 잡힐 때까지 프레임 단위로 재측정한다.
+  let tries = 0;
+  const measure = () => {
+    if (!span.isConnected || !el.clientWidth) {
+      if (++tries < 60) requestAnimationFrame(measure);
+      return;
+    }
     if (span.scrollWidth > el.clientWidth + 2) {
       const w = span.scrollWidth;
       span.textContent = text + '   \u2022   ' + text + '   \u2022   ';
       span.style.animationDuration = Math.max(8, (w + 40) / 28) + 's';
       span.classList.add('scroll');
     }
-  });
+  };
+  requestAnimationFrame(measure);
 }
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200); }
@@ -516,7 +524,7 @@ function sendBounds() {
   let w = r.width;
   const dr = $('drawer');
   if (dr && !dr.hidden) w = Math.max(1, Math.min(r.width, dr.getBoundingClientRect().left - r.x));
-  const modalOpen = ['nasModal','nasBrowseModal','mornyeModal','opensubModal'].some((id) => { const m = $(id); return m && !m.hidden; }) || !!document.querySelector('.popup-menu');
+  const modalOpen = ['nasModal','nasBrowseModal','mornyeModal','subFolderModal','opensubModal'].some((id) => { const m = $(id); return m && !m.hidden; }) || !!document.querySelector('.popup-menu');
   window.toda.setVideoBounds({ x: r.x, y: r.y, width: w, height: r.height, controlsH, modalOpen });
 }
 // 설정 서랍 열고 닫을 때마다 네이티브 영상 창 경계를 다시 맞춘다.
@@ -525,7 +533,7 @@ function sendBounds() {
     const dr = $('drawer');
     if (dr && !dr.hidden && !state.current && window.toda) window.toda.hideVideo();
   });
-  ['drawer','nasModal','nasBrowseModal','mornyeModal','opensubModal'].forEach((id) => { const el = $(id); if (el) obs.observe(el, { attributes: true, attributeFilter: ['hidden'] }); });
+  ['drawer','nasModal','nasBrowseModal','mornyeModal','subFolderModal','opensubModal'].forEach((id) => { const el = $(id); if (el) obs.observe(el, { attributes: true, attributeFilter: ['hidden'] }); });
   obs.observe(document.body, { childList: true }); })();
 function scheduleBounds() {
   requestAnimationFrame(() => { sendBounds(); syncControlsH(); });

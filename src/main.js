@@ -417,12 +417,25 @@ function positionVideoWindow() {
   // 팝업(모달)이 열리면 네이티브 영상창이 DOM 팝업 위를 덮어 위아래가 짤려 보인다.
   // 재생은 멈추지 않고 창만 숨기고, 팝업이 닫히면 다시 보여준다.
   if (videoBounds.modalOpen) {
-    if (videoWindow.isVisible()) { videoWindow._modalHidden = true; videoWindow.hide(); }
+    // 영상창이 이미 숨은 상태(음악·유튜브)에서도 자막/네이티브 자식은 숨기므로,
+    // 닫을 때 되돌릴 수 있게 진입 시점의 가시 상태를 통째로 기록한다.
+    if (!videoWindow._modalState) {
+      videoWindow._modalState = {
+        video: videoWindow.isVisible(),
+        subtitle: !!(subtitleWindow && subtitleWindow.isVisible()),
+      };
+    }
+    if (videoWindow.isVisible()) videoWindow.hide();
     if (subtitleWindow && subtitleWindow.isVisible()) subtitleWindow.hide();
     if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 0); } catch {} }
     return;
   }
-  if (!videoWindow.isVisible() && videoWindow._modalHidden) { videoWindow._modalHidden = false; videoWindow.showInactive(); if (subtitleWindow && !subtitleWindow.isVisible()) subtitleWindow.showInactive(); if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 5); } catch {} } }
+  if (videoWindow._modalState) {
+    const st = videoWindow._modalState; videoWindow._modalState = null;
+    if (st.video && !videoWindow.isVisible()) videoWindow.showInactive();
+    if (st.subtitle && subtitleWindow && !subtitleWindow.isVisible()) subtitleWindow.showInactive();
+    if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 5); } catch {} }
+  }
   const content = mainWindow.getContentBounds();
   if (nativeChild && user32) {
     const { screen } = require('electron');

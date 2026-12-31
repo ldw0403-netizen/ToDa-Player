@@ -933,7 +933,7 @@ body.audio-mode #subLayer{bottom:12% !important}
 .nas-card{max-height:calc(100vh - 36px)}
 .nas-browse-card{max-height:calc(100vh - 36px)}
 .popup-menu{max-height:calc(100vh - 24px)}
-.yt-item strong{white-space:nowrap;overflow:hidden;text-overflow:clip}
+.yt-item strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:clip}
 .yt-item span{flex:1 1 auto;overflow:hidden}
 .file-download{height:30px;padding:0 4px;font-size:11px}
 .file-row{gap:4px}

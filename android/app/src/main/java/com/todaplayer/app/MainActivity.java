@@ -955,7 +955,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(90,255,255,255)));
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
         FrameLayout seekWrap = new FrameLayout(this);
-        seekWrap.addView(seek, new FrameLayout.LayoutParams(-1, -2));
+        // 챕터 점 오버레이가 MATCH_PARENT라 seekWrap 높이를 고정하지 않으면
+        // 오버레이가 화면 높이만큼 측정돼 하단 바 전체가 화면만큼 커지고,
+        // 재생/이전/다음 줄이 화면 아래로 밀려 사라진다(v1.9.4 음악 화면 회귀).
+        // 시크바 줄 높이를 여기서 확정해 오버레이는 그 안에서만 겹친다.
+        seekWrap.addView(seek, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
         chapterDots = new View(this) { protected void onDraw(android.graphics.Canvas cv) { super.onDraw(cv);
             if (durationMs <= 0 || chapterTimes.length == 0) return;
             android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -965,7 +969,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         } };
         chapterDots.setClickable(false);
         seekWrap.addView(chapterDots, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, -2, 1); seekLp.leftMargin = dp(10);
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, dp(40), 1); seekLp.leftMargin = dp(10);
         seekRow.addView(seekWrap, seekLp);
         // 음악 화면: 셔플·반복 토글을 눈에 보이게 (상태 색으로 표시, 실제로 동작)
         // 음악 정보 패널: 큰 제목 + 곡 위치·형식·셔플/반복 상태 (모바일 음악 화면)
@@ -7030,7 +7034,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         texts.setPadding(dp(12), 0, 0, 0);
         TextView t1 = new TextView(this); t1.setText(v[1]); t1.setTextSize(14);
         t1.setTypeface(Typeface.DEFAULT_BOLD); t1.setTextColor(textColor());
-        t1.setMaxLines(2); t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        // 유튜브 목록 제목도 상단 제목처럼 한 줄 마퀴로 흘러 전부 보이게 한다.
+        // (2줄 END 말줄임이면 긴 제목이 정지 상태로 잘린다)
+        t1.setSingleLine(true); t1.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        t1.setMarqueeRepeatLimit(-1); t1.setSelected(true);
         texts.addView(t1);
         String meta = v[2]
             + (v[4].isEmpty() ? "" : " · " + v[4])

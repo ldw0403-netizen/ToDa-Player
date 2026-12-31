@@ -11,12 +11,19 @@
 - 더보기: 구간반복, 캡처 GIF(3초), 자막 시간창(00:00~ 목록, 클릭 이동)
 - 시간바 챕터 점 표시
 
+## 같은 버전 재빌드 (2026-12-31)
+
+- 안드로이드 음악 화면에서 하단 컨트롤 바가 화면 아래로 밀려 사라지던 문제 수정 (챕터 점 오버레이가 시크바 줄 높이를 화면만큼 키우던 것)
+- 안드로이드 유튜브 목록 제목 마퀴 적용, 윈도우 유튜브 목록 제목 마퀴 측정 수정
+- 윈도우 팝업 닫은 뒤 영상·자막 창 복원 수정, 자막 폴더 팝업도 영상창 숨김 대상에 포함
+- 설치형 재빌드 + 무결성 검증, 포터블 압축 강화로 용량 축소
+
 ## 파일
 
 | 파일 | 크기 | SHA-256 |
 |---|---|---|
-| `ToDaPlayer-Setup-v1.9.4.exe` | 232,514,255 B | `b086228de1877087250e70ca2774ff3ce46d0c1939b869897c26324e39a35671` |
-| `ToDaPlayer-Windows-FullCodec-v1.9.4.exe` | 250,392,996 B | `4ddb1a5bc19d6a6bd60196e593686b476b0d2f6b1c950b6ddaea7412af00192a` |
-| `ToDaPlayer-Windows-Folder-v1.9.4.zip` | 308,372,695 B | `40908363c92b108dbc2018b55fc2eada703b09a133682d71140db77ad901817c` |
-| `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,013,766 B | `5e9fa7b62ee0368528e11849cb8449a233dba4d4084b3a95d073643c86ff0df1` |
-| `ToDaPlayer-macOS-universal-v1.9.4.dmg` | 375,734,075 B | `770061d6a601f501c02062347dc5ff31ad754e5e72b58e7aa24ecde7d9ce0ccb` |
+| `ToDaPlayer-Setup-v1.9.4.exe` | 232,514,518 B | `644df16d09b67e6477d63bd66587b48e23b4a1b86e514a64c1ef282d20d7bca9` |
+| `ToDaPlayer-Windows-FullCodec-v1.9.4.exe` | 208,983,208 B | `9f07493573c82ad091747b201f086a98f5faefb1c44d1870985c9c82439e6034` |
+| `ToDaPlayer-Windows-Folder-v1.9.4.zip` | 307,202,537 B | `ebf9c8acebf00c16f0e73d2d7843c8dc51a000ce4664530d6c61d6ac9eb7a65e` |
+| `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,013,766 B | `785225e52aa5e846b4482e3d3f4450b022cadcfae4478f3c3f4874d1cee094a6` |
+| `ToDaPlayer-macOS-universal-v1.9.4.dmg` | 374,778,711 B | `093f6ec697d2ffd85075b3042bc50b50b235fce87306eecabe4584f32b8f88d2` |
