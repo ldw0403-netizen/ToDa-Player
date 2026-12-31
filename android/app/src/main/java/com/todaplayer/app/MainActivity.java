@@ -224,6 +224,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private DlnaCast.MediaServer castServer = null;
     private volatile boolean castPlaying = false;
     private ImageButton castBtn = null;
+    // 캐스트 리모컨 전체화면 오버레이(전송 중 폰 화면)
+    private LinearLayout castRemoteView = null;
+    private TextView castRemoteDevice, castRemoteTitle, castRemoteTime, castRemoteVol;
+    private SeekBar castRemoteSeek; private Button castRemotePlayBtn;
+    private boolean castRemoteSeeking = false, castInternalPlay = false;
+    private volatile int castGen = 0;
+    private String castPendingName = "", castPendingKind = "";
     private String eqFilter = "", normFilter = ""; private Button dlChip; private Button dlBadge; private final ExecutorService thumbBg = Executors.newFixedThreadPool(4);
     static class DlTask { long id; String title, kind, status = "진행 중", saved = "", error = "";
         volatile long done = 0, total = -1; volatile boolean cancelled = false, finished = false;
@@ -1937,6 +1944,20 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         }, 3500);
     }
     private void playItem(Item it) {
+        if (isCasting() && !castInternalPlay && it != null
+                && (currentItem == null || it.path == null
+                    || !it.path.equals(currentItem.path))) {
+            // 전송 중 다른 영상 선택: 로컬 재생으로 새지 않고 TV로 LOAD,
+            // 폰은 리모컨 화면 유지.
+            if (it.path != null && (it.path.contains("youtube.com/watch")
+                    || it.path.contains("youtu.be/") || "yt".equals(it.kind))) {
+                toast("유튜브 영상은 전송할 수 없어요. 전송을 중지한 뒤 재생해 주세요.");
+                showCastRemote();
+                return;
+            }
+            castPlayItem(it);
+            return;
+        }
         Matcher ytm = Pattern.compile("(?:youtube\\.com/watch\\?v=|youtu\\.be/)([A-Za-z0-9_-]{6,})").matcher(it.path == null ? "" : it.path);
         if (ytm.find()) { log("playItem yt route kind=" + it.kind + " id=" + ytm.group(1)); ytPlay(ytm.group(1), it.title); return; }
         // 로컬·NAS 재생은 베이스다. 유튜브 워치독/백그라운드 폴백이 뒤늦게
@@ -2809,6 +2830,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         syncWidgetIdle();
     }
     @Override public void onBackPressed() {
+        if (isCasting() || (castRemoteView != null
+                && castRemoteView.getVisibility() == View.VISIBLE)) {
+            stopCast(true);
+            toast("전송을 중지했어요. 폰에서 이어 재생해요.");
+            return;
+        }
         if (sidebarOpen) { sidebarOpen = false; applyAdaptiveLayout(); return; }
         if (prefs.getBoolean("screenLock", false)) { showUnlockBtn(); return; }
         // 전체화면에서는 뒤로가기 첫 번에 가로 고정을 풀어 세로로 돌아온다.
@@ -4584,76 +4611,161 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         long sec = Math.max(0, ms / 1000);
         return String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60);
     }
-    private void showCastControl() {
-        keepPlaying();
-        if (!isCasting()) return;
-        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(6), dp(2), dp(6), dp(4));
-        TextView info = new TextView(this);
-        info.setText("📺 " + castName() + " 전송 중"
-            + (castCcDevice != null ? " · 크롬캐스트" : " · DLNA")
-            + "\n지금 재생 중: " + currentTitle
-            + "\n" + fmtTime(positionMs) + " / "
-            + (durationMs > 0 ? fmtTime(durationMs) : "--:--"));
-        info.setTextColor(textColor()); info.setTextSize(15);
-        info.setPadding(dp(6), dp(6), dp(6), dp(12));
-        box.addView(info);
-        Dialog[] dlg = new Dialog[1];
-        // 탐색·재생 행
-        LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER);
-        String[] labels = {"-10초", castPlaying ? "일시정지" : "재생", "+10초"};
-        for (int i = 0; i < labels.length; i++) {
-            final int idx = i;
-            Button b = btn(labels[i]); b.setTextSize(15);
-            b.setTypeface(Typeface.DEFAULT_BOLD); b.setTextColor(textColor());
-            b.setBackground(rounded(cardColor(), 14, borderColor()));
-            b.setOnClickListener(v -> {
-                if (idx == 0) castSeekTo(Math.max(0, positionMs - 10000));
-                else if (idx == 1) { castToggle();
-                    b.setText(castPlaying ? "일시정지" : "재생"); }
-                else castSeekTo(positionMs + 10000);
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1);
-            if (i < 2) lp.rightMargin = dp(8);
-            row.addView(b, lp);
-        }
-        box.addView(row);
-        // 볼륨·이전/다음·대기열 행
-        LinearLayout row2 = new LinearLayout(this); row2.setGravity(Gravity.CENTER);
-        String[] labels2 = {"볼륨 −", "볼륨 +", "이전", "다음", "재생 대기열"};
-        for (int i = 0; i < labels2.length; i++) {
-            final int idx = i;
-            Button b = btn(labels2[i]); b.setTextSize(14);
-            b.setTypeface(Typeface.DEFAULT_BOLD); b.setTextColor(textColor());
-            b.setBackground(rounded(cardColor(), 14, borderColor()));
-            b.setOnClickListener(v -> {
-                if (idx == 0) castVolume(-0.1);
-                else if (idx == 1) castVolume(0.1);
-                else if (idx == 2) castSkip(-1);
-                else if (idx == 3) castSkip(1);
-                else { if (dlg[0] != null) dlg[0].dismiss(); showCastQueue(); }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
-            if (i < labels2.length - 1) lp.rightMargin = dp(6);
-            row2.addView(b, lp);
-        }
-        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(-1, -2);
-        r2lp.topMargin = dp(8);
-        box.addView(row2, r2lp);
-        Button stop = btn("전송 중지 (연결 해제)"); stop.setTextSize(15);
-        stop.setTypeface(Typeface.DEFAULT_BOLD); stop.setTextColor(Color.WHITE);
-        stop.setBackground(grad(Color.rgb(0xFF,0x3B,0x30), Color.rgb(0xC8,0x1E,0x1E)));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, dp(52));
-        slp.topMargin = dp(10);
-        stop.setOnClickListener(v -> {
-            if (dlg[0] != null) dlg[0].dismiss();
-            stopCast(true);
-            toast("전송을 중지했어요. 폰에서 이어 재생해요.");
-        });
-        box.addView(stop, slp);
-        dlg[0] = pretty().setTitle("전송 대상").setView(box)
-            .setNegativeButton("닫기", null).show();
+    private Button castRemoteBtn(String label, int textSp) {
+        Button b = btn(label); b.setTextSize(textSp);
+        b.setTypeface(Typeface.DEFAULT_BOLD); b.setTextColor(Color.WHITE);
+        b.setBackground(rounded(Color.argb(46, 255, 255, 255), 16,
+            Color.argb(70, 255, 255, 255)));
+        return b;
     }
+    /** 전송 중 폰 전체화면 리모컨. MX를 복사하지 않은 ToDa 그린/네이비 아이덴티티. */
+    private void showCastRemote() {
+        if (castRemoteView == null) {
+            castRemoteView = new LinearLayout(this);
+            castRemoteView.setOrientation(LinearLayout.VERTICAL);
+            castRemoteView.setGravity(Gravity.CENTER_HORIZONTAL);
+            castRemoteView.setPadding(dp(22), dp(36), dp(22), dp(28));
+            castRemoteView.setClickable(true);
+            castRemoteView.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.rgb(10, 26, 20), Color.rgb(11, 18, 32),
+                    Color.rgb(5, 7, 10)}));
+            TextView icon = new TextView(this); icon.setText("📺");
+            icon.setTextSize(44); icon.setGravity(Gravity.CENTER);
+            castRemoteView.addView(icon);
+            castRemoteDevice = new TextView(this);
+            castRemoteDevice.setTextSize(21);
+            castRemoteDevice.setTypeface(Typeface.DEFAULT_BOLD);
+            castRemoteDevice.setTextColor(Color.rgb(0x4A, 0xDE, 0x80));
+            castRemoteDevice.setGravity(Gravity.CENTER);
+            castRemoteDevice.setPadding(0, dp(8), 0, dp(4));
+            castRemoteView.addView(castRemoteDevice);
+            castRemoteTitle = new TextView(this);
+            castRemoteTitle.setTextSize(16); castRemoteTitle.setTextColor(Color.WHITE);
+            castRemoteTitle.setGravity(Gravity.CENTER);
+            castRemoteTitle.setSingleLine(true);
+            castRemoteTitle.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+            castRemoteTitle.setMarqueeRepeatLimit(-1);
+            castRemoteTitle.setSelected(true);
+            castRemoteView.addView(castRemoteTitle,
+                new LinearLayout.LayoutParams(-1, -2));
+            View spacer = new View(this);
+            castRemoteView.addView(spacer, new LinearLayout.LayoutParams(-1, 0, 1));
+            castRemoteSeek = new SeekBar(this); castRemoteSeek.setMax(1000);
+            castRemoteSeek.setProgressTintList(
+                android.content.res.ColorStateList.valueOf(Color.rgb(0x22, 0xC5, 0x5E)));
+            castRemoteSeek.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(Color.argb(90, 255, 255, 255)));
+            castRemoteSeek.setThumbTintList(
+                android.content.res.ColorStateList.valueOf(Color.WHITE));
+            castRemoteSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
+                    if (fromUser && durationMs > 0)
+                        castRemoteTime.setText(fmtTime(durationMs * prog / 1000)
+                            + " / " + fmtTime(durationMs));
+                }
+                public void onStartTrackingTouch(SeekBar sb) { castRemoteSeeking = true; }
+                public void onStopTrackingTouch(SeekBar sb) {
+                    castRemoteSeeking = false;
+                    if (durationMs > 0) castSeekTo(durationMs * sb.getProgress() / 1000);
+                }
+            });
+            castRemoteView.addView(castRemoteSeek,
+                new LinearLayout.LayoutParams(-1, dp(44)));
+            castRemoteTime = new TextView(this);
+            castRemoteTime.setTextSize(14);
+            castRemoteTime.setTextColor(Color.rgb(203, 213, 225));
+            castRemoteTime.setGravity(Gravity.CENTER);
+            castRemoteView.addView(castRemoteTime);
+            // 이전 / -10초 / 재생·일시정지 / +10초 / 다음
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER);
+            row.setPadding(0, dp(18), 0, 0);
+            Button prev = castRemoteBtn("⏮", 20);
+            prev.setOnClickListener(v -> castSkip(-1));
+            row.addView(prev, new LinearLayout.LayoutParams(dp(58), dp(58)));
+            Button back = castRemoteBtn("-10초", 14);
+            back.setOnClickListener(v -> castSeekTo(Math.max(0, positionMs - 10000)));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(66), dp(58));
+            blp.leftMargin = dp(10); row.addView(back, blp);
+            castRemotePlayBtn = btn("⏸");
+            castRemotePlayBtn.setTextSize(26);
+            castRemotePlayBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            castRemotePlayBtn.setTextColor(Color.WHITE);
+            castRemotePlayBtn.setBackground(rounded(Color.rgb(0x15, 0x9B, 0x06), 999, 0));
+            castRemotePlayBtn.setOnClickListener(v -> castToggle());
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(78), dp(78));
+            plp.leftMargin = dp(12); plp.rightMargin = dp(12);
+            row.addView(castRemotePlayBtn, plp);
+            Button fwd = castRemoteBtn("+10초", 14);
+            fwd.setOnClickListener(v -> castSeekTo(positionMs + 10000));
+            row.addView(fwd, new LinearLayout.LayoutParams(dp(66), dp(58)));
+            Button next = castRemoteBtn("⏭", 20);
+            next.setOnClickListener(v -> castSkip(1));
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(58), dp(58));
+            nlp.leftMargin = dp(10); row.addView(next, nlp);
+            castRemoteView.addView(row);
+            // 볼륨 / 대기열
+            LinearLayout row2 = new LinearLayout(this);
+            row2.setGravity(Gravity.CENTER);
+            row2.setPadding(0, dp(16), 0, 0);
+            Button volDn = castRemoteBtn("볼륨 −", 14);
+            volDn.setOnClickListener(v -> castVolume(-0.1));
+            row2.addView(volDn, new LinearLayout.LayoutParams(0, dp(50), 1));
+            castRemoteVol = new TextView(this);
+            castRemoteVol.setTextSize(14); castRemoteVol.setTextColor(Color.WHITE);
+            castRemoteVol.setGravity(Gravity.CENTER);
+            row2.addView(castRemoteVol, new LinearLayout.LayoutParams(dp(64), -2));
+            Button volUp = castRemoteBtn("볼륨 +", 14);
+            volUp.setOnClickListener(v -> castVolume(0.1));
+            row2.addView(volUp, new LinearLayout.LayoutParams(0, dp(50), 1));
+            Button queue = castRemoteBtn("재생 대기열", 14);
+            queue.setOnClickListener(v -> showCastQueue());
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(0, dp(50), 1);
+            qlp.leftMargin = dp(10); row2.addView(queue, qlp);
+            castRemoteView.addView(row2);
+            Button stop = btn("전송 중지 (연결 해제)");
+            stop.setTextSize(16); stop.setTypeface(Typeface.DEFAULT_BOLD);
+            stop.setTextColor(Color.WHITE);
+            stop.setBackground(grad(Color.rgb(0xFF, 0x3B, 0x30),
+                Color.rgb(0xC8, 0x1E, 0x1E)));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, dp(56));
+            slp.topMargin = dp(18);
+            stop.setOnClickListener(v -> {
+                stopCast(true);
+                toast("전송을 중지했어요. 폰에서 이어 재생해요.");
+            });
+            castRemoteView.addView(stop, slp);
+            root.addView(castRemoteView, new FrameLayout.LayoutParams(-1, -1));
+        }
+        castRemoteView.setVisibility(View.VISIBLE);
+        castRemoteView.bringToFront();
+        refreshCastRemote();
+    }
+    private void hideCastRemote() {
+        if (castRemoteView != null) castRemoteView.setVisibility(View.GONE);
+    }
+    private void refreshCastRemote() {
+        if (castRemoteView == null
+                || castRemoteView.getVisibility() != View.VISIBLE) return;
+        String name = !castName().isEmpty() ? castName() : castPendingName;
+        String kind = castCcDevice != null ? "크롬캐스트"
+            : castDevice != null ? "DLNA" : castPendingKind;
+        castRemoteDevice.setText("📺 " + name
+            + (isCasting() ? " 전송 중" : " 연결 중…")
+            + (kind.isEmpty() ? "" : " · " + kind));
+        castRemoteTitle.setText(currentTitle == null ? "" : currentTitle);
+        if (!castRemoteSeeking) {
+            castRemoteSeek.setProgress(durationMs > 0
+                ? (int) Math.min(1000, positionMs * 1000 / durationMs) : 0);
+            castRemoteTime.setText(fmtTime(positionMs) + " / "
+                + (durationMs > 0 ? fmtTime(durationMs) : "--:--"));
+        }
+        castRemotePlayBtn.setText(castPlaying ? "⏸" : "▶");
+        double vol = castCc != null ? castCc.volumeLevel : -1;
+        castRemoteVol.setText(vol >= 0 ? Math.round(vol * 100) + "%" : "");
+    }
+    private void showCastControl() { showCastRemote(); }
 
     private void showCastQueue() {
         keepPlaying();
@@ -4695,7 +4807,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         final double next = Math.max(0, Math.min(1, cur + delta));
         bg.execute(() -> {
             try { cc.setVolume(next);
-                runOnUiThread(() -> toast("TV 볼륨 " + Math.round(next * 100) + "%"));
+                runOnUiThread(() -> { refreshCastRemote();
+                    toast("TV 볼륨 " + Math.round(next * 100) + "%"); });
             } catch (Exception e) {
                 runOnUiThread(() -> toast("볼륨 조절 실패: " + e.getMessage()));
             }
@@ -4714,14 +4827,21 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     /** 대기열/이전·다음: 항목을 로컬에 잡고(일시정지) TV에 다시 LOAD 한다. */
     private void castPlayItem(Item it) {
-        playItem(it);
+        castInternalPlay = true;
+        try { playItem(it); } finally { castInternalPlay = false; }
+        // 로컬 재생으로 새지 않게 즉시 일시정지하고 리모컨 화면 유지.
+        // 자막 큐/길이가 잡힐 짧은 시간 뒤 TV로 LOAD 한다.
+        paused = true; wantPlay = false; setPlayIcon();
+        try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+        catch (Throwable ignored) {}
+        positionMs = 0;
+        showCastRemote();
         handler.postDelayed(() -> {
+            paused = true; wantPlay = false;
             try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
             catch (Throwable ignored) {}
-            paused = true; wantPlay = false; setPlayIcon();
-            positionMs = 0;
             castLoadCurrent(0);
-        }, 1400);
+        }, 900);
     }
 
     /** 현재 파일을 전송용 주소로 준비한다. [uri, fileName, size, srtUri, vttUri] */
@@ -4786,6 +4906,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     DlnaCast.cuesToVtt(times, texts), "subtitle.vtt", "text/vtt");
             }
         }
+        log("cast prepare cues=" + (cs == null ? 0 : cs.size())
+            + " vtt=" + (vttUri != null) + " file=" + fileName);
         return new Object[]{uri, fileName, size, srtUri, vttUri};
     }
 
@@ -4797,14 +4919,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             catch (Throwable ignored) {}
             if (castBtn != null)
                 castBtn.setImageBitmap(iconBitmap("cast", Color.rgb(0x4A,0xDE,0x80)));
+            showCastRemote();
             toast(name + "에서 재생 중이에요." + (hasSub ? " 자막도 함께 보냈어요." : ""));
             castPoll();
         });
     }
     private void castFailed(Exception e) {
         log("cast start fail " + e);
-        runOnUiThread(() -> toast("전송 실패: " + e.getMessage()
-            + " 코덱이 TV와 안 맞으면 재생이 안 될 수 있어요."));
+        runOnUiThread(() -> { if (!isCasting()) hideCastRemote();
+            toast("전송 실패: " + e.getMessage()
+            + " 코덱이 TV와 안 맞으면 재생이 안 될 수 있어요."); });
     }
 
 
@@ -4826,6 +4950,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             try {
                 cc.load(at[0], at[1], currentTitle, at[2],
                     startPos / 1000.0, dur / 1000.0, hits, expectHit);
+                if (at[2] != null) {
+                    try { cc.editTracks(1); } catch (Exception ignored) {}
+                    log("cast subtitle track active, subHits="
+                        + (castServer != null ? castServer.subHits : -1));
+                }
                 return at[2] != null;
             } catch (Exception e) {
                 last = e; log("cast load attempt fail " + at[1] + " sub="
@@ -4850,6 +4979,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void startCast(DlnaCast.Device device) {
         final long startPos = positionMs;
         final long dur = durationMs;
+        final int gen = ++castGen;
+        castPendingName = device.name; castPendingKind = "DLNA";
+        paused = true; wantPlay = false; setPlayIcon();
+        try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+        catch (Throwable ignored) {}
+        showCastRemote();
         toast(device.name + "로 전송을 시작해요…");
         bg.execute(() -> {
             try {
@@ -4867,6 +5002,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     try { Thread.sleep(900); DlnaCast.seek(device, startPos); }
                     catch (Exception ignored) {}
                 }
+                if (gen != castGen) { try { DlnaCast.stop(device); } catch (Exception ignored) {} return; }
                 castDevice = device; castCcDevice = null;
                 castStarted(device.name, subUri != null);
             } catch (Exception e) { castFailed(e); }
@@ -4876,6 +5012,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void startCastCc(Chromecast.Device device) {
         final long startPos = positionMs;
         final long dur = durationMs;
+        final int gen = ++castGen;
+        castPendingName = device.name; castPendingKind = "크롬캐스트";
+        paused = true; wantPlay = false; setPlayIcon();
+        try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+        catch (Throwable ignored) {}
+        showCastRemote();
         toast(device.name + "로 전송을 시작해요…");
         bg.execute(() -> {
             try {
@@ -4893,6 +5035,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 } catch (Exception e) {
                     throw new DlnaCast.CastException("[재생 요청] " + e.getMessage());
                 }
+                if (gen != castGen) { try { cc.disconnect(); } catch (Exception ignored) {} return; }
                 castCc = cc; castCcDevice = device; castDevice = null;
                 castStarted(device.name, usedSub);
             } catch (Exception e) { castFailed(e); }
@@ -4956,7 +5099,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         if (cc.durationSec > 0)
                             durationMs = (long) (cc.durationSec * 1000);
                         if (!cc.playerState.isEmpty()) castPlaying = cc.isPlaying();
-                        paused = !castPlaying; setPlayIcon();
+                        paused = !castPlaying; setPlayIcon(); refreshCastRemote();
                     });
                 } else if (castDevice != null) {
                     final DlnaCast.Device d = castDevice;
@@ -4968,7 +5111,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                         if (pos[1] > 0) durationMs = pos[1];
                         if ("PLAYING".equals(state)) castPlaying = true;
                         else if ("PAUSED_PLAYBACK".equals(state)) castPlaying = false;
-                        paused = !castPlaying; setPlayIcon();
+                        paused = !castPlaying; setPlayIcon(); refreshCastRemote();
                     });
                 }
             });
@@ -4983,7 +5126,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void castToggle() {
         if (!isCasting()) return;
         final boolean toPlay = !castPlaying;
-        castPlaying = toPlay; paused = !toPlay; setPlayIcon();
+        castPlaying = toPlay; paused = !toPlay; setPlayIcon(); refreshCastRemote();
         bg.execute(() -> {
             try {
                 if (castCc != null) { if (toPlay) castCc.play(); else castCc.pause(); }
@@ -4997,7 +5140,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void castSeekTo(long ms) {
         if (!isCasting()) return;
-        positionMs = Math.max(0, ms);
+        positionMs = Math.max(0, ms); refreshCastRemote();
         bg.execute(() -> {
             try {
                 if (castCc != null) castCc.seek(Math.max(0, ms) / 1000.0);
@@ -5008,9 +5151,18 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         });
     }
     private void stopCast(boolean resumeLocal) {
+        castGen++;
+        hideCastRemote();
         final DlnaCast.Device d = castDevice;
         final Chromecast cc = castCc;
-        if (d == null && cc == null && castServer == null) return;
+        if (d == null && cc == null && castServer == null) {
+            if (resumeLocal && currentItem != null) {
+                paused = false; wantPlay = true; setPlayIcon();
+                try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", false); }
+                catch (Throwable ignored) {}
+            }
+            return;
+        }
         boolean wasCasting = isCasting();
         castDevice = null; castCcDevice = null; castCc = null; castPlaying = false;
         handler.removeCallbacks(castPollRunnable);

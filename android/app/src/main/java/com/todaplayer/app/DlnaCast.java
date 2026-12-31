@@ -148,6 +148,10 @@ public final class DlnaCast {
             if (u.getPort() > 0) sb.append(':').append(port);
             sb.append("\r\nUser-Agent: ToDaPlayer/1.9.5 UPnP/1.0\r\n");
             sb.append("Connection: close\r\n");
+            // 크롬캐스트 수신기는 자막 트랙(WebVTT)을 CORS로 가져간다.
+            // 이 헤더가 없으면 LOAD는 성공해도 TV에 자막이 안 뜬다.
+            sb.append("Access-Control-Allow-Origin: *\r\n");
+            sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
             if (headers != null) for (Map.Entry<String, String> e : headers.entrySet())
                 sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
             if (data != null) sb.append("Content-Length: ").append(data.length).append("\r\n");
@@ -406,7 +410,7 @@ public final class DlnaCast {
         private ServerSocket server;
         private volatile boolean running = false;
         private volatile String advertisedIp = "";
-        public volatile int hits = 0, mediaHits = 0;
+        public volatile int hits = 0, mediaHits = 0, subHits = 0;
         public volatile long lastHitAt = 0;
 
         public synchronized boolean start() { return start(null); }
@@ -502,10 +506,19 @@ public final class DlnaCast {
                     if (ix > 0) reqH.put(lines[i].substring(0, ix).trim()
                         .toLowerCase(Locale.US), lines[i].substring(ix + 1).trim());
                 }
+                if ("OPTIONS".equalsIgnoreCase(method)) {
+                    OutputStream o = new BufferedOutputStream(c.getOutputStream());
+                    Map<String, String> cors = new LinkedHashMap<>();
+                    cors.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                    cors.put("Access-Control-Allow-Headers", "Range, Content-Type");
+                    cors.put("Access-Control-Max-Age", "86400");
+                    writeHead(o, 204, "No Content", "text/plain", 0, cors);
+                    o.flush(); c.close(); return;
+                }
                 Matcher m = Pattern.compile("^/t/([0-9a-fA-F-]{16,})/").matcher(path);
                 Entry e = m.find() ? entries.get(m.group(1)) : null;
                 if (e != null) { hits++; lastHitAt = System.currentTimeMillis();
-                    if (e.bytes == null) mediaHits++; }
+                    if (e.bytes == null) mediaHits++; else subHits++; }
                 OutputStream out = new BufferedOutputStream(c.getOutputStream());
                 if (e == null) {
                     writeHead(out, 404, "Not Found", "text/plain", 0, null);
@@ -776,7 +789,11 @@ public final class DlnaCast {
         for (int i = 0; i < n; i++) {
             long st = times.get(i)[0], e = times.get(i)[1];
             if (e <= st) e = st + 2000;
-            String text = texts.get(i) == null ? "" : texts.get(i).trim();
+            String text = texts.get(i) == null ? "" : texts.get(i).trim()
+                .replaceAll("<[^>]+>", " ")
+                .replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("-->", "->").replaceAll("\\s+", " ").trim();
             if (text.isEmpty()) continue;
             sb.append(srtTime(st).replace(',', '.')).append(" --> ")
               .append(srtTime(e).replace(',', '.')).append('\n')

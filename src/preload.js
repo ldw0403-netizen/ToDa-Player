@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('toda', {
   searchYoutube: (q, opts) => ipcRenderer.invoke('youtube:search', q, opts),
   searchYoutubeMore: (sessionId) => ipcRenderer.invoke('youtube:searchMore', sessionId),
   hideVideo: () => ipcRenderer.send('player:hideVideo'),
+  showVideo: () => ipcRenderer.send('player:showVideo'),
   // v1.4.7 [패치 4-1] 드래그&드롭: 폴더 판별·폴더 스캔·실제 파일 경로(Electron 45 File.path 대체)
   isDir: (p) => ipcRenderer.invoke('fs:isDir', p),
   scanFolder: (dir) => ipcRenderer.invoke('fs:scanFolder', dir),

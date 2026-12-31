@@ -389,6 +389,11 @@ public class Chromecast {
         currentTimeSec = Math.max(0, sec);
     }
     public void stopMedia() throws CastException { mediaCmd(mediaBase("STOP") + "}"); }
+    /** LOAD 뒤 자막 트랙을 명시적으로 활성화(트랙이 있어도 비활성인 경우 대비). */
+    public void editTracks(int trackId) throws CastException {
+        mediaCmd(mediaBase("EDIT_TRACKS_INFO")
+            + ",\"activeTrackIds\":[" + trackId + "]}");
+    }
     public void requestStatus() {
         try { mediaCmd("{\"type\":\"GET_STATUS\",\"requestId\":" + (requestSeq++) + "}"); }
         catch (Exception ignored) {}
@@ -408,6 +413,8 @@ public class Chromecast {
         return "PLAYING".equals(playerState) || "BUFFERING".equals(playerState);
     }
     public void disconnect() {
+        try { if (open && transportId != null) stopMedia(); }
+        catch (Exception ignored) {}
         try {
             if (open && sessionId != null)
                 send(RECEIVER, NS_RECEIVER,
@@ -416,6 +423,8 @@ public class Chromecast {
         } catch (Exception ignored) {}
         try { if (open) send(RECEIVER, NS_CONNECTION, "{\"type\":\"CLOSE\"}"); }
         catch (Exception ignored) {}
+        // STOP/CLOSE가 TLS로 나가기 전에 소켓을 닫으면 TV가 계속 재생한다.
+        try { Thread.sleep(200); } catch (Exception ignored) {}
         closeQuietly();
     }
     private void closeQuietly() {

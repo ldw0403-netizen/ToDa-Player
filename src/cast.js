@@ -11,6 +11,13 @@ const path = require('path');
 const crypto = require('crypto');
 const tls = require('tls');
 
+let castLogger = null;
+function clog() {
+  const msg = '[cast] ' + [...arguments].map((x) =>
+    x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ');
+  console.log(msg);
+  if (castLogger) { try { castLogger(msg); } catch {} }
+}
 const AVT_TYPE = 'urn:schemas-upnp-org:service:AVTransport:1';
 const RENDERER_TYPE = 'urn:schemas-upnp-org:device:MediaRenderer:1';
 
@@ -205,10 +212,17 @@ function cuesToSrt(cues) {
       + String(c.text).replace(/<[^>]+>/g, '').trim() + '\n').join('\n');
 }
 function cuesToVtt(cues) {
-  const f = (ms) => formatTime(ms).replace(',', '.');
+  const f = (ms) => {
+    ms = Math.max(0, Math.round(ms || 0));
+    const sec = Math.floor(ms / 1000); const p2 = (n) => String(n).padStart(2, '0');
+    return p2(Math.floor(sec / 3600)) + ':' + p2(Math.floor(sec % 3600 / 60))
+      + ':' + p2(sec % 60) + '.' + String(ms % 1000).padStart(3, '0');
+  };
   let out = 'WEBVTT\n\n';
   for (const c of cues || []) {
-    const text = String(c.text || '').trim();
+    const text = String(c.text || '').replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ').replace(/-->/g, '->')
+      .replace(/\s+/g, ' ').trim();
     if (!text) continue;
     const end = c.end > c.start ? c.end : c.start + 2000;
     out += f(c.start) + ' --> ' + f(end) + '\n' + text + '\n\n';
@@ -366,17 +380,47 @@ class MediaServer {
     if (!e) return uri;
     return this.register(Object.assign({}, e, { mime: mime || e.mime }), fileName);
   }
+  /* TV에 보낼 주소로 직접 HEAD/Range를 걸어 서버·주소 자체가 닿는지 점검.
+     방화벽 인바운드 차단까지는 이걸로 못 가리지만, 서버/주소 오류와 분리된다. */
+  selfTest(uri) {
+    return new Promise((resolve) => {
+      let u; try { u = new URL(uri); } catch { resolve('bad-url'); return; }
+      const req = http.request({ hostname: u.hostname, port: u.port,
+        path: u.pathname, method: 'GET', timeout: 4000,
+        headers: { Range: 'bytes=0-1023', 'User-Agent': 'ToDaPlayer-selftest' } },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve('HTTP ' + res.statusCode
+          + ' len=' + (res.headers['content-length'] || '-')
+          + ' range=' + (res.headers['content-range'] || '-')));
+      });
+      req.on('timeout', () => { req.destroy(); resolve('timeout'); });
+      req.on('error', (e) => resolve('error ' + e.message));
+      req.end();
+    });
+  }
   handle(req, res) {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { 'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': 'Range, Content-Type',
+        'Access-Control-Max-Age': '86400', 'Content-Length': 0 });
+      res.end(); return;
+    }
     const m = /^\/t\/([0-9a-fA-F-]{16,})\//.exec(req.url || '');
     const e = m ? this.entries.get(m[1]) : null;
     if (!e) { res.writeHead(404, { 'Content-Length': 0 }); res.end(); return; }
     this.hits++; this.lastHitAt = Date.now();
     this.lastRemote = req.socket && req.socket.remoteAddress || '';
     if (!e.bytes) this.mediaHits++; // 자막 바이트가 아닌 영상 요청만 센다
-    console.log('[cast] media server hit', req.method, this.lastRemote,
-      req.headers.range || '');
+    clog('media server hit', req.method, this.lastRemote,
+      'range=' + (req.headers.range || '-'),
+      'ua=' + String(req.headers['user-agent'] || '').slice(0, 60));
     const dlna = {
       'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+      Connection: 'close',
       'transferMode.dlna.org': 'Streaming',
       'contentFeatures.dlna.org':
         'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
@@ -391,8 +435,13 @@ class MediaServer {
     if (partial) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + total;
     res.writeHead(partial ? 206 : 200, headers);
     if (req.method === 'HEAD') { res.end(); return; }
-    if (e.file) fs.createReadStream(e.file, { start, end }).pipe(res);
-    else res.end(e.bytes.subarray(start, end + 1));
+    if (e.file) {
+      const rs = fs.createReadStream(e.file, { start, end });
+      rs.on('error', (err) => { clog('media read error', err.message);
+        try { res.destroy(); } catch {} });
+      req.on('close', () => rs.destroy());
+      rs.pipe(res);
+    } else res.end(e.bytes.subarray(start, end + 1));
   }
   proxy(e, req, res, dlna) {
     let u;
@@ -431,6 +480,9 @@ class MediaServer {
 
 let castState = null; // { device, server, title, playing }
 async function startCast(device, payload) {
+  clog('start', device && device.kind, device && device.name,
+    'host=' + (device && device.host), 'file=' + String(payload.file || '').slice(-80),
+    'pos=' + Math.round(payload.position || 0), 'dur=' + Math.round(payload.duration || 0));
   const server = new MediaServer();
   if (!(await server.start(device && device.host)))
     throw new Error('[주소] Wi-Fi 주소를 찾지 못했어요.');
@@ -478,6 +530,10 @@ async function startCast(device, payload) {
   let vttUri = null;
   if (cues.length) vttUri = server.serveBytes(cuesToVtt(cues), 'subtitle.vtt', 'text/vtt');
   else if (subtitleUri && subtitleUri.includes('.vtt')) vttUri = subtitleUri;
+  clog('server ip=' + server.ip, 'uri=' + uri.replace(/\/t\/[0-9a-f]+\//, '/t/…/'),
+    'subtitle=' + (vttUri ? 'vtt' : subtitleUri ? 'srt' : 'none'));
+  if (uri.startsWith('http://' + server.ip + ':'))
+    clog('server selftest', await server.selfTest(uri));
   if (device && device.kind === 'chromecast') {
     const cc = new ChromecastClient(device);
     try {
@@ -486,19 +542,27 @@ async function startCast(device, payload) {
       const expectHit = uri.startsWith('http://' + server.ip + ':');
       const attempts = [{ uri, mime: mimeOf(fileName), sub: vttUri }];
       if (vttUri) attempts.push({ uri, mime: mimeOf(fileName), sub: null });
-      if (/\.mkv$/i.test(fileName))
-        attempts.push({ uri: server.alias(uri, fileName.replace(/\.mkv$/i, '.mp4'),
-          'video/mp4'), mime: 'video/mp4', sub: null });
+      if (/\.mkv$/i.test(fileName)) {
+        const alt = server.alias(uri, fileName.replace(/\.mkv$/i, '.mp4'), 'video/mp4');
+        if (vttUri) attempts.push({ uri: alt, mime: 'video/mp4', sub: vttUri });
+        attempts.push({ uri: alt, mime: 'video/mp4', sub: null });
+      }
       let lastErr = null; let usedSub = !!vttUri;
       for (const at of attempts) {
         try {
           await cc.load(at.uri, at.mime, title, at.sub,
             payload.position || 0, payload.duration || 0,
             { server, expectServerHit: expectHit });
-          lastErr = null; usedSub = !!at.sub; break;
+          lastErr = null; usedSub = !!at.sub;
+          if (at.sub) {
+            try { await cc.editTracks(1); } catch {}
+            clog('subtitle track active, server hits=' + server.hits
+              + ' mediaHits=' + server.mediaHits);
+          }
+          break;
         } catch (e) {
           lastErr = e;
-          console.log('[cast] LOAD attempt failed', at.mime,
+          clog('LOAD attempt failed', at.mime,
             at.sub ? 'with-subtitle' : 'no-subtitle', e.message);
           if (!cc.open || cc.receiverExited) break;
           if (/파일 주소에 접속하지 못/.test(e.message)) break; // 재시도해도 같음
@@ -697,7 +761,8 @@ class ChromecastClient {
     this.playerState = ''; this.currentTimeSec = -1; this.durationSec = -1;
     this.volumeLevel = -1; this.lastError = ''; this.buf = Buffer.alloc(0);
     this.closeReason = ''; this.lastMessageAt = 0; this.receiverExited = false;
-    this.idleReason = '';
+    this.idleReason = ''; this.appId = ''; this.launchError = '';
+    this.statusSeq = 0; this.loadStartedAt = 0;
     this.waiters = [];
   }
   connect() {
@@ -761,14 +826,23 @@ class ChromecastClient {
         this.send('receiver-0', CC_NS.heartbeat, '{"type":"PONG"}').catch(() => {});
       return;
     }
+    if (m.ns === CC_NS.receiver && p.type === 'LAUNCH_ERROR') {
+      this.launchError = 'LAUNCH_ERROR ' + (p.reason || '');
+      clog('launch error', this.launchError);
+      this.notify(); return;
+    }
     if (m.ns === CC_NS.receiver && p.type === 'RECEIVER_STATUS' && p.status) {
-      const app = (p.status.applications || [])[0];
-      if (!app && this.transportId) {
+      const apps = p.status.applications || [];
+      const app = apps.find((a) => a && a.appId === 'CC1AD845') || null;
+      clog('receiver status apps='
+        + (apps.map((a) => a.appId + ':' + (a.displayName || '')).join(',') || 'none'));
+      if (!app && this.transportId && this.appId === 'CC1AD845') {
         this.receiverExited = true;
         this.closeReason = 'TV 수신기 앱이 종료됐어요.';
-        this.transportId = null;
+        this.transportId = null; this.appId = '';
       }
       if (app) {
+        this.appId = app.appId;
         if (app.transportId) this.transportId = app.transportId;
         if (app.sessionId) this.sessionId = app.sessionId;
       }
@@ -784,11 +858,17 @@ class ChromecastClient {
           this.durationSec = st.media.duration;
         if (st.mediaSessionId) this.mediaSessionId = st.mediaSessionId;
         if (st.idleReason) this.idleReason = st.idleReason;
+        this.statusSeq++;
+        clog('media status', st.playerState || '-',
+          'idle=' + (st.idleReason || '-'),
+          't=' + (typeof st.currentTime === 'number' ? st.currentTime.toFixed(1) : '-'),
+          'msid=' + (st.mediaSessionId || '-'));
         if (st.volume && typeof st.volume.level === 'number')
           this.volumeLevel = st.volume.level;
       } else if (['LOAD_FAILED', 'LOAD_CANCELLED', 'INVALID_REQUEST',
         'INVALID_PLAYER_STATE'].includes(p.type)) {
         this.lastError = p.type + (p.reason ? ' ' + p.reason : '');
+        clog('media error', this.lastError);
       }
     }
     this.notify();
@@ -808,11 +888,18 @@ class ChromecastClient {
   }
   async launch() {
     if (!this.open) await this.connect();
-    this.transportId = null;
+    this.transportId = null; this.appId = ''; this.launchError = '';
+    this.receiverExited = false;
+    clog('launch CC1AD845 ->', this.device.host + ':' + (this.device.port || 8009));
     await this.send('receiver-0', CC_NS.receiver, JSON.stringify({
       type: 'LAUNCH', appId: 'CC1AD845', requestId: this.requestSeq++ }));
-    const ok = await this.waitFor(() => !!this.transportId, 20000);
+    const ok = await this.waitFor(
+      () => (!!this.transportId && this.appId === 'CC1AD845') || !!this.launchError,
+      20000);
+    if (this.launchError)
+      throw new Error('TV 수신기 실행이 거부됐어요. (' + this.launchError + ')');
     if (!ok) throw new Error('TV 수신기가 응답하지 않아요. TV 전원과 같은 Wi-Fi인지 확인해 주세요.');
+    clog('launched transport=' + this.transportId);
     await this.send(this.transportId, CC_NS.connection, '{"type":"CONNECT"}');
   }
   async load(url, mime, title, subtitleUrl, startSec, durationSec, opts) {
@@ -822,11 +909,19 @@ class ChromecastClient {
     const server = opts && opts.server;
     const expectHit = !!(opts && opts.expectServerHit);
     if (server) server.mediaHits = 0;
-    console.log('[cast] LOAD', mime, subtitleUrl ? 'with-subtitle' : 'no-subtitle');
+    clog('LOAD', mime, subtitleUrl ? 'with-subtitle' : 'no-subtitle',
+      'start=' + Math.round(startSec || 0),
+      'url=' + String(url).replace(/\/t\/[0-9a-f]+\//, '/t/…/'));
     await this.send(this.transportId, CC_NS.media,
       ccBuildLoad(this.requestSeq++, url, mime, title, subtitleUrl, startSec, durationSec));
-    const t0 = Date.now();
+    const t0 = Date.now(); this.loadStartedAt = t0;
     while (Date.now() - t0 < 25000) {
+      if (this.playerState === 'IDLE' && this.idleReason
+          && ['ERROR', 'CANCELLED', 'FINISHED'].includes(this.idleReason)
+          && Date.now() - t0 > 1200)
+        throw new Error('TV가 재생을 거부했어요. (IDLE/' + this.idleReason
+          + ', 서버 접속 ' + (server && server.mediaHits > 0 ? '있음' : '없음')
+          + ') 코덱·컨테이너가 TV와 안 맞을 수 있어요.');
       if (this.lastError)
         throw new Error('TV가 재생을 거부했어요. (' + this.lastError
           + ') 코덱·컨테이너가 TV와 안 맞을 수 있어요.');
@@ -839,7 +934,9 @@ class ChromecastClient {
       if (expectHit && server && server.mediaHits === 0
           && Date.now() - t0 > 12000)
         throw new Error('TV가 파일 주소에 접속하지 못했어요. '
-          + '윈도우 방화벽에서 ToDa Player 허용이 필요할 수 있어요.');
+          + '윈도우 방화벽에서 ToDa Player를 개인 네트워크에 허용해 주세요. '
+          + '(설정 > 개인 정보 및 보안 > Windows 보안 > 방화벽 및 네트워크 보호 > '
+          + '방화벽에서 앱 허용)');
       await new Promise((r) => setTimeout(r, 250));
     }
     throw new Error('TV 재생 시작이 확인되지 않아요. (상태 '
@@ -850,6 +947,9 @@ class ChromecastClient {
     obj.mediaSessionId = this.mediaSessionId;
     obj.requestId = this.requestSeq++;
     return this.send(this.transportId, CC_NS.media, JSON.stringify(obj));
+  }
+  editTracks(trackId) {
+    return this.mediaCmd({ type: 'EDIT_TRACKS_INFO', activeTrackIds: [trackId] });
   }
   play() { return this.mediaCmd({ type: 'PLAY' }); }
   pause() { return this.mediaCmd({ type: 'PAUSE' }); }
@@ -874,6 +974,8 @@ class ChromecastClient {
   isPlaying() { return this.playerState === 'PLAYING' || this.playerState === 'BUFFERING'; }
   disconnect() {
     try {
+      if (this.open && this.transportId)
+        this.mediaCmd({ type: 'STOP' }).catch(() => {});
       if (this.open && this.sessionId)
         this.send('receiver-0', CC_NS.receiver, JSON.stringify({
           type: 'STOP', sessionId: this.sessionId,
@@ -883,7 +985,8 @@ class ChromecastClient {
     } catch {}
     this.open = false;
     if (this.heartbeat) clearInterval(this.heartbeat);
-    try { if (this.sock) this.sock.destroy(); } catch {}
+    const sock = this.sock;
+    setTimeout(() => { try { if (sock) sock.destroy(); } catch {} }, 250);
   }
 }
 
@@ -1015,6 +1118,7 @@ function discoverChromecast(timeoutMs) {
 
 module.exports = {
   discover, startCast, control, status, stopAll,
+  setLogger: (fn) => { castLogger = fn; },
   _test: { buildSearch, parseSsdpHeaders, parseDescription, buildSoap,
     buildMetadata, formatTime, parseTime, parseRange, cuesToSrt, cuesToVtt,
     parseSmi, mimeOf, MediaServer, soap, ccEncode, ccDecode, ccBuildLoad,

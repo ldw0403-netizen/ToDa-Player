@@ -1308,7 +1308,28 @@ ipcMain.handle('cast:discover', async () => {
   try { return { ok: true, devices: await dlnaCast.discover(3500) }; }
   catch (e) { return { ok: false, error: String(e && e.message || e), devices: [] }; }
 });
+let castFirewallTried = false;
+function ensureCastFirewall() {
+  // TV가 PC의 미디어 서버로 들어오는 인바운드가 방화벽에 막히면 연결만 되고
+  // 재생이 안 된다. 개인 네트워크 프로필로 현재 실행 파일 허용 규칙을 시도한다
+  // (관리자 권한이 없으면 실패하고, 그때는 오류 안내로 수동 허용을 안내한다).
+  if (castFirewallTried || process.platform !== 'win32') return;
+  castFirewallTried = true;
+  try {
+    const { execFile } = require('child_process');
+    execFile('netsh', ['advfirewall', 'firewall', 'add', 'rule',
+      'name=ToDa Player Cast', 'dir=in', 'action=allow',
+      'program=' + process.execPath, 'enable=yes', 'profile=private'],
+    { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+      todaLogLine('[cast] firewall rule ' + (err
+        ? 'fail(관리자 권한 필요할 수 있음) ' + String(stdout || err.message).trim().slice(0, 160)
+        : 'ok'));
+    });
+  } catch (e) { todaLogLine('[cast] firewall rule exception ' + e.message); }
+}
+if (dlnaCast.setLogger) dlnaCast.setLogger((m) => todaLogLine(m));
 ipcMain.handle('cast:start', async (_e, device, payload) => {
+  ensureCastFirewall();
   try { return await dlnaCast.startCast(device, payload || {}); }
   catch (e) { todaLogLine('[cast] start fail ' + (e && e.message || e));
     return { ok: false, error: String(e && e.message || e) }; }
@@ -2585,6 +2606,12 @@ ipcMain.handle('youtube:searchMore', async (_e, sessionId) => {
   } catch (e) { return { ok: false, error: '추가 수집 실패: ' + ((e && e.message) || e) }; }
 });
 ipcMain.on('player:hideVideo', () => { if (videoWindow) videoWindow.hide(); if (subtitleWindow) subtitleWindow.hide(); if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 0); } catch {} } mpvCommand(['set_property', 'pause', true]); });
+// 캐스트 종료 후 숨겼던 네이티브 영상창 복원(재생 재개는 렌더러가 지시)
+ipcMain.on('player:showVideo', () => {
+  if (videoWindow) videoWindow.showInactive();
+  if (nativeChild && user32) { try { user32.ShowWindow(nativeChild, 5); } catch {} }
+  positionVideoWindow();
+});
 ipcMain.handle('link:resolve', async (_e, url) => {
   if (/buzzheavier\.com\/[\w-]+/.test(url || '')) {
     try {
