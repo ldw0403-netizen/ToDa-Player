@@ -14,7 +14,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.widget.RemoteViews;
 
 import java.io.File;
@@ -142,7 +146,13 @@ public class ToDaWidgetProvider extends AppWidgetProvider {
                 }
             }
         } catch (Throwable ignored) { art = null; }
-        if (art != null) v.setImageViewBitmap(R.id.widget_art, art);
+        if (art == null) {
+            try {
+                Bitmap logo = BitmapFactory.decodeResource(ctx.getResources(), R.drawable.ic_widget_logo);
+                if (logo != null) art = Bitmap.createScaledBitmap(logo, 144, 144, true);
+            } catch (Throwable ignored) { art = null; }
+        }
+        if (art != null) v.setImageViewBitmap(R.id.widget_art, roundedArt(art));
         else v.setImageViewResource(R.id.widget_art, R.drawable.ic_widget_logo);
 
         // 버튼 아이콘: 라이트 테마는 어두운 아이콘, 재생 버튼은 녹색 원+흰 아이콘 고정
@@ -170,5 +180,22 @@ public class ToDaWidgetProvider extends AppWidgetProvider {
         v.setOnClickPendingIntent(R.id.widget_next, btnIntent(ctx, ACT_NEXT, 13));
         v.setOnClickPendingIntent(R.id.widget_fav, openPi);
         return v;
+    }
+
+    // 앨범아트 모서리를 라운드스퀘어로 둥글게 가공한다.
+    // RemoteViews ImageView는 클리핑을 못 하므로 비트맵 자체를 깎아 넣는다.
+    // 반경은 표시 크기 60dp 기준 약 11dp 상당(너비의 18%)으로 살짝만.
+    private static Bitmap roundedArt(Bitmap src) {
+        try {
+            int w = src.getWidth(), h = src.getHeight();
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Path path = new Path();
+            float r = Math.min(w, h) * 0.18f;
+            path.addRoundRect(new RectF(0, 0, w, h), r, r, Path.Direction.CW);
+            canvas.clipPath(path);
+            canvas.drawBitmap(src, 0, 0, new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+            return out;
+        } catch (Throwable t) { return src; }
     }
 }
