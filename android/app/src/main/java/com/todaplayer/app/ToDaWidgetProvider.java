@@ -120,16 +120,15 @@ public class ToDaWidgetProvider extends AppWidgetProvider {
 
         boolean light = "light".equals(theme);
         int titleColor = light ? Color.rgb(0x14, 0x14, 0x14) : Color.WHITE;
-        int subColor = light ? Color.rgb(0x5A, 0x5A, 0x5A) : Color.rgb(0xB8, 0xB8, 0xB8);
         v.setTextColor(R.id.widget_title, titleColor);
-        v.setTextColor(R.id.widget_artist, subColor);
 
+        // 사운드클라우드식: 아티스트 • 제목을 한 줄로 길게 표시해 잘림을 줄인다.
         boolean has = title != null && !title.isEmpty();
-        v.setTextViewText(R.id.widget_title, has ? title : "ToDa Player");
-        String sub = artist != null && !artist.isEmpty() ? artist
-            : has ? (playing ? "재생 중 · ToDa Player" : "일시정지 · ToDa Player")
-            : "눌러서 열기";
-        v.setTextViewText(R.id.widget_artist, sub);
+        String line;
+        if (has && artist != null && !artist.isEmpty()) line = artist + " • " + title;
+        else if (has) line = title;
+        else line = "ToDa Player";
+        v.setTextViewText(R.id.widget_title, line);
 
         // 앨범아트 (없으면 앱 아이콘). 큰 비트맵은 프로세스 경계를 못 넘어
         // 위젯 전체가 거부될 수 있어 144px 이하로 줄여서만 넘긴다.

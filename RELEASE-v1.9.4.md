@@ -20,7 +20,7 @@
 - 안드로이드 가사 불러오기/자동 찾기 토스트 제거 (곡이 바뀔 때마다·백그라운드에서도 뜨던 것)
 - 윈도우 작업표시줄/작업 관리자 이름 Electron → ToDa Player, 영상 재생 시 GIF 핸들러 중복 등록 오류 수정
 - 윈도우 더보기 구간반복 아코디언(A/B/해제), NAS·로컬 GIF 캡처, 자막 시간창 실시간 연동(현재 줄 강조·자동 스크롤·클릭 이동) — 안드로이드 자막 시간창도 실시간 연동
-- 안드로이드 홈 위젯(4×1, 사운드클라우드식): 앨범아트·제목·아티스트 연동, 앱이 꺼져 있어도 최근 음악 바로 재생, 투명도·테마 설정, 오른쪽 ToDa 아이콘
+- 안드로이드 홈 위젯(4×1, 사운드클라우드식): 왼쪽 앨범아트 크게, 오른쪽 위 아티스트 • 제목 한 줄, 아래 이전/재생/다음 버튼(가운데 쪽 배치)·오른쪽 ToDa 아이콘, 앱이 꺼져 있어도 최근 음악 바로 재생, 투명도·테마 설정
 
 ## 파일
 
@@ -29,5 +29,5 @@
 | `ToDaPlayer-Setup-v1.9.4.exe` | 232,446,612 B | `ac351e9e5ac925c8c1c4c6ff9a48dec9533e0e479754d13ad1bdea9d0b444fbb` |
 | `ToDaPlayer-Windows-FullCodec-v1.9.4.exe` | 209,435,164 B | `02cf62f94ea52eb831ed815fdaf25e92371c179599a1616afe3a326b41fd6637` |
 | `ToDaPlayer-Windows-Folder-v1.9.4.zip` | 299,756,633 B | `de1dc2b18668d85c0ea096eb0b9dc61d5a843fdb30a73e2b7afe7e99d314ec10` |
-| `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,062,051 B | `68f1dfc63c67ed082666906ec9ecc7abfa23304fa1badc45f85cb349381bbc4f` |
+| `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,062,051 B | `568df05357ddf05a2db9d28fccb01c59d5563aae6791b4b6f511b0f9e1c6b06d` |
 | `ToDaPlayer-macOS-universal-v1.9.4.dmg` | 374,614,774 B | `ce60ceb811ae541d95c446484c57cb8a10462dda6316fb3304b858e407326037` |
