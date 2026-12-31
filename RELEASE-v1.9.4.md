@@ -15,7 +15,7 @@
 
 | 파일 | 크기 | SHA-256 |
 |---|---|---|
-| `ToDaPlayer-Setup-v1.9.4.exe` | 232,432,376 B | `a0594fc542049c34d291a373ebdf0c16cac97f9287dcc38f377d655f2faee727` |
+| `ToDaPlayer-Setup-v1.9.4.exe` | 232,514,255 B | `b086228de1877087250e70ca2774ff3ce46d0c1939b869897c26324e39a35671` |
 | `ToDaPlayer-Windows-FullCodec-v1.9.4.exe` | 250,392,996 B | `4ddb1a5bc19d6a6bd60196e593686b476b0d2f6b1c950b6ddaea7412af00192a` |
 | `ToDaPlayer-Windows-Folder-v1.9.4.zip` | 308,372,695 B | `40908363c92b108dbc2018b55fc2eada703b09a133682d71140db77ad901817c` |
 | `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,013,766 B | `5e9fa7b62ee0368528e11849cb8449a233dba4d4084b3a95d073643c86ff0df1` |
