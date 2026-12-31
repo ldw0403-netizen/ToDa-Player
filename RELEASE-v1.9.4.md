@@ -29,5 +29,5 @@
 | `ToDaPlayer-Setup-v1.9.4.exe` | 232,446,612 B | `ac351e9e5ac925c8c1c4c6ff9a48dec9533e0e479754d13ad1bdea9d0b444fbb` |
 | `ToDaPlayer-Windows-FullCodec-v1.9.4.exe` | 209,435,164 B | `02cf62f94ea52eb831ed815fdaf25e92371c179599a1616afe3a326b41fd6637` |
 | `ToDaPlayer-Windows-Folder-v1.9.4.zip` | 299,756,633 B | `de1dc2b18668d85c0ea096eb0b9dc61d5a843fdb30a73e2b7afe7e99d314ec10` |
-| `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,062,051 B | `568df05357ddf05a2db9d28fccb01c59d5563aae6791b4b6f511b0f9e1c6b06d` |
+| `ToDaPlayer-Android-FullCodec-v1.9.4.apk` | 74,062,051 B | `e9b4e43519519547f8384bbc0ca4a7ed7fa02aa905a8aa44e6c4bb2d5d4f8a38` |
 | `ToDaPlayer-macOS-universal-v1.9.4.dmg` | 374,614,774 B | `ce60ceb811ae541d95c446484c57cb8a10462dda6316fb3304b858e407326037` |
