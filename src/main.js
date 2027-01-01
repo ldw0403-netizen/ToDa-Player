@@ -1331,7 +1331,9 @@ function ensureCastFirewall() {
 if (dlnaCast.setLogger) dlnaCast.setLogger((m) => todaLogLine(m));
 ipcMain.handle('cast:start', async (_e, device, payload) => {
   ensureCastFirewall();
-  try { return await dlnaCast.startCast(device, payload || {}); }
+  try { return await dlnaCast.startCast(device, Object.assign({}, payload || {},
+    { ffmpeg: ffmpegPath(), ffprobe: resolveBinaryPath('ffprobe'),
+      tempDir: app.getPath('temp') })); }
   catch (e) { const msg = String(e && e.message || e);
     todaLogLine('[cast] start fail ' + msg);
     return { ok: false, error: msg,

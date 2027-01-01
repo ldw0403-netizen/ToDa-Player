@@ -4770,6 +4770,13 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 toast("전송을 중지했어요. 폰에서 이어 재생해요.");
             });
             castRemoteView.addView(stop, slp);
+            TextView buildTag = new TextView(this);
+            buildTag.setText("ToDa Player v1.9.5 · 캐스트 4차");
+            buildTag.setTextSize(11);
+            buildTag.setTextColor(Color.rgb(100, 116, 139));
+            buildTag.setGravity(Gravity.CENTER);
+            buildTag.setPadding(0, dp(12), 0, 0);
+            castRemoteView.addView(buildTag);
             View spacer2 = new View(this);
             castRemoteView.addView(spacer2, new LinearLayout.LayoutParams(-1, 0, 0.45f));
             root.addView(castRemoteView, new FrameLayout.LayoutParams(-1, -1));
@@ -4939,7 +4946,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 srtUri = castServer.serveBytes(
                     DlnaCast.cuesToSrt(times, texts), "subtitle.srt", "text/srt");
                 vttUri = castServer.serveBytes(
-                    DlnaCast.cuesToVtt(times, texts), "subtitle.vtt", "text/vtt");
+                    DlnaCast.cuesToVtt(times, texts), "subtitle.vtt", "text/vtt; charset=utf-8");
             }
         }
         log("cast prepare cues=" + (cs == null ? 0 : cs.size())

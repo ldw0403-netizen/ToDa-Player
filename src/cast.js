@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const tls = require('tls');
+const { spawn } = require('child_process');
 const CAST_PORT = 47822; // 방화벽 규칙 등록을 쉽게 하려고 고정(사용 중이면 임의 포트 폴백)
 
 let castLogger = null;
@@ -212,7 +213,7 @@ function cuesToSrt(cues) {
       + t(c.end > c.start ? c.end : c.start + 2000) + '\n'
       + String(c.text).replace(/<[^>]+>/g, '').trim() + '\n').join('\n');
 }
-function cuesToVtt(cues) {
+function cuesToVtt(cues, offsetMs) {
   const f = (ms) => {
     ms = Math.max(0, Math.round(ms || 0));
     const sec = Math.floor(ms / 1000); const p2 = (n) => String(n).padStart(2, '0');
@@ -225,10 +226,141 @@ function cuesToVtt(cues) {
       .replace(/&nbsp;/gi, ' ').replace(/-->/g, '->')
       .replace(/\s+/g, ' ').trim();
     if (!text) continue;
-    const end = c.end > c.start ? c.end : c.start + 2000;
-    out += f(c.start) + ' --> ' + f(end) + '\n' + text + '\n\n';
+    const off = offsetMs || 0;
+    const start = c.start - off;
+    const end = (c.end > c.start ? c.end : c.start + 2000) - off;
+    if (end <= 0) continue;
+    out += f(Math.max(0, start)) + ' --> ' + f(end) + '\n' + text + '\n\n';
   }
   return Buffer.from(out, 'utf8');
+}
+/* MP4 박스 순서: moov가 mdat보다 앞에 있어야 수신기가 바로 재생한다.
+   moov가 뒤에 있으면 TV가 앞부분만 읽다 IDLE/ERROR로 죽는다(실기기 로그). */
+function mp4MoovFirst(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(65536);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    let pos = 0;
+    while (pos + 8 <= n) {
+      let size = buf.readUInt32BE(pos);
+      const type = buf.toString('latin1', pos + 4, pos + 8);
+      if (type === 'moov') return true;
+      if (type === 'mdat') return false;
+      if (size === 1) { // 64비트 확장 크기
+        if (pos + 16 > n) return null;
+        size = Number(buf.readBigUInt64BE(pos + 8));
+      } else if (size === 0) return null;
+      if (size < 8) return null;
+      pos += size;
+    }
+    return null;
+  } catch { return null; }
+}
+function probeLocalFile(ffprobe, file) {
+  return new Promise((resolve) => {
+    if (!ffprobe) { resolve(null); return; }
+    let out = '';
+    let proc;
+    try {
+      proc = spawn(ffprobe, ['-v', 'error', '-show_entries',
+        'stream=codec_type,codec_name,channels,pix_fmt', '-of', 'json', file],
+        { windowsHide: true });
+    } catch { resolve(null); return; }
+    const killer = setTimeout(() => { try { proc.kill(); } catch {} }, 15000);
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.on('error', () => { clearTimeout(killer); resolve(null); });
+    proc.on('close', () => {
+      clearTimeout(killer);
+      try {
+        const streams = JSON.parse(out).streams || [];
+        const v = streams.find((s) => s.codec_type === 'video') || {};
+        const a = streams.find((s) => s.codec_type === 'audio') || {};
+        resolve({ vcodec: v.codec_name || '', pixFmt: v.pix_fmt || '',
+          acodec: a.codec_name || '', channels: a.channels || 0 });
+      } catch { resolve(null); }
+    });
+  });
+}
+/* 직접 전송 / 리먹스(faststart+오디오 스테레오) / 영상 변환 중 경로 결정. */
+function decideCastPlan(probe, fileName, moovFirst) {
+  const reasons = [];
+  const ext = String(fileName || '').toLowerCase().split('.').pop();
+  if (!probe) return { mode: 'direct', reasons: ['probe 없음'] };
+  if (probe.vcodec && !['h264', 'hevc', 'mpeg4', 'vp9', 'av1'].includes(probe.vcodec))
+    return { mode: 'transcode', reasons: ['영상 코덱 ' + probe.vcodec] };
+  if (!['mp4', 'm4v'].includes(ext)) reasons.push('컨테이너 ' + ext);
+  if (['mp4', 'm4v'].includes(ext) && moovFirst === false) reasons.push('moov 후단');
+  if (probe.channels > 2) reasons.push('오디오 ' + probe.channels + '채널');
+  if (probe.acodec && !['aac', 'mp3'].includes(probe.acodec))
+    reasons.push('오디오 코덱 ' + probe.acodec);
+  return { mode: reasons.length ? 'remux' : 'direct', reasons };
+}
+function runFfmpeg(ffmpeg, args, timeoutMs, onProgress) {
+  return new Promise((resolve, reject) => {
+    let proc;
+    try { proc = spawn(ffmpeg, args, { windowsHide: true }); }
+    catch (e) { reject(e); return; }
+    let errTail = ''; let lastPct = -10;
+    const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} },
+      timeoutMs || 10 * 60 * 1000);
+    proc.stderr.on('data', (d) => {
+      const s = String(d);
+      errTail = (errTail + s).slice(-2000);
+      const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/g;
+      let mm; let sec = -1;
+      while ((mm = m.exec(s))) sec = (+mm[1]) * 3600 + (+mm[2]) * 60 + (+mm[3]);
+      if (sec >= 0 && onProgress) {
+        const pct = onProgress(sec);
+        if (pct != null && pct - lastPct >= 10) {
+          lastPct = pct; clog('remux progress ' + Math.round(pct) + '%');
+        }
+      }
+    });
+    proc.on('error', (e) => { clearTimeout(killer); reject(e); });
+    proc.on('close', (code) => {
+      clearTimeout(killer);
+      if (code === 0) resolve();
+      else reject(new Error('ffmpeg 종료 코드 ' + code + ' '
+        + errTail.trim().split(/\r?\n/).filter(Boolean).pop()));
+    });
+  });
+}
+/* 영상 무변환 + 오디오 AAC 스테레오 + faststart 임시 파일. 같은 파일은 재사용. */
+async function remuxForCast(ffmpeg, file, probe, durationSec, tempDir) {
+  const st = fs.statSync(file);
+  const key = crypto.createHash('sha1')
+    .update(file + '|' + st.size + '|' + Math.round(st.mtimeMs)).digest('hex').slice(0, 16);
+  const dir = path.join(tempDir || os.tmpdir(), 'toda-cast');
+  fs.mkdirSync(dir, { recursive: true });
+  const out = path.join(dir, 'cast-' + key + '.mp4');
+  if (fs.existsSync(out) && fs.statSync(out).size > 1024 * 1024) {
+    clog('remux cache hit ' + out);
+    return out;
+  }
+  // 오래된 캐시 정리(최신 2개만 유지)
+  try {
+    const olds = fs.readdirSync(dir).filter((f) => f.startsWith('cast-'))
+      .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t).slice(2);
+    for (const o of olds) fs.unlinkSync(path.join(dir, o.f));
+  } catch {}
+  const part = out + '.part';
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:2',
+    '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?',
+    '-c:v', 'copy'];
+  if (probe && probe.vcodec === 'hevc') args.push('-tag:v', 'hvc1');
+  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+    '-movflags', '+faststart', '-f', 'mp4', part);
+  clog('remux start reasons-file=' + path.basename(file));
+  const t0 = Date.now();
+  await runFfmpeg(ffmpeg, args, 15 * 60 * 1000,
+    (sec) => (durationSec > 0 ? Math.min(100, sec / durationSec * 100) : null));
+  fs.renameSync(part, out);
+  clog('remux done ' + Math.round((Date.now() - t0) / 1000) + 's size='
+    + fs.statSync(out).size);
+  return out;
 }
 function parseSmi(text) {
   const cues = [];
@@ -391,6 +523,11 @@ class MediaServer {
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
     return this.register({ bytes: buf, size: buf.length, mime }, fileName);
   }
+  /* ffmpeg 변환 스트림(조각 MP4). GET마다 프로세스를 띄우고 끊기면 죽인다. */
+  serveTranscode(spec, fileName) {
+    return this.register({ transcode: spec, mime: 'video/mp4' },
+      fileName || 'stream.mp4');
+  }
   serveRemote(url, fileName, headers) {
     return this.register({ remoteUrl: url, headers: headers || {}, mime: mimeOf(fileName) },
       fileName);
@@ -446,6 +583,7 @@ class MediaServer {
       'contentFeatures.dlna.org':
         'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
     };
+    if (e.transcode) { this.transcodeStream(e, req, res, dlna); return; }
     if (e.remoteUrl) { this.proxy(e, req, res, dlna); return; }
     const total = e.file ? fs.statSync(e.file).size : e.bytes.length;
     const [start, end] = parseRange(req.headers.range, total);
@@ -468,6 +606,36 @@ class MediaServer {
         rs.destroy(); });
       rs.pipe(res);
     } else res.end(e.bytes.subarray(start, end + 1));
+  }
+  transcodeStream(e, req, res, dlna) {
+    const t = e.transcode;
+    const headers = Object.assign({}, dlna, { 'Content-Type': 'video/mp4' });
+    delete headers['Accept-Ranges'];
+    res.writeHead(200, headers);
+    clog('media serve transcode encoder=' + t.encoder
+      + ' start=' + Math.round(t.startSec || 0));
+    if (req.method === 'HEAD') { res.end(); return; }
+    const args = ['-hide_banner', '-loglevel', 'error'];
+    if (t.startSec > 1) args.push('-ss', String(t.startSec));
+    args.push('-i', t.file, '-map', '0:v:0', '-map', '0:a:0?');
+    if (t.encoder === 'h264_nvenc')
+      args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23');
+    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23');
+    args.push('-pix_fmt', 'yuv420p', '-g', '48',
+      '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+      '-avoid_negative_ts', 'make_zero',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
+    let proc;
+    try { proc = spawn(t.ffmpeg, args, { windowsHide: true }); }
+    catch (err) { clog('transcode spawn fail ' + err.message); res.destroy(); return; }
+    let sent = 0;
+    proc.stdout.on('data', (c) => { sent += c.length; });
+    proc.stderr.on('data', () => {});
+    proc.on('error', (err) => clog('transcode error ' + err.message));
+    proc.on('close', (code) => clog('transcode close code=' + code + ' sent=' + sent));
+    req.on('close', () => { try { proc.kill('SIGKILL'); } catch {} });
+    proc.stdout.pipe(res);
   }
   proxy(e, req, res, dlna) {
     let u;
@@ -554,7 +722,7 @@ async function startCast(device, payload) {
   if (!subtitleUri && cues.length)
     subtitleUri = server.serveBytes(cuesToSrt(cues), 'subtitle.srt', 'text/srt');
   let vttUri = null;
-  if (cues.length) vttUri = server.serveBytes(cuesToVtt(cues), 'subtitle.vtt', 'text/vtt');
+  if (cues.length) vttUri = server.serveBytes(cuesToVtt(cues), 'subtitle.vtt', 'text/vtt; charset=utf-8');
   else if (subtitleUri && subtitleUri.includes('.vtt')) vttUri = subtitleUri;
   clog('server ip=' + server.ip, 'uri=' + uri.replace(/\/t\/[0-9a-f]+\//, '/t/…/'),
     'subtitle=' + (vttUri ? 'vtt' : subtitleUri ? 'srt' : 'none'));
@@ -562,50 +730,99 @@ async function startCast(device, payload) {
     clog('server selftest', await server.selfTest(uri));
   if (device && device.kind === 'chromecast') {
     const cc = new ChromecastClient(device);
+    let streamInfo = null;
     try {
       try { await cc.connect(); await cc.launch(); }
       catch (e) { throw new Error('[연결] ' + e.message); }
-      const expectHit = uri.startsWith('http://' + server.ip + ':');
-      const attempts = [{ uri, mime: mimeOf(fileName), sub: vttUri }];
-      if (vttUri) attempts.push({ uri, mime: mimeOf(fileName), sub: null });
-      if (/\.mkv$/i.test(fileName)) {
-        const alt = server.alias(uri, fileName.replace(/\.mkv$/i, '.mp4'), 'video/mp4');
-        if (vttUri) attempts.push({ uri: alt, mime: 'video/mp4', sub: vttUri });
-        attempts.push({ uri: alt, mime: 'video/mp4', sub: null });
+      const pos = payload.position || 0;
+      const dur = payload.duration || 0;
+      const isLocal = fs.existsSync(file);
+      const ffmpeg = payload.ffmpeg || 'ffmpeg';
+      let probe = null; let plan = { mode: 'direct', reasons: [] };
+      if (isLocal) {
+        probe = await probeLocalFile(payload.ffprobe, file);
+        plan = decideCastPlan(probe, fileName,
+          /\.(mp4|m4v)$/i.test(fileName) ? mp4MoovFirst(file) : null);
+        clog('cast plan mode=' + plan.mode + ' reasons='
+          + (plan.reasons.join(',') || '-') + ' probe=' + JSON.stringify(probe));
       }
-      let lastErr = null; let usedSub = !!vttUri;
-      for (const at of attempts) {
+      const shiftedVtt = (offsetSec) => cues.length
+        ? server.serveBytes(cuesToVtt(cues, Math.round(offsetSec * 1000)),
+            'subtitle.vtt', 'text/vtt; charset=utf-8')
+        : null;
+      let lastErr = null; let usedSub = false;
+      const tryLoad = async (label, loadUri, mime, sub, startSec, loadDur) => {
         try {
-          await cc.load(at.uri, at.mime, title, at.sub,
-            payload.position || 0, payload.duration || 0,
-            { server, expectServerHit: expectHit });
-          lastErr = null; usedSub = !!at.sub;
-          if (at.sub)
-            clog('subtitle via LOAD activeTrackIds, server hits=' + server.hits
-              + ' mediaHits=' + server.mediaHits);
-          break;
+          await cc.load(loadUri, mime, title, sub, startSec, loadDur,
+            { server, expectServerHit: true });
+          usedSub = !!sub;
+          clog('LOAD ok ' + label + ' sub=' + !!sub
+            + ' hits=' + server.hits + ' mediaHits=' + server.mediaHits);
+          if (sub) {
+            // LOAD activeTrackIds만으로 안 켜지는 수신기가 있어 재생 안정 후 재활성화
+            setTimeout(() => {
+              if (cc.open && ['PLAYING', 'BUFFERING'].includes(cc.playerState)) {
+                cc.editTracks(1).catch(() => {});
+                clog('subtitle EDIT_TRACKS_INFO delayed, hits=' + server.hits);
+              }
+            }, 1800);
+          }
+          return true;
         } catch (e) {
           lastErr = e;
-          clog('LOAD attempt failed', at.mime,
-            at.sub ? 'with-subtitle' : 'no-subtitle', e.message);
-          if (!cc.open || cc.receiverExited) break;
-          if (/파일 주소에 접속하지 못/.test(e.message)) break; // 재시도해도 같음
+          clog('LOAD attempt failed ' + label, mime,
+            sub ? 'with-subtitle' : 'no-subtitle', e.message);
+          return false;
+        }
+      };
+      const dead = () => !cc.open || cc.receiverExited
+        || (lastErr && /파일 주소에 접속하지 못/.test(lastErr.message));
+      let ok = false;
+      if (plan.mode === 'direct') {
+        ok = await tryLoad('direct', uri, mimeOf(fileName), vttUri, pos, dur);
+        if (!ok && vttUri && !dead())
+          ok = await tryLoad('direct-nosub', uri, mimeOf(fileName), null, pos, dur);
+      }
+      if (!ok && isLocal && plan.mode !== 'transcode' && !dead()) {
+        try {
+          const tmp = await remuxForCast(ffmpeg, file, probe, dur, payload.tempDir);
+          const remuxUri = server.serveFile(tmp, 'stream.mp4');
+          ok = await tryLoad('remux', remuxUri, 'video/mp4', vttUri, pos, dur);
+          if (!ok && vttUri && !dead())
+            ok = await tryLoad('remux-nosub', remuxUri, 'video/mp4', null, pos, dur);
+        } catch (e) { clog('remux fail ' + e.message); lastErr = e; }
+      }
+      if (!ok && isLocal && !dead()) {
+        for (const encoder of ['h264_nvenc', 'libx264']) {
+          const tUri = server.serveTranscode(
+            { ffmpeg, file, startSec: pos, encoder }, 'stream.mp4');
+          const sub = shiftedVtt(pos);
+          ok = await tryLoad('transcode-' + encoder, tUri, 'video/mp4',
+            sub, 0, Math.max(0, dur - pos));
+          if (ok) {
+            streamInfo = { ffmpeg, file, encoder, offset: pos,
+              fullDuration: dur, cues };
+            break;
+          }
+          if (dead()) break;
         }
       }
-      if (lastErr) {
+      if (!ok) {
         clog('summary FAIL stage=재생요청 tv=' + device.host + ' serverIp='
           + server.ip + ' port=' + (server.server && server.server.address().port)
           + ' mediaHits=' + server.mediaHits + ' hits=' + server.hits
           + ' playerState=' + (cc.playerState || '-')
-          + ' idle=' + (cc.idleReason || '-') + ' error=' + lastErr.message);
-        throw new Error('[재생 요청] ' + lastErr.message);
+          + ' idle=' + (cc.idleReason || '-')
+          + ' error=' + (lastErr && lastErr.message));
+        throw new Error('[재생 요청] ' + (lastErr ? lastErr.message
+          : 'TV 재생을 시작하지 못했어요.'));
       }
       vttUri = usedSub ? vttUri : null;
     } catch (e) { try { cc.disconnect(); } catch {} server.stop(); throw e; }
     if (castState && castState.server) castState.server.stop();
     if (castState && castState.cc) try { castState.cc.disconnect(); } catch {}
     castState = { device, server, title, playing: true, cc,
-      hasSubtitle: !!vttUri };
+      hasSubtitle: !!vttUri, stream: streamInfo };
     return { ok: true, device: device.name, kind: 'chromecast',
       hasSubtitle: !!vttUri };
   }
@@ -638,7 +855,28 @@ async function control(action, value) {
     const cc = castState.cc;
     if (action === 'play') { await cc.play(); castState.playing = true; }
     else if (action === 'pause') { await cc.pause(); castState.playing = false; }
-    else if (action === 'seek') await cc.seek(value || 0);
+    else if (action === 'seek') {
+      const target = Math.max(0, value || 0);
+      if (castState.stream) {
+        // 변환 스트림은 탐색할 수 없어 새 위치에서 다시 LOAD한다.
+        const st = castState.stream;
+        const server = castState.server;
+        const tUri = server.serveTranscode(
+          { ffmpeg: st.ffmpeg, file: st.file, startSec: target,
+            encoder: st.encoder }, 'stream.mp4');
+        const sub = st.cues && st.cues.length
+          ? server.serveBytes(cuesToVtt(st.cues, Math.round(target * 1000)),
+              'subtitle.vtt', 'text/vtt; charset=utf-8')
+          : null;
+        await cc.load(tUri, 'video/mp4', castState.title, sub, 0,
+          Math.max(0, st.fullDuration - target),
+          { server, expectServerHit: true });
+        st.offset = target;
+        if (sub) setTimeout(() => {
+          if (cc.open) cc.editTracks(1).catch(() => {});
+        }, 1800);
+      } else await cc.seek(target);
+    }
     else if (action === 'volume') await cc.setVolume(value);
     else if (action === 'stop') {
       try { cc.disconnect(); } catch {}
@@ -670,7 +908,11 @@ async function status() {
     if (cc.playerState) castState.playing = cc.isPlaying();
     return { active: true, device: castState.device.name, kind: 'chromecast',
       title: castState.title, playing: castState.playing,
-      position: cc.currentTimeSec, duration: cc.durationSec,
+      position: castState.stream
+        ? castState.stream.offset + Math.max(0, cc.currentTimeSec)
+        : cc.currentTimeSec,
+      duration: castState.stream
+        ? castState.stream.fullDuration : cc.durationSec,
       state: cc.playerState, idleReason: cc.idleReason, volume: cc.volumeLevel,
       open: cc.open, closeReason: cc.closeReason, lastError: cc.lastError,
       serverHits: castState.server ? castState.server.mediaHits : 0 };
@@ -770,7 +1012,7 @@ function ccDecode(buf) {
 function ccBuildLoad(requestId, url, mime, title, subtitleUrl, startSec, durationSec) {
   const media = {
     contentId: url, contentType: mime || 'video/mp4', streamType: 'BUFFERED',
-    metadata: { type: 0, title: title || '' },
+    metadata: { type: 1, title: title || '' },
   };
   if (durationSec > 0) media.duration = durationSec;
   const req = { type: 'LOAD', requestId, autoplay: true, media };
@@ -779,9 +1021,10 @@ function ccBuildLoad(requestId, url, mime, title, subtitleUrl, startSec, duratio
     req.activeTrackIds = [1];
     media.tracks = [{ trackId: 1, type: 'TEXT', trackContentId: subtitleUrl,
       trackContentType: 'text/vtt', subtype: 'SUBTITLES', name: '한국어',
-      language: 'ko' }];
-    media.textTrackStyle = { backgroundColor: '#00000000', edgeType: 'OUTLINE',
-      edgeColor: '#000000FF', fontScale: 1.0 };
+      language: 'ko-KR' }];
+    media.textTrackStyle = { backgroundColor: '#00000000',
+      foregroundColor: '#FFFFFFFF', edgeType: 'OUTLINE',
+      edgeColor: '#000000FF', fontScale: 1.0, fontStyle: 'NORMAL' };
   }
   return JSON.stringify(req);
 }
@@ -893,7 +1136,8 @@ class ChromecastClient {
         clog('media status', st.playerState || '-',
           'idle=' + (st.idleReason || '-'),
           't=' + (typeof st.currentTime === 'number' ? st.currentTime.toFixed(1) : '-'),
-          'msid=' + (st.mediaSessionId || '-'));
+          'msid=' + (st.mediaSessionId || '-'),
+          'tracks=' + JSON.stringify(st.activeTrackIds || []));
         if (st.volume && typeof st.volume.level === 'number')
           this.volumeLevel = st.volume.level;
       } else if (['LOAD_FAILED', 'LOAD_CANCELLED', 'INVALID_REQUEST',
@@ -954,7 +1198,7 @@ class ChromecastClient {
         throw new Error('TV가 재생을 거부했어요. (IDLE/' + this.idleReason
           + ', 서버 접속 ' + (server && server.mediaHits > 0 ? '있음' : '없음')
           + ') ' + (server && server.mediaHits > 0
-            ? '파일은 TV에 닿았으니 이 파일 코덱(HEVC·5.1 오디오 등)을 TV가 못 받는 것으로 보여요. 다른 파일로도 확인해 주세요.'
+            ? '파일은 TV에 닿았지만 TV가 재생을 거부했어요. 변환 경로로 다시 시도해요.'
             : '코덱·컨테이너가 TV와 안 맞을 수 있어요.'));
       if (this.lastError)
         throw new Error('TV가 재생을 거부했어요. (' + this.lastError
@@ -1162,5 +1406,6 @@ module.exports = {
     buildMetadata, formatTime, parseTime, parseRange, cuesToSrt, cuesToVtt,
     parseSmi, mimeOf, MediaServer, soap, ccEncode, ccDecode, ccBuildLoad,
     mdnsQuery, parseMdns, ChromecastClient, discoverChromecast,
-    chooseLanIp, lanScore, isUsableIpv4, findLanIp },
+    chooseLanIp, lanScore, isUsableIpv4, findLanIp, mp4MoovFirst,
+    decideCastPlan, remuxForCast },
 };

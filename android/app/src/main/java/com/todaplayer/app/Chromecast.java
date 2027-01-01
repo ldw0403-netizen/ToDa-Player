@@ -169,15 +169,15 @@ public class Chromecast {
             ? "video/mp4" : mime)).append("\"");
         sb.append(",\"streamType\":\"BUFFERED\"");
         if (durationSec > 0) sb.append(",\"duration\":").append(durationSec);
-        sb.append(",\"metadata\":{\"type\":0,\"title\":\"").append(jsonEsc(title)).append("\"}");
+        sb.append(",\"metadata\":{\"type\":1,\"title\":\"").append(jsonEsc(title)).append("\"}");
         if (subtitleUrl != null && !subtitleUrl.isEmpty()) {
             sb.append(",\"tracks\":[{\"trackId\":1,\"type\":\"TEXT\"");
             sb.append(",\"trackContentId\":\"").append(jsonEsc(subtitleUrl)).append("\"");
             sb.append(",\"trackContentType\":\"text/vtt\",\"subtype\":\"SUBTITLES\"");
-            sb.append(",\"name\":\"한국어\",\"language\":\"ko\"}]");
-            sb.append(",\"textTrackStyle\":{\"backgroundColor\":\"#00000000\"")
+            sb.append(",\"name\":\"한국어\",\"language\":\"ko-KR\"}]");
+            sb.append(",\"textTrackStyle\":{\"backgroundColor\":\"#00000000\",\"foregroundColor\":\"#FFFFFFFF\"")
               .append(",\"edgeType\":\"OUTLINE\",\"edgeColor\":\"#000000FF\"")
-              .append(",\"fontScale\":1.0}");
+              .append(",\"fontScale\":1.0,\"fontStyle\":\"NORMAL\"}");
         }
         sb.append("}}");
         return sb.toString();
