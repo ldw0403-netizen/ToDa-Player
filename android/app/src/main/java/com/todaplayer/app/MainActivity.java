@@ -222,7 +222,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         return castDevice != null ? castDevice.name : "";
     }
     private DlnaCast.MediaServer castServer = null;
-    private volatile boolean castPlaying = false;
+    private volatile boolean castPlaying = false, castFinished = false;
+    private volatile long castSeekGuardUntil = 0;
     private ImageButton castBtn = null;
     // 캐스트 리모컨 전체화면 오버레이(전송 중 폰 화면)
     private LinearLayout castRemoteView = null;
@@ -1970,7 +1971,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         subtitle.bringToFront(); gestureLabel.bringToFront();
         currentPath = it.path; currentTitle = it.title; endedKey = "";
         { int at = playlist.indexOf(it); if (at >= 0) shuffleBag.remove(Integer.valueOf(at)); } // 수동 선택 곡은 셔플 가방에서 제거
-        currentItem = it; loadStartMs = System.currentTimeMillis(); wantPlay = true;
+        currentItem = it; loadStartMs = System.currentTimeMillis(); wantPlay = !castInternalPlay;
         currentKey = canonicalKey(it.path, it.kind);
         pendingRecent = it; recentDoneKey = "";
         durationMs = 0; positionMs = 0; hwdecRetried = false;
@@ -2014,8 +2015,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 || playPath.startsWith("sftp://")))
             playPath = relayUrl(playPath, it.title, "yt".equals(it.kind) ? currentUaKind : "");
         ensureVideoSurfaceAttached();
-        paused = false; setPlayIcon();
-        try { MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {}
+        paused = castInternalPlay; setPlayIcon();
+        try { MPVLib.INSTANCE.setPropertyBoolean("pause", castInternalPlay); } catch (Throwable ignored) {}
         try {
             if (surfaceReady) {
                 pendingFile = null;
@@ -2047,7 +2048,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     }
                 }, 1200);
             }
-            MPVLib.INSTANCE.setPropertyBoolean("pause", false);
+            MPVLib.INSTANCE.setPropertyBoolean("pause", castInternalPlay);
         } catch (Throwable t) { log("loadfile fail " + it.title + " " + t); toast("재생을 시작하지 못했어요: " + t.getMessage()); }
         // 일반 영상 검정화면 감시: 길이 0·화면 폭 0·위치 정체를 감지해 SW 디코딩으로 다시 연다.
         if (!isAudio && !"yt".equals(it.kind)) {
@@ -2434,7 +2435,15 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         ctx.init(null, tm, new java.security.SecureRandom());
         return ctx.getSocketFactory();
     }
+    /** 전송 중에는 폰 로컬 재생이 절대 재개되지 않게 일시정지를 고정한다. */
+    private void pauseLocalForCast() {
+        wantPlay = false;
+        try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
+        catch (Throwable ignored) {}
+    }
     private void keepPlaying() {
+        // 전송 중에는 paused가 TV 상태를 뜻하므로 로컬을 되살리면 폰 소리가 샌다.
+        if (isCasting()) { pauseLocalForCast(); return; }
         // 자막·더보기 창을 열어도 영상이 멈추지 않게 한다.
         if (!paused && mpvReady && !currentPath.isEmpty())
             handler.postDelayed(() -> { try { MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {} }, 60);
@@ -3707,7 +3716,9 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             String key = currentPath + "|eof|" + durationMs;
             if (!key.equals(endedKey)) { endedKey = key; log("eof-reached -> next " + currentTitle); onEnded(); }
         }); return; }
-        if ("pause".equals(p)) runOnUiThread(() -> { paused = v; setPlayIcon(); if (v) saveResume(); else hideRotationCover.run(); updatePlaybackService(); }); }
+        if ("pause".equals(p)) runOnUiThread(() -> {
+            if (isCasting() && !v) { pauseLocalForCast(); return; }
+            paused = v; setPlayIcon(); if (v) saveResume(); else hideRotationCover.run(); updatePlaybackService(); }); }
     public void eventProperty(String p, String v) { runOnUiThread(() -> { if ("media-title".equals(p) && v != null && !v.isEmpty()) {
             boolean bad = v.toLowerCase().contains("index.m3u8") || v.toLowerCase().contains(".m3u8") || v.contains("\ufffd");
             boolean yt = currentItem != null && "yt".equals(currentItem.kind);
@@ -3732,7 +3743,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 applyPreferredTracks();
                 handler.postDelayed(this::applyPreferredTracks, 900);
                 handler.postDelayed(this::applyPreferredTracks, 2500);
-                if (wantPlay) try { MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {}
+                if (isCasting()) pauseLocalForCast();
+                else if (wantPlay) try { MPVLib.INSTANCE.setPropertyBoolean("pause", false); } catch (Throwable ignored) {}
                 log("file-loaded " + currentTitle);
                 if (!ytStartLogged && ytClickAtMs > 0 && currentPath != null
                         && currentPath.contains("youtube.com/watch")) {
@@ -4648,10 +4660,10 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{Color.rgb(8, 47, 32), Color.rgb(10, 25, 47),
                     Color.rgb(24, 10, 43), Color.rgb(4, 7, 12)}));
-            TextView icon = new TextView(this); icon.setText("TD");
-            icon.setTextSize(20); icon.setTypeface(Typeface.DEFAULT_BOLD);
-            icon.setTextColor(Color.WHITE); icon.setGravity(Gravity.CENTER);
-            icon.setBackground(castGlossy(Color.rgb(0x2E, 0xD9, 0x6B), Color.rgb(0x0E, 0x6B, 0x04), 18)); icon.setElevation(dp(8));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(R.mipmap.ic_launcher);
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            icon.setElevation(dp(8));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(58), dp(58));
             ilp.gravity = Gravity.CENTER_HORIZONTAL; icon.setLayoutParams(ilp);
             castRemoteView.addView(icon);
@@ -4771,7 +4783,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             });
             castRemoteView.addView(stop, slp);
             TextView buildTag = new TextView(this);
-            buildTag.setText("ToDa Player v1.9.5 · 캐스트 4차");
+            buildTag.setText("ToDa Player v1.9.6");
             buildTag.setTextSize(11);
             buildTag.setTextColor(Color.rgb(100, 116, 139));
             buildTag.setGravity(Gravity.CENTER);
@@ -4811,7 +4823,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void showCastControl() { showCastRemote(); }
 
     private void showCastQueue() {
-        keepPlaying();
+        pauseLocalForCast();
         if (playlist == null || playlist.isEmpty()) {
             toast("재생 대기열이 비어 있어요."); return;
         }
@@ -4834,6 +4846,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
             lp.bottomMargin = dp(6);
             row.setOnClickListener(v -> {
+                pauseLocalForCast();
                 if (dlg[0] != null) dlg[0].dismiss();
                 castPlayItem(it);
             });
@@ -4874,15 +4887,11 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
         try { playItem(it); } finally { castInternalPlay = false; }
         // 로컬 재생으로 새지 않게 즉시 일시정지하고 리모컨 화면 유지.
         // 자막 큐/길이가 잡힐 짧은 시간 뒤 TV로 LOAD 한다.
-        paused = true; wantPlay = false; setPlayIcon();
-        try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
-        catch (Throwable ignored) {}
+        paused = true; setPlayIcon(); pauseLocalForCast();
         positionMs = 0;
         showCastRemote();
         handler.postDelayed(() -> {
-            paused = true; wantPlay = false;
-            try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
-            catch (Throwable ignored) {}
+            paused = true; pauseLocalForCast();
             castLoadCurrent(0);
         }, 900);
     }
@@ -4939,7 +4948,8 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
             List<String> texts = new ArrayList<>();
             for (Cue c : cs) {
                 if (c.text == null || c.text.trim().isEmpty()) continue;
-                times.add(new long[]{c.start, c.end});
+                long off = (long) (subDelay * 1000);
+                times.add(new long[]{Math.max(0, c.start + off), Math.max(0, c.end + off)});
                 texts.add(c.text.replaceAll("<[^>]+>", ""));
             }
             if (!times.isEmpty()) {
@@ -4955,7 +4965,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
 
     private void castStarted(String name, boolean hasSub) {
-        castPlaying = true;
+        castPlaying = true; castFinished = false;
         runOnUiThread(() -> {
             paused = true; wantPlay = false; setPlayIcon();
             try { if (mpvReady) MPVLib.INSTANCE.setPropertyBoolean("pause", true); }
@@ -5146,8 +5156,14 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     try { Thread.sleep(350); } catch (Exception ignored) {}
                     runOnUiThread(() -> {
                         if (castCc != cc) return;
-                        if (cc.currentTimeSec >= 0)
+                        if (cc.currentTimeSec >= 0
+                                && System.currentTimeMillis() > castSeekGuardUntil)
                             positionMs = (long) (cc.currentTimeSec * 1000);
+                        if ("IDLE".equals(cc.playerState)
+                                && "FINISHED".equals(cc.idleReason)) {
+                            castFinished = true;
+                            if (durationMs > 0) positionMs = durationMs;
+                        }
                         if (cc.durationSec > 0)
                             durationMs = (long) (cc.durationSec * 1000);
                         if (!cc.playerState.isEmpty()) castPlaying = cc.isPlaying();
@@ -5159,7 +5175,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                     String state = DlnaCast.transportState(d);
                     runOnUiThread(() -> {
                         if (castDevice != d) return;
-                        if (pos[0] >= 0) positionMs = pos[0];
+                        if (pos[0] >= 0
+                                && System.currentTimeMillis() > castSeekGuardUntil)
+                            positionMs = pos[0];
+                        if ("STOPPED".equals(state) && durationMs > 0
+                                && positionMs >= durationMs - 3000)
+                            castFinished = true;
                         if (pos[1] > 0) durationMs = pos[1];
                         if ("PLAYING".equals(state)) castPlaying = true;
                         else if ("PAUSED_PLAYBACK".equals(state)) castPlaying = false;
@@ -5177,6 +5198,12 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
 
     private void castToggle() {
         if (!isCasting()) return;
+        if (castFinished) {
+            castFinished = false; positionMs = 0;
+            castPlaying = true; paused = true; setPlayIcon(); refreshCastRemote();
+            castLoadCurrent(0);
+            return;
+        }
         final boolean toPlay = !castPlaying;
         castPlaying = toPlay; paused = !toPlay; setPlayIcon(); refreshCastRemote();
         bg.execute(() -> {
@@ -5192,11 +5219,16 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     }
     private void castSeekTo(long ms) {
         if (!isCasting()) return;
-        positionMs = Math.max(0, ms); refreshCastRemote();
+        if (durationMs > 0) ms = Math.min(ms, durationMs);
+        positionMs = Math.max(0, ms);
+        castSeekGuardUntil = System.currentTimeMillis() + 3000;
+        if (durationMs <= 0 || positionMs < durationMs - 1000) castFinished = false;
+        refreshCastRemote();
+        final long target = positionMs;
         bg.execute(() -> {
             try {
-                if (castCc != null) castCc.seek(Math.max(0, ms) / 1000.0);
-                else if (castDevice != null) DlnaCast.seek(castDevice, Math.max(0, ms));
+                if (castCc != null) castCc.seek(target / 1000.0);
+                else if (castDevice != null) DlnaCast.seek(castDevice, target);
             } catch (Exception e) {
                 runOnUiThread(() -> toast("탐색 실패: " + e.getMessage()));
             }
@@ -5823,7 +5855,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
     private void applyHdrUpscale() { if (!mpvReady) return; try {
         String hdr = prefs.getString("hdrMode", "off");
         MPVLib.INSTANCE.setOptionString("tone-mapping", "tonemap".equals(hdr) ? "hable" : "auto");
-        MPVLib.INSTANCE.setOptionString("target-colorspace-hint", "passthrough".equals(hdr) || "auto".equals(hdr) ? "yes" : "no");
+        MPVLib.INSTANCE.setOptionString("target-colorspace-hint", "passthrough".equals(hdr) ? "yes" : "no"); // v1.9.6 auto: SDR 무보정
         String up = prefs.getString("upscaleModel", "off");
         double sharp = "natural".equals(up) ? 0.3 : "sharp".equals(up) ? 0.7 : "strong".equals(up) ? 1.2 : 0;
         MPVLib.INSTANCE.setPropertyString("vf", sharp > 0 ? "lavfi=[unsharp=5:5:" + sharp + ":5:5:0]" : "");
@@ -10814,7 +10846,7 @@ public class MainActivity extends Activity implements MPVLib.EventObserver {
                 } else {
                     // 시스템 음량은 칸 단위라 끊긴다. mpv 음량을 연속으로 조절해 자연스럽게 흘린다.
                     gestureVolume = Math.max(0f, Math.min(100f, gStartVal[1] - effY / range * 100f));
-                    try { MPVLib.INSTANCE.setPropertyDouble("volume", gestureVolume); } catch (Throwable ignored) {}
+                    try { MPVLib.INSTANCE.setPropertyDouble("volume", Math.pow(gestureVolume / 100.0, 1.6) * 100.0); } catch (Throwable ignored) {} // v1.9.6 지각 곡선
                     gestureToast("음량 " + Math.round(gestureVolume) + "%");
                 }
                 return true; }

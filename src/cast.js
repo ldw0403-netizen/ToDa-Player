@@ -37,7 +37,7 @@ function tagText(xml, tag) {
 }
 function buildSearch(st, mx) {
   return 'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: '
-    + mx + '\r\nST: ' + st + '\r\nUSER-AGENT: ToDaPlayer/1.9.5 UPnP/1.0\r\n\r\n';
+    + mx + '\r\nST: ' + st + '\r\nUSER-AGENT: ToDaPlayer/1.9.6 UPnP/1.0\r\n\r\n';
 }
 function parseSsdpHeaders(text) {
   const h = {};
@@ -55,7 +55,7 @@ function httpRequest(method, url, data, headers, timeoutMs) {
     const req = lib.request({
       hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80),
       path: u.pathname + u.search, method,
-      headers: Object.assign({ 'User-Agent': 'ToDaPlayer/1.9.5 UPnP/1.0', Connection: 'close' },
+      headers: Object.assign({ 'User-Agent': 'ToDaPlayer/1.9.6 UPnP/1.0', Connection: 'close' },
         headers || {}, data ? { 'Content-Length': Buffer.byteLength(data) } : {}),
       timeout: timeoutMs || 10000, rejectUnauthorized: false,
     }, (res) => {
@@ -211,7 +211,7 @@ function cuesToSrt(cues) {
   return (cues || []).filter((c) => c && String(c.text || '').trim())
     .map((c, i) => (i + 1) + '\n' + t(c.start) + ' --> '
       + t(c.end > c.start ? c.end : c.start + 2000) + '\n'
-      + String(c.text).replace(/<[^>]+>/g, '').trim() + '\n').join('\n');
+      + String(c.text).replace(/\{\\[^}]*\}/g, '').replace(/\\[Nnh]/g, ' ').replace(/<[^>]+>/g, '').trim() + '\n').join('\n');
 }
 function cuesToVtt(cues, offsetMs) {
   const f = (ms) => {
@@ -222,7 +222,7 @@ function cuesToVtt(cues, offsetMs) {
   };
   let out = 'WEBVTT\n\n';
   for (const c of cues || []) {
-    const text = String(c.text || '').replace(/<[^>]+>/g, ' ')
+    const text = String(c.text || '').replace(/\{\\[^}]*\}/g, '').replace(/\\[Nnh]/g, ' ').replace(/<[^>]+>/g, ' ')
       .replace(/&nbsp;/gi, ' ').replace(/-->/g, '->')
       .replace(/\s+/g, ' ').trim();
     if (!text) continue;
@@ -283,6 +283,36 @@ function probeLocalFile(ffprobe, file) {
     });
   });
 }
+/* 영상 무변환(copy) 스트림은 -ss를 줘도 직전 키프레임부터 시작한다.
+   자막/위치 오프셋을 요청 위치가 아닌 실제 키프레임 시작점에 맞춰야
+   자막이 키프레임 간격만큼 빨라지지 않는다. */
+function prevKeyframeSec(ffprobe, file, pos) {
+  return new Promise((resolve) => {
+    if (!ffprobe || !(pos > 1)) { resolve(0); return; }
+    let out = ''; let proc;
+    const from = Math.max(0, pos - 60);
+    try {
+      proc = spawn(ffprobe, ['-v', 'error', '-select_streams', 'v:0',
+        '-read_intervals', from + '%' + (pos + 1),
+        '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', file],
+        { windowsHide: true });
+    } catch { resolve(pos); return; }
+    const killer = setTimeout(() => { try { proc.kill(); } catch {} }, 15000);
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.on('error', () => { clearTimeout(killer); resolve(pos); });
+    proc.on('close', () => {
+      clearTimeout(killer);
+      let best = null;
+      for (const line of out.split(/\r?\n/)) {
+        const m = /^([0-9.]+),K/.exec(line.trim());
+        if (!m) continue;
+        const t = parseFloat(m[1]);
+        if (isFinite(t) && t <= pos + 0.05 && (best === null || t > best)) best = t;
+      }
+      resolve(best === null ? pos : Math.max(0, best));
+    });
+  });
+}
 /* 직접 전송 / 리먹스(faststart+오디오 스테레오) / 영상 변환 중 경로 결정. */
 function decideCastPlan(probe, fileName, moovFirst) {
   const reasons = [];
@@ -297,22 +327,28 @@ function decideCastPlan(probe, fileName, moovFirst) {
     reasons.push('오디오 코덱 ' + probe.acodec);
   return { mode: reasons.length ? 'remux' : 'direct', reasons };
 }
-function runFfmpeg(ffmpeg, args, timeoutMs, onProgress) {
+function runFfmpeg(ffmpeg, args, timeoutMs, onProgress, onPct) {
   return new Promise((resolve, reject) => {
     let proc;
     try { proc = spawn(ffmpeg, args, { windowsHide: true }); }
     catch (e) { reject(e); return; }
     let errTail = ''; let lastPct = -10;
+    if (pendingCast) pendingCast.proc = proc;
     const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} },
       timeoutMs || 10 * 60 * 1000);
     proc.stderr.on('data', (d) => {
       const s = String(d);
       errTail = (errTail + s).slice(-2000);
-      const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/g;
-      let mm; let sec = -1;
-      while ((mm = m.exec(s))) sec = (+mm[1]) * 3600 + (+mm[2]) * 60 + (+mm[3]);
+      let sec = -1;
+      const om = /out_time_ms=(\d+)/g; let mm;
+      while ((mm = om.exec(s))) sec = (+mm[1]) / 1e6;
+      if (sec < 0) {
+        const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/g;
+        while ((mm = m.exec(s))) sec = (+mm[1]) * 3600 + (+mm[2]) * 60 + (+mm[3]);
+      }
       if (sec >= 0 && onProgress) {
         const pct = onProgress(sec);
+        if (pct != null && onPct) onPct(Math.round(pct));
         if (pct != null && pct - lastPct >= 10) {
           lastPct = pct; clog('remux progress ' + Math.round(pct) + '%');
         }
@@ -328,7 +364,7 @@ function runFfmpeg(ffmpeg, args, timeoutMs, onProgress) {
   });
 }
 /* 영상 무변환 + 오디오 AAC 스테레오 + faststart 임시 파일. 같은 파일은 재사용. */
-async function remuxForCast(ffmpeg, file, probe, durationSec, tempDir) {
+async function remuxForCast(ffmpeg, file, probe, durationSec, tempDir, onPct) {
   const st = fs.statSync(file);
   const key = crypto.createHash('sha1')
     .update(file + '|' + st.size + '|' + Math.round(st.mtimeMs)).digest('hex').slice(0, 16);
@@ -356,7 +392,7 @@ async function remuxForCast(ffmpeg, file, probe, durationSec, tempDir) {
   clog('remux start reasons-file=' + path.basename(file));
   const t0 = Date.now();
   await runFfmpeg(ffmpeg, args, 15 * 60 * 1000,
-    (sec) => (durationSec > 0 ? Math.min(100, sec / durationSec * 100) : null));
+    (sec) => (durationSec > 0 ? Math.min(100, sec / durationSec * 100) : null), onPct);
   fs.renameSync(part, out);
   clog('remux done ' + Math.round((Date.now() - t0) / 1000) + 's size='
     + fs.statSync(out).size);
@@ -482,7 +518,8 @@ function parseRange(range, total) {
 /* LAN 전용 토큰 경로 미디어 서버. 전송 종료 시 닫는다. */
 class MediaServer {
   constructor() { this.entries = new Map(); this.server = null; this.ip = '';
-    this.hits = 0; this.mediaHits = 0; this.lastHitAt = 0; this.lastRemote = ''; }
+    this.hits = 0; this.mediaHits = 0; this.lastHitAt = 0; this.lastRemote = '';
+    this.procs = new Set(); }
   async start(targetHost) {
     const ip = await findLanIp(targetHost);
     if (!ip) return false;
@@ -503,7 +540,13 @@ class MediaServer {
       });
     });
   }
+  killTranscodes() {
+    for (const pr of this.procs) { try { pr.kill('SIGKILL'); } catch {} }
+    this.procs.clear();
+  }
   stop() {
+    for (const pr of this.procs) { try { pr.kill('SIGKILL'); } catch {} }
+    this.procs.clear();
     this.entries.clear();
     if (this.server) { try { this.server.close(); } catch {} this.server = null; }
   }
@@ -618,22 +661,26 @@ class MediaServer {
     const args = ['-hide_banner', '-loglevel', 'error'];
     if (t.startSec > 1) args.push('-ss', String(t.startSec));
     args.push('-i', t.file, '-map', '0:v:0', '-map', '0:a:0?');
-    if (t.encoder === 'h264_nvenc')
+    if (t.encoder === 'copy') {
+      args.push('-c:v', 'copy');
+      if (t.vcodec === 'hevc') args.push('-tag:v', 'hvc1');
+    } else if (t.encoder === 'h264_nvenc')
       args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23');
     else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23');
-    args.push('-pix_fmt', 'yuv420p', '-g', '48',
+    if (t.encoder !== 'copy') args.push('-pix_fmt', 'yuv420p', '-g', '48');
+    args.push(
       '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
       '-avoid_negative_ts', 'make_zero',
       '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
       '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1');
     let proc;
-    try { proc = spawn(t.ffmpeg, args, { windowsHide: true }); }
+    try { proc = spawn(t.ffmpeg, args, { windowsHide: true }); this.procs.add(proc); }
     catch (err) { clog('transcode spawn fail ' + err.message); res.destroy(); return; }
     let sent = 0;
     proc.stdout.on('data', (c) => { sent += c.length; });
     proc.stderr.on('data', () => {});
     proc.on('error', (err) => clog('transcode error ' + err.message));
-    proc.on('close', (code) => clog('transcode close code=' + code + ' sent=' + sent));
+    proc.on('close', (code) => { this.procs.delete(proc); clog('transcode close code=' + code + ' sent=' + sent); });
     req.on('close', () => { try { proc.kill('SIGKILL'); } catch {} });
     proc.stdout.pipe(res);
   }
@@ -641,7 +688,7 @@ class MediaServer {
     let u;
     try { u = new URL(e.remoteUrl); } catch { res.writeHead(502); res.end(); return; }
     const lib = u.protocol === 'https:' ? https : http;
-    const headers = Object.assign({ 'User-Agent': 'ToDaPlayer/1.9.5' }, e.headers);
+    const headers = Object.assign({ 'User-Agent': 'ToDaPlayer/1.9.6' }, e.headers);
     if (req.headers.range) headers.Range = req.headers.range;
     const up = lib.request({
       hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80),
@@ -673,11 +720,13 @@ class MediaServer {
 }
 
 let castState = null; // { device, server, title, playing }
+let pendingCast = null; // 연결/변환 중 상태 {phase,pct,proc,cc,server,cancelled}
 async function startCast(device, payload) {
   clog('start', device && device.kind, device && device.name,
     'host=' + (device && device.host), 'file=' + String(payload.file || '').slice(-80),
     'pos=' + Math.round(payload.position || 0), 'dur=' + Math.round(payload.duration || 0));
   const server = new MediaServer();
+  pendingCast = { phase: '연결 중', pct: -1, proc: null, cc: null, server, cancelled: false };
   if (!(await server.start(device && device.host)))
     throw new Error('[주소] Wi-Fi 주소를 찾지 못했어요.');
   const file = String(payload.file || '');
@@ -730,6 +779,7 @@ async function startCast(device, payload) {
     clog('server selftest', await server.selfTest(uri));
   if (device && device.kind === 'chromecast') {
     const cc = new ChromecastClient(device);
+    if (pendingCast) pendingCast.cc = cc;
     let streamInfo = null;
     try {
       try { await cc.connect(); await cc.launch(); }
@@ -783,9 +833,38 @@ async function startCast(device, payload) {
         if (!ok && vttUri && !dead())
           ok = await tryLoad('direct-nosub', uri, mimeOf(fileName), null, pos, dur);
       }
-      if (!ok && isLocal && plan.mode !== 'transcode' && !dead()) {
+      if (!ok && isLocal && plan.mode !== 'transcode' && !dead()
+          && !(pendingCast && pendingCast.cancelled)) {
+        // 스트리밍 리먹스 먼저: 전체 변환을 기다리지 않고 즉시 재생 시작
+        if (pendingCast) { pendingCast.phase = '스트리밍 준비 중'; pendingCast.pct = -1; }
+        const actual = await prevKeyframeSec(payload.ffprobe, file, pos);
+        clog('remux-stream requested=' + Math.round(pos)
+          + ' actualKeyframe=' + actual.toFixed(2));
+        const sUri = server.serveTranscode(
+          { ffmpeg, file, startSec: actual, encoder: 'copy',
+            vcodec: probe && probe.vcodec }, 'stream.mp4');
+        ok = await tryLoad('remux-stream', sUri, 'video/mp4',
+          shiftedVtt(actual), 0, Math.max(0, dur - actual));
+        if (ok) streamInfo = { ffmpeg, ffprobe: payload.ffprobe, file,
+          encoder: 'copy', vcodec: probe && probe.vcodec, offset: actual,
+          fullDuration: dur, cues };
+        if (!ok && vttUri && !dead() && !(pendingCast && pendingCast.cancelled)) {
+          const sUri2 = server.serveTranscode(
+            { ffmpeg, file, startSec: actual, encoder: 'copy',
+              vcodec: probe && probe.vcodec }, 'stream.mp4');
+          ok = await tryLoad('remux-stream-nosub', sUri2, 'video/mp4',
+            null, 0, Math.max(0, dur - actual));
+          if (ok) streamInfo = { ffmpeg, ffprobe: payload.ffprobe, file,
+            encoder: 'copy', vcodec: probe && probe.vcodec, offset: actual,
+            fullDuration: dur, cues };
+        }
+      }
+      if (!ok && isLocal && plan.mode !== 'transcode' && !dead()
+          && !(pendingCast && pendingCast.cancelled)) {
         try {
-          const tmp = await remuxForCast(ffmpeg, file, probe, dur, payload.tempDir);
+          if (pendingCast) { pendingCast.phase = '변환 중'; pendingCast.pct = 0; }
+          const tmp = await remuxForCast(ffmpeg, file, probe, dur, payload.tempDir,
+            (pct) => { if (pendingCast) pendingCast.pct = pct; });
           const remuxUri = server.serveFile(tmp, 'stream.mp4');
           ok = await tryLoad('remux', remuxUri, 'video/mp4', vttUri, pos, dur);
           if (!ok && vttUri && !dead())
@@ -800,7 +879,7 @@ async function startCast(device, payload) {
           ok = await tryLoad('transcode-' + encoder, tUri, 'video/mp4',
             sub, 0, Math.max(0, dur - pos));
           if (ok) {
-            streamInfo = { ffmpeg, file, encoder, offset: pos,
+            streamInfo = { ffmpeg, ffprobe: payload.ffprobe, file, encoder, offset: pos,
               fullDuration: dur, cues };
             break;
           }
@@ -818,9 +897,10 @@ async function startCast(device, payload) {
           : 'TV 재생을 시작하지 못했어요.'));
       }
       vttUri = usedSub ? vttUri : null;
-    } catch (e) { try { cc.disconnect(); } catch {} server.stop(); throw e; }
+    } catch (e) { pendingCast = null; try { cc.disconnect(); } catch {} server.stop(); throw e; }
     if (castState && castState.server) castState.server.stop();
     if (castState && castState.cc) try { castState.cc.disconnect(); } catch {}
+    pendingCast = null;
     castState = { device, server, title, playing: true, cc,
       hasSubtitle: !!vttUri, stream: streamInfo };
     return { ok: true, device: device.name, kind: 'chromecast',
@@ -850,28 +930,52 @@ async function startCast(device, payload) {
   return { ok: true, device: device.name, hasSubtitle: !!subtitleUri };
 }
 async function control(action, value) {
+  if (!castState && pendingCast && action === 'stop') {
+    pendingCast.cancelled = true;
+    if (pendingCast.proc) { try { pendingCast.proc.kill('SIGKILL'); } catch {} }
+    if (pendingCast.cc) { try { pendingCast.cc.disconnect(); } catch {} }
+    if (pendingCast.server) pendingCast.server.stop();
+    clog('cast start cancelled by user');
+    return { ok: true, stopped: true };
+  }
   if (!castState) throw new Error('전송 중이 아니에요.');
   if (castState.cc) {
     const cc = castState.cc;
-    if (action === 'play') { await cc.play(); castState.playing = true; }
+    const ended = castState.ended
+      || (cc.playerState === 'IDLE' && cc.idleReason === 'FINISHED');
+    if (action === 'play' && ended && !castState.stream) {
+      clog('cast replay after finish: seek 0');
+      await cc.seek(0); await cc.play();
+      castState.ended = false; castState.playing = true;
+    }
+    else if (action === 'play' && !ended) { await cc.play(); castState.playing = true; }
     else if (action === 'pause') { await cc.pause(); castState.playing = false; }
-    else if (action === 'seek') {
-      const target = Math.max(0, value || 0);
+    else if (action === 'seek' || (action === 'play' && ended)) {
+      const target = action === 'play' ? 0 : Math.max(0, value || 0);
+      if (action === 'play') clog('cast replay after finish: reload from 0');
       if (castState.stream) {
         // 변환 스트림은 탐색할 수 없어 새 위치에서 다시 LOAD한다.
         const st = castState.stream;
         const server = castState.server;
+        const actual = st.encoder === 'copy'
+          ? await prevKeyframeSec(st.ffprobe, st.file, target) : target;
+        clog('cast seek requested=' + Math.round(target)
+          + ' actualKeyframe=' + actual.toFixed(2)
+          + ' encoder=' + st.encoder);
+        server.killTranscodes(); // 옛 스트림 ffmpeg가 새 LOAD와 경합하지 않게
         const tUri = server.serveTranscode(
-          { ffmpeg: st.ffmpeg, file: st.file, startSec: target,
-            encoder: st.encoder }, 'stream.mp4');
+          { ffmpeg: st.ffmpeg, file: st.file, startSec: actual,
+            encoder: st.encoder, vcodec: st.vcodec }, 'stream.mp4');
         const sub = st.cues && st.cues.length
-          ? server.serveBytes(cuesToVtt(st.cues, Math.round(target * 1000)),
+          ? server.serveBytes(cuesToVtt(st.cues, Math.round(actual * 1000)),
               'subtitle.vtt', 'text/vtt; charset=utf-8')
           : null;
         await cc.load(tUri, 'video/mp4', castState.title, sub, 0,
-          Math.max(0, st.fullDuration - target),
+          Math.max(0, st.fullDuration - actual),
           { server, expectServerHit: true });
-        st.offset = target;
+        st.offset = actual;
+        castState.ended = false;
+        castState.playing = true;
         if (sub) setTimeout(() => {
           if (cc.open) cc.editTracks(1).catch(() => {});
         }, 1800);
@@ -900,12 +1004,18 @@ async function control(action, value) {
   return { ok: true, playing: castState ? castState.playing : false };
 }
 async function status() {
-  if (!castState) return { active: false };
+  if (!castState) {
+    if (pendingCast) return { active: false, connecting: true,
+      phase: pendingCast.phase, pct: pendingCast.pct };
+    return { active: false };
+  }
   if (castState.cc) {
     const cc = castState.cc;
     cc.requestStatus();
     await new Promise((r) => setTimeout(r, 350));
     if (cc.playerState) castState.playing = cc.isPlaying();
+    castState.ended = cc.playerState === 'IDLE' && cc.idleReason === 'FINISHED';
+    if (castState.ended) castState.playing = false;
     return { active: true, device: castState.device.name, kind: 'chromecast',
       title: castState.title, playing: castState.playing,
       position: castState.stream
@@ -913,7 +1023,7 @@ async function status() {
         : cc.currentTimeSec,
       duration: castState.stream
         ? castState.stream.fullDuration : cc.durationSec,
-      state: cc.playerState, idleReason: cc.idleReason, volume: cc.volumeLevel,
+      state: cc.playerState, idleReason: cc.idleReason, ended: !!castState.ended, volume: cc.volumeLevel,
       open: cc.open, closeReason: cc.closeReason, lastError: cc.lastError,
       serverHits: castState.server ? castState.server.mediaHits : 0 };
   }
@@ -933,6 +1043,11 @@ async function status() {
     playing: castState.playing, position, duration, state };
 }
 function stopAll() {
+  if (pendingCast) {
+    pendingCast.cancelled = true;
+    if (pendingCast.proc) { try { pendingCast.proc.kill('SIGKILL'); } catch {} }
+    pendingCast = null;
+  }
   if (castState) {
     if (castState.cc) try { castState.cc.disconnect(); } catch {}
     castState.server.stop(); castState = null;
@@ -1131,7 +1246,7 @@ class ChromecastClient {
         if (st.media && typeof st.media.duration === 'number')
           this.durationSec = st.media.duration;
         if (st.mediaSessionId) this.mediaSessionId = st.mediaSessionId;
-        if (st.idleReason) this.idleReason = st.idleReason;
+        this.idleReason = st.idleReason || '';
         this.statusSeq++;
         clog('media status', st.playerState || '-',
           'idle=' + (st.idleReason || '-'),
@@ -1180,7 +1295,8 @@ class ChromecastClient {
   async load(url, mime, title, subtitleUrl, startSec, durationSec, opts) {
     if (!this.transportId) await this.launch();
     this.lastError = ''; this.playerState = ''; this.idleReason = '';
-    this.playingSince = 0;
+    this.playingSince = 0; this.currentTimeSec = 0;
+    const prevMsid = this.mediaSessionId || 0;
     if (durationSec > 0) this.durationSec = durationSec;
     const server = opts && opts.server;
     const expectHit = !!(opts && opts.expectServerHit);
@@ -1205,12 +1321,13 @@ class ChromecastClient {
           + ') 코덱·컨테이너가 TV와 안 맞을 수 있어요.');
       if (!this.open || this.receiverExited)
         throw new Error(this.closeReason || 'TV가 연결을 종료했어요.');
-      if (['PLAYING', 'PAUSED'].includes(this.playerState)) {
+      const newSession = !prevMsid || this.mediaSessionId !== prevMsid;
+      if (newSession && ['PLAYING', 'PAUSED'].includes(this.playerState)) {
         // 재생 직후 IDLE/ERROR로 죽는 경우(코덱 거부)를 성공으로 선언하지 않는다.
         if (!this.playingSince) this.playingSince = Date.now();
         if (Date.now() - this.playingSince > 2500) return this.playerState;
       } else if (this.playerState !== 'BUFFERING') this.playingSince = 0;
-      if (this.playerState === 'BUFFERING'
+      if (newSession && this.playerState === 'BUFFERING'
           && (!expectHit || (server && server.mediaHits > 0))
           && Date.now() - t0 > 6000) return this.playerState;
       if (expectHit && server && server.mediaHits === 0

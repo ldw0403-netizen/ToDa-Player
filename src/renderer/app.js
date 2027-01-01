@@ -9,7 +9,7 @@
    기존 버그 수정: musicToggle 미존재 TypeError(하단 UI 전체 무반응의 원인),
    toda.command([...]) 배열 호출 무효, 입력 중 단축키 오동작, mpv 모드 ±10초 무반응 등 */
 const $ = (id) => document.getElementById(id);
-const castState = { active: false, device: '', deviceObj: null, kind: '', playing: false, timer: null, volume: -1, connecting: false, phase: '', gen: 0, internalPlay: false, wasPaused: false };
+const castState = { active: false, device: '', deviceObj: null, kind: '', playing: false, timer: null, volume: -1, connecting: false, phase: '', pct: -1, gen: 0, internalPlay: false, wasPaused: false };
 const state = { settings: {}, recent: [], files: [], current: null, duration: 0, position: 0, paused: true, info: {}, cue: { text: '', start: 0, end: 0 }, fs: false, muted: false, miniPip: false, seekBase: 0, realDuration: 0, srcSwitching: false, audioSync: 0, chapters: [], audioTrack: 0, subtitleTrack: -1, tracks: null };
 const fallback = $('fallbackVideo');
 let controlsVisible = true, idleTimer = null, boundsTimer = null, toastTimer = null;
@@ -1136,7 +1136,7 @@ async function play(file) {
     probeDuration(file);
     loadSubtitlesFor(file, isAudio);
   }
-  state.paused = false; setPlayIcon(false); refreshInfoBox();
+  state.paused = false; setPlayIcon(false); refreshInfoBox(); applyVideoFilter();
   // 이어보기: 처음부터 저장 위치(ss=resumePos)로 스트림을 연다.
   // (기존: 0초로 틀고 0.5초 뒤 교체 -> 시간바만 가 있고 실제 재생은 처음부터였다)
   if (resumePos > 0) { state.position = resumePos; updateTime(); toast('이어보기 ' + fmt(resumePos) + '부터 재생해요.'); }
@@ -1147,7 +1147,12 @@ function playFallback(file) {
 }
 function seekTo(t) {
   if (castState.active) { t = Math.max(0, t); state.position = t; updateTime();
-    window.toda.castControl('seek', t).catch(() => {}); return; }
+    castState.seeking = true;
+    window.toda.castControl('seek', t)
+      .then((r) => { if (r && r.ok === false) toast('TV 탐색 실패: ' + (r.error || '')); })
+      .catch((e) => toast('TV 탐색 실패: ' + (e && e.message || e)))
+      .finally(() => { castState.seeking = false; });
+    return; }
   if (!state.current) return;
   t = Math.max(0, t);
   if (ytMode()) { ytCmd('seekTo', [t, true]); state.position = t; updateTime(); refreshCue(); return; }   // v1.3.3 [패치2] 시크 시 즉시 재동기화(잔상 제거)
@@ -1162,6 +1167,9 @@ function seekTo(t) {
   }
 }
 function seekBy(d) { seekTo((state.position || 0) + d); }
+/* v1.9.6 볼륨 지각 곡선: 선형이면 저음량에서 한 단계가 배로 커져 블루투스에서
+   갑자기 커진다는 피드백 반영. 표시값은 그대로, 실제 출력만 곡선 적용. */
+function volumeCurve(v) { const x = Math.max(0, Math.min(150, Number(v) || 0)) / 100; return Math.pow(x, 1.6) * 100; }
 function setVolume(v) {
   v = Math.max(0, Math.min(150, Math.round(Number(v) || 0)));
   if (castState.active) {
@@ -1172,10 +1180,10 @@ function setVolume(v) {
     saveSettings({ volume: v }); return;
   }
   state.settings.volume = v; $('volume').value = v;
-  fallback.volume = Math.min(1, v / 100);
+  fallback.volume = Math.min(1, volumeCurve(v) / 100);
   if (v > 100 || audioAmpPct() > 100 || (state.settings.audioChannel && state.settings.audioChannel !== 'stereo')) { if (ensureAudioGraph() && ampGain) ampGain.gain.value = (audioAmpPct() / 100) * Math.max(1, v / 100); }
-  if (ytMode()) { ytCmd('setVolume', [Math.min(100, v)]); if (v > 0 && state.muted) setMuted(false); }
-  if (mpvMode() && window.toda) window.toda.command('volume', v);
+  if (ytMode()) { ytCmd('setVolume', [Math.min(100, Math.round(volumeCurve(v)))]); if (v > 0 && state.muted) setMuted(false); }
+  if (mpvMode() && window.toda) window.toda.command('volume', Math.round(volumeCurve(v) * 10) / 10);
   saveSettings({ volume: v });
 }
 function setMuted(m) {
@@ -1690,7 +1698,9 @@ function applyVideoFilter() {
   if (state.settings.hdrOn && state.settings.hdrMode !== 'off') {
     const m = state.settings.hdrMode || 'auto';
     if (m === 'tonemap') parts.push('contrast(1.38) saturate(1.55) brightness(1.08)');
-    else if (m === 'auto') parts.push('contrast(1.20) saturate(1.30) brightness(1.04)');
+    /* v1.9.6 HDR 자동 판정: HDR 소스로 보이는 파일에만 보정. SDR에 CSS 필터를 걸면
+       화질이 떨어지고 GPU 필터 비용으로 재생까지 느려진다는 피드백 반영. */
+    else if (m === 'auto' && /(hdr10|hdr|dolby[ ._-]?vision)/i.test(String(state.current || ''))) parts.push('contrast(1.20) saturate(1.30) brightness(1.04)');
     // passthrough: 보정 없음
   }
   if (state.settings.upscaleOn && state.settings.upscaleModel !== 'off') {
@@ -2005,7 +2015,7 @@ async function init() {
   /* v1.7.1 새 설정 컨트롤 동기화 */
   applySidebarHidden(); syncSortButtons(); syncTrackLangLabel();
   setTimeout(() => checkForUpdate(false), 600 ); /* v1.9.2 실행 즉시 백그라운드 확인 (실패해도 조용히) */
-  const _rl = $('resumeLastChk'); if (_rl) _rl.checked = state.settings.resumeLastOnStart !== false;
+  const _rl = $('resumeLastChk'); if (_rl) _rl.checked = state.settings.resumeLastOnStart === true;
   const _tm = $('trackLangMemoryChk'); if (_tm) _tm.checked = trackLangMemoryOn();
   const _as = $('subtitleAssStripChk'); if (_as) _as.checked = assStripOn();
   ['contrast','saturation','hue'].forEach((k) => { const sl = $(k), lb = $(k + 'Val'); const v = videoColorVal(k, k === 'hue' ? 0 : 100, k === 'hue' ? -180 : (k === 'saturation' ? 0 : 50), k === 'hue' ? 180 : (k === 'saturation' ? 200 : 150)); if (sl) sl.value = v; if (lb) lb.textContent = v + (k === 'hue' ? '°' : '%'); });
@@ -2013,9 +2023,13 @@ async function init() {
   applyTransform(); applyAudioAmpChannel();
   syncControlsH(); sendBounds();
   /* v1.7.1 시작하면 전에 재생한 동영상 바로 재생 (파일로 연 경우·음원은 제외, 이어보기 위치 복원) */
-  if (state.settings.resumeLastOnStart !== false && state.recent && state.recent.length) {
+  /* v1.9.6 피드백: 재실행 시 자동 재생으로 깜짝 놀란다는 의견 반영.
+     기본은 자동 복원 끔. 켠 경우에도 일시정지 상태로만 복원하고 재생은 직접 누른다. */
+  if (state.settings.resumeLastOnStart === true && state.recent && state.recent.length) {
     const last = state.recent.find((f) => /\.(mkv|mp4|avi|mov|wmv|ts|m2ts|webm|mpg|mpeg|flv|rmvb|vob|ogv|3gp|mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|alac|aiff|dsf|dff|mka)$/i.test(f) && !/^https?:\/\//.test(f) && !isNasFile(f));
-    if (last) setTimeout(() => { if (!state.current && !state._openedViaFile) { play(last); toast('전에 재생하던 것을 이어서 재생해요.'); } }, 700);
+    if (last) setTimeout(async () => { if (!state.current && !state._openedViaFile) { await play(last); state.paused = true; setPlayIcon(true);
+      const _pauseRestore = () => { if (state.current === last && state.paused) { if (mpvMode() && window.toda) window.toda.command('pause'); else try { fallback.pause(); } catch {} } };
+      _pauseRestore(); setTimeout(_pauseRestore, 800); toast('전에 재생하던 것을 일시정지 상태로 복원했어요. 재생 버튼을 눌러 주세요.'); } }, 700);
   }
   if (window.toda) saveSettings({ subSize: subSizePx(), subtitleColor: state.settings.subtitleColor || '#159B06', subtitleTextColor: state.settings.subtitleTextColor || '#ffffff', subtitleBgOpacity: state.settings.subtitleBgOpacity || 0 });
 }
@@ -2566,12 +2580,17 @@ function updateCastUi() {
   if (castState.active) {
     btn.classList.add('active');
     btn.textContent = castState.connecting
-      ? '📺 연결 중… · 중지' : '📺 전송 중 · 중지';
+      ? '📺 ' + (castState.phase || '연결 중')
+        + (castState.pct >= 0 ? ' ' + castState.pct + '%' : '…') + ' · 중지'
+      : '📺 전송 중 · 중지';
     btn.title = castState.device + ' 전송 중 — 누르면 중지하고 PC에서 이어 재생';
     if (stage) {
       stage.hidden = false;
       $('castStageDevice').textContent = '📺 ' + castState.device
-        + (castState.connecting ? ' 연결 중…' : ' 전송 중')
+        + (castState.connecting
+          ? ' ' + (castState.phase || '연결 중')
+            + (castState.pct >= 0 ? ' ' + castState.pct + '%' : '…')
+          : ' 전송 중')
         + (castState.kind === 'chromecast' ? ' · 크롬캐스트' : ' · DLNA');
       $('castStageTitle').textContent =
         ($('nowTitle').textContent || '').trim() || baseName(state.current || '');
@@ -2605,6 +2624,16 @@ function restoreLocalAfterCast(resume) {
     }
   } else { state.paused = true; setPlayIcon(true); }
 }
+function castConnectPoll(gen) {
+  const t = setInterval(async () => {
+    if (gen !== castState.gen || !castState.connecting) { clearInterval(t); return; }
+    const st = await window.toda.castStatus().catch(() => null);
+    if (st && st.connecting) {
+      castState.phase = st.phase || ''; castState.pct = st.pct;
+      updateCastUi();
+    }
+  }, 700);
+}
 async function openCastMenu(anchor) {
   if (!window.toda || !window.toda.castDiscover) { toast('전송 기능을 쓸 수 없어요.'); return; }
   if (castState.active) { stopCastUi(true); return; } // 헤더 버튼이 곧 중지 버튼
@@ -2634,6 +2663,7 @@ async function openCastMenu(anchor) {
       pauseLocalForCast();           // PC 로컬 재생 즉시 일시정지
       updateCastUi();                // 스테이지 전송 표시 + 헤더 중지 버튼
       toast(d.name + '로 전송을 시작해요…');
+      castState.phase = '연결 중'; castState.pct = -1; castConnectPoll(gen);
       const payload = castPayload();
       const res = await window.toda.castStart(d, payload)
         .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
@@ -2695,7 +2725,9 @@ function castPlayFile(file) {
     if (!castState.active || !castState.deviceObj) return;
     const gen = ++castState.gen;
     pauseLocalForCast();
-    state.position = 0; castState.connecting = true; updateCastUi();
+    state.position = 0; castState.connecting = true;
+    castState.phase = '연결 중'; castState.pct = -1; castConnectPoll(gen);
+    updateCastUi();
     const res = await window.toda.castStart(castState.deviceObj,
       Object.assign(castPayload(), { position: 0 }))
       .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
@@ -2754,7 +2786,7 @@ function castPollStart() {
         : '전송이 종료됐어요. ' + (st.closeReason || st.lastError || ''), false);
       return;
     }
-    if (st.position >= 0) state.position = st.position;
+    if (st.position >= 0 && !castState.seeking) state.position = st.position;
     if (st.duration > 0) state.duration = st.duration;
     castState.playing = !!st.playing; state.paused = !st.playing;
     if (typeof st.volume === 'number' && st.volume >= 0) castState.volume = st.volume;
@@ -3036,7 +3068,7 @@ if ($('colorResetBtn')) $('colorResetBtn').onclick = () => { setBrightness(100, 
 ['aspectScaleX','aspectScaleY'].forEach((k) => { const el = $(k); if (el) { el.oninput = (e) => setAspectScale(k === 'aspectScaleX' ? 'x' : 'y', e.target.value, true); el.onchange = (e) => setAspectScale(k === 'aspectScaleX' ? 'x' : 'y', e.target.value); } });
 if ($('aspectScaleResetBtn')) $('aspectScaleResetBtn').onclick = () => { setAspectScale('x', 100, true); setAspectScale('y', 100, true); toast('비율 미세 조정을 초기화했어요.'); };
 if ($('sidebarHiddenChk')) $('sidebarHiddenChk').onchange = (e) => setSidebarHidden(e.target.checked);
-if ($('resumeLastChk')) $('resumeLastChk').onchange = (e) => { saveSettings({ resumeLastOnStart: e.target.checked }); toast(e.target.checked ? '시작하면 전에 재생한 동영상을 바로 재생해요.' : '시작 시 자동 재생을 껐어요.'); };
+if ($('resumeLastChk')) $('resumeLastChk').onchange = (e) => { saveSettings({ resumeLastOnStart: e.target.checked }); toast(e.target.checked ? '시작하면 전에 재생한 것을 일시정지 상태로 복원해요.' : '시작 시 복원을 껐어요.'); };
 if ($('trackLangMemoryChk')) $('trackLangMemoryChk').onchange = (e) => { saveSettings({ trackLangMemory: e.target.checked }); toast(e.target.checked ? '자막·오디오 언어를 기억해요.' : '언어 기억을 껐어요.'); };
 if ($('trackLangResetBtn')) $('trackLangResetBtn').onclick = () => { saveSettings({ prefAudioLang: '', prefSubtitleLang: '', prefAudioIndex: null, prefSubtitleIndex: null }); syncTrackLangLabel(); toast('기억한 언어를 초기화했어요.'); };
 if ($('audioAmp')) { $('audioAmp').oninput = (e) => setAudioAmp(e.target.value, true); $('audioAmp').onchange = (e) => setAudioAmp(e.target.value); }
@@ -3756,7 +3788,7 @@ $('logExportBtn').onclick = async () => {
 $('inviteBtn').onclick = async () => { try { if (navigator.clipboard) await navigator.clipboard.writeText('9URTOM'); } catch {} toast('Muse 초대코드 9URTOM을 복사했어요. 가입 후 48시간 안에 설정에서 등록하세요.'); };
 
 /* ============ 휠 볼륨 / 드래그&드롭 / 키보드 (이슈 2) ============ */
-document.addEventListener('wheel', (e) => { if (locked) return; if (e.target.closest && e.target.closest('#stage')) setVolume((state.settings.volume ?? 80) + (e.deltaY < 0 ? 5 : -5)); }, { passive: true });
+document.addEventListener('wheel', (e) => { if (locked) return; if (e.target.closest && e.target.closest('#stage')) setVolume((state.settings.volume ?? 80) + (e.deltaY < 0 ? 2 : -2)); }, { passive: true });
 window.addEventListener('resize', scheduleBounds);
 document.addEventListener('dragover', (e) => e.preventDefault());
 /* v1.4.7 [패치 4-1] 드래그&드롭 — 폴더 드롭은 목록만 채우고 자동 재생하지 않는다.
@@ -3801,6 +3833,8 @@ document.addEventListener('keydown', (e) => {
     case 'ArrowLeft': e.preventDefault(); seekBy(-10); break;
     case 'ArrowRight': e.preventDefault(); seekBy(10); break;
     case 'KeyM': setMuted(!state.muted); break;
+    case 'ArrowUp': e.preventDefault(); setVolume((state.settings.volume ?? 80) + 2); toast('볼륨 ' + state.settings.volume + '%'); break;
+    case 'ArrowDown': e.preventDefault(); setVolume((state.settings.volume ?? 80) - 2); toast('볼륨 ' + state.settings.volume + '%'); break;
     case 'KeyF': case 'F11': e.preventDefault(); setFullscreen(!state.fs); break;
     case 'BracketLeft': setSpeed((state.settings.speed || 1) * 0.9); break;
     case 'BracketRight': setSpeed((state.settings.speed || 1) * 1.1); break;

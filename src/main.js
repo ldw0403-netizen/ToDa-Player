@@ -25,6 +25,9 @@ function todaLogLine(m) {
     fs.appendFileSync(logFilePath(), '[' + new Date().toISOString() + '] ' + m + '\n');
   } catch {}
 }
+/* 시작 단계 예외 하나로 창이 아예 안 뜨는 일을 막는다. 로그만 남기고 계속 간다. */
+process.on('uncaughtException', (e) => { todaLogLine('[fatal] uncaughtException ' + (e && e.stack || e)); });
+process.on('unhandledRejection', (e) => { todaLogLine('[fatal] unhandledRejection ' + (e && e.stack || e)); });
 /* v1.6.9 기존 EXE 옆 data 폴더 마이그레이션: 설정·Mornye 폴더 기억은
    기존 data 쪽이 더 최신이면 가져오고, Whisper 엔진/모델·자막 파일은
    내부 저장소에 없는 것만 복사한다(ggml 모델 재다운로드 방지).
@@ -343,7 +346,7 @@ function createSplash() {
   splashWindow.loadFile(assetPath('splash-800x450.png'));
 }
 function createWindows() {
-  createSplash();
+  try { createSplash(); } catch (e) { todaLogLine('[start] splash 실패: ' + (e && e.message || e)); splashWindow = null; }
   mainWindow = new BrowserWindow({
     width: 1320, height: 820, minWidth: 960, minHeight: 600, show: false,
     backgroundColor: '#05070a', title: APP_NAME, icon: assetPath('icon-256.png'),
@@ -490,12 +493,12 @@ function mpvArgs() {
     `--ytdl-raw-options=user-agent=${YT_USER_AGENT}`,
     '--vo=gpu', '--gpu-api=opengl', '--scale=ewa_lanczossharp', '--cscale=ewa_lanczossharp', '--demuxer-max-bytes=512MiB', '--demuxer-max-back-bytes=128MiB', '--cache=yes', '--msg-level=all=v', `--hwdec=${settings.hwdec === 'software' ? 'no' : settings.hwdec === 'hardware' ? 'yes' : 'auto-safe'}`,   /* v1.4.7 [섹션2] auto(폴백 허용)/hw(강제)/sw(강제) 3단 모드 */
     '--ao=wasapi', `--audio-exclusive=${settings.audioMode === 'exclusive' ? 'yes' : 'no'}`,
-    `--volume=${settings.volume}`, `--speed=${settings.speed}`
+    `--volume=${Math.round(Math.pow(Math.max(0,Math.min(150,Number(settings.volume)||0))/100,1.6)*1000)/10}`, `--speed=${settings.speed}`
   ];
   if (!settings.hdrOn || settings.hdrMode === 'off') args.push('--target-colorspace-hint=no');   // v1.6.4 HDR 끄기(기본)
   else if (settings.hdrMode === 'passthrough') args.push('--target-colorspace-hint=yes');
   else if (settings.hdrMode === 'tonemap') args.push('--target-colorspace-hint=no', '--tone-mapping=auto');
-  else args.push('--target-colorspace-hint=auto');
+  else args.push('--target-colorspace-hint=no', '--tone-mapping=auto');   // v1.9.6 자동: SDR 무보정, HDR만 톤매핑 (힌트 전환이 SDR 화질을 떨어뜨림)
   if (settings.audioMode === 'passthrough') args.push('--audio-exclusive=yes', '--audio-spdif=ac3,eac3,dts,dts-hd,truehd');
   return args;
 }
@@ -639,8 +642,15 @@ function sampleBitrateShare(ffp, file, vIdx, aIdx, cb) {
   } catch { fail(); }
 }
 
-if (!app.requestSingleInstanceLock()) { app.quit(); }
-app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
+if (!app.requestSingleInstanceLock()) { todaLogLine('[start] 이미 실행 중인 인스턴스가 있어 종료'); app.quit(); }
+app.on('second-instance', () => {
+  todaLogLine('[start] second-instance: 기존 창 표시');
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  }
+});
 /* v1.7.1 윈도우 최적화: 백그라운드/최소화 상태에서도 재생·자막 타이머가
    스로틀되지 않게 하고 GPU 래스터화를 켠다. */
 try {
@@ -1117,7 +1127,7 @@ app.whenReady().then(() => {
         const isAac = aLine0 ? /Audio: aac/.test(aLine0) : false;
         const aCodec = aLine0 ? ((aLine0.match(/Audio: ([a-z0-9_]+)/i) || [])[1] || '').toLowerCase() : '';
         /* v1.6.0 HDR 판정: 프로브 비디오 줄의 색공간 표기(bt2020/smpte2084/HLG/10bit) */
-        const isHdr = !!(vLine && /(bt2020|smpte2084|arib-std-b67|yuv420p10|yuv422p10|yuv444p10)/.test(vLine));
+        const isHdr = !!(vLine && /(smpte2084|arib-std-b67)/.test(vLine));   // v1.9.6 10bit·bt2020만으로는 SDR일 수 있어 오판 시 재인코딩으로 느려짐
         const hdrMode = settings.hdrOn ? (settings.hdrMode || 'auto') : 'off';   // v1.6.4 끄기(기본)면 필터·메타데이터 없음
         const audioMode = settings.audioMode || 'shared';
         // v1.5.2 TS 멈춤 수정: TS의 AAC는 ADTS라 MP4로 copy하면
@@ -1270,7 +1280,10 @@ app.whenReady().then(() => {
   const startWindowsOnce = (why) => {
     if (windowsStarted) return; windowsStarted = true;
     todaLogLine('[start] 창 생성 (' + why + ', listenTries=' + listenTries + ')');
-    createWindows();
+    try { createWindows(); } catch (e) {
+      todaLogLine('[start] createWindows 실패: ' + (e && e.stack || e));
+      try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show(); } catch {}
+    }
   };
   const tryListen = () => {
     listenTries += 1;
@@ -1295,7 +1308,10 @@ app.whenReady().then(() => {
       cb({ requestHeaders: h });
     });
   } catch {}
-  Menu.setApplicationMenu(null); migratePortableData(); loadState(); todaLogLine('[start] ToDa Player v'+app.getVersion()+' userData=' + app.getPath('userData') + ' portableDir=' + (portableDir || '(없음)') + ' hwdec=' + settings.hwdec + ' ffmpeg=' + ffmpegPath());
+  Menu.setApplicationMenu(null);
+  try { migratePortableData(); } catch (e) { todaLogLine('[start] migrate 실패: ' + (e && e.message || e)); }
+  try { loadState(); } catch (e) { todaLogLine('[start] loadState 실패: ' + (e && e.message || e)); }
+  todaLogLine('[start] ToDa Player v'+app.getVersion()+' userData=' + app.getPath('userData') + ' portableDir=' + (portableDir || '(없음)') + ' hwdec=' + settings.hwdec + ' ffmpeg=' + ffmpegPath());
 });
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', stopMpv);
@@ -2693,7 +2709,7 @@ ipcMain.handle('lyrics:find', async (_e, payload) => {
     const title0 = String((payload && payload.title) || '').trim();
     const duration = Number(payload && payload.duration) || 0;
     if (!title0) return { ok: false, cues: [] };
-    const headers = { 'User-Agent': 'ToDaPlayer/1.9.5 (https://github.com/ldw0403-netizen/ToDa-Player)' };
+    const headers = { 'User-Agent': 'ToDaPlayer/1.9.6 (https://github.com/ldw0403-netizen/ToDa-Player)' };
     // 제목 정리: (feat. ..), [OST], - Remaster 등 검색을 방해하는 꼬리 제거
     const clean = (s) => String(s || '')
       .replace(/\((?:feat\.?|featuring|with)[^)]*\)/gi, '')
